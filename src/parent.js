@@ -1,4 +1,17 @@
 import { createClient } from "@supabase/supabase-js";
+import { attachMicDictationButton, mountGeminiAssistant } from "./ai-helpers.js";
+import {
+ installMapsQuotaDefense,
+ createSchoolMap,
+ createPinMarker,
+ mountPlaceAutocomplete,
+ computeSchoolRoute,
+ loadCampusLocation,
+ saveCampusLocation,
+ DEFAULT_NG_CENTER,
+} from "./maps-helpers.js";
+
+installMapsQuotaDefense();
 
 // Use production only on the canonical live domains. Vercel previews and local testing use isolated staging.
 const isProductionHost=['mento-schoolflow.vercel.app','mento-schoolflow-mento-solutions.vercel.app','mento-schoolflow-git-main-mento-solutions.vercel.app'].includes(window.location.hostname);
@@ -64,7 +77,7 @@ async function openConversation(id){
  activeConversation=id;pendingChatMessageId=null;closeChatChannel();
  const {data:conv,error}=await db.from('school_conversations').select('id,subject,conversation_type').eq('id',id).single();
  if(error)throw error;
- $('chatTitle').textContent=conv.subject;$('chatBody').disabled=false;$('sendChatMessage').disabled=false;
+ $('chatTitle').textContent=conv.subject;$('chatBody').disabled=false;$('sendChatMessage').disabled=false;$('dictateParentChatBtn').disabled=false;
  await renderChatMessages();
  chatChannel=db.channel('parent-chat-'+id).on('postgres_changes',{event:'INSERT',schema:'public',table:'school_messages',filter:'conversation_id=eq.'+id},()=>renderChatMessages().catch(e=>chatStatus(e.message))).subscribe();
  await loadConversations();
@@ -109,6 +122,197 @@ $('recoveryForm').addEventListener('submit',async e=>{e.preventDefault();const b
 $('login').addEventListener('submit',async e=>{e.preventDefault();try{const {error}=await db.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});if(error)throw error;message('Signed in successfully.');await load()}catch(e){message(e.message||'Unable to sign in.','error')}});
 $('signup').addEventListener('submit',async e=>{e.preventDefault();try{const {data,error}=await db.auth.signUp({email:$('newEmail').value.trim(),password:$('newPassword').value});if(error)throw error;if(data.session){message('Account created. Loading your dashboard.','success');await load()}else message('Account created. Check your email for a confirmation link, then sign in.','success')}catch(e){message(e.message||'Unable to create account.','error')}});
 $('signOut').addEventListener('click',async()=>{await db.auth.signOut();showApp(false);message('You have signed out.')});
-document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b));['children','results','attendance','fees','messages'].forEach(id=>$(id).classList.toggle('hidden',id!==b.dataset.tab))}));
+document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b));['children','results','attendance','fees','messages','campus'].forEach(id=>$(id).classList.toggle('hidden',id!==b.dataset.tab));if(b.dataset.tab==='campus')initParentCampusMap()}));
+
+/* Gemini voice dictation for Parent Messages */
+attachMicDictationButton($('dictateParentChatBtn'),$('chatBody'),{context:'general',statusEl:$('chatStatus'),append:true});
+
+/* Slide-over Gemini Family Assistant */
+mountGeminiAssistant({
+ portal:'parent',
+ title:'Family Assistant',
+ subtitle:'Ask plain-language questions about your children\'s attendance, results, or fees.',
+ allowSearch:false,
+ triggerButtons:[$('openParentAssistant')],
+ getContext:()=>{
+  const attendanceCounts={present:0,late:0,absent:0};
+  attendance.forEach(a=>{if(Object.prototype.hasOwnProperty.call(attendanceCounts,a.status))attendanceCounts[a.status]++});
+  const totalBalance=fees.reduce((n,x)=>n+Math.max(0,Number(x.amount_due||0)-Number(x.amount_paid||0)),0);
+  return {
+   role:'parent',
+   children:children.map(c=>({name:c.full_name,code:c.student_code||''})),
+   recentResults:results.slice(0,12).map(r=>({student:childName(r.student_id),term:r.term,year:r.academic_year,subject:r.subject,score:r.total_score+'/'+r.total_max,percentage:r.percentage,grade:r.grade,remarks:r.remarks||''})),
+   attendanceSummary:attendanceCounts,
+   feeBalanceNaira:totalBalance,
+   feeItems:fees.slice(0,8).map(f=>({student:childName(f.student_id),term:f.term,year:f.academic_year,due:f.amount_due,paid:f.amount_paid,status:f.payment_status}))
+  };
+ },
+ getQuickPrompts:()=>[
+  {label:'Explain results',prompt:'Summarize my linked child\'s recent academic results in plain language and highlight strengths plus subjects to support at home.'},
+  {label:'Check attendance',prompt:'Summarize my child\'s attendance summary and suggest simple home routines to keep punctuality strong.'},
+  {label:'Check fee balance',prompt:'Explain my current school fee balances and help me draft a polite question to the school office about payment options.'},
+  {label:'Message teacher',prompt:'Help me draft a polite, concise message to my child\'s class teacher asking for an update on their classwork.'}
+ ]
+});
+
+/* Google Maps Platform: School Campus & Directions */
+let parentMap=null,parentMapInit=false,parentOrigin=null,parentMarkers=[],parentRoutePolylines=[];
+
+function setParentMapStatus(text){
+ const el=$('parentMapStatus');
+ if(!el)return;
+ el.textContent=text||'';
+ el.classList.toggle('hidden',!text);
+}
+
+function renderParentCampusInfo(){
+ const campus=loadCampusLocation(schoolId||'default');
+ if($('parentCampusName'))$('parentCampusName').textContent=campus?.name||'School campus';
+ if($('parentCampusAddress')){
+  $('parentCampusAddress').textContent=campus?.formattedAddress||'No campus address set yet. Search below to set the school location or ask the school office to save it in the Staff Portal.';
+ }
+ const dropEl=$('parentCampusDropoff');
+ if(dropEl){
+  if(campus?.dropoffNote){
+   dropEl.textContent='Drop-off / gate info: '+campus.dropoffNote;
+   dropEl.classList.remove('hidden');
+  }else{
+   dropEl.classList.add('hidden');
+  }
+ }
+ return campus;
+}
+
+function clearParentRoute(){
+ parentRoutePolylines.forEach(p=>p.setMap(null));
+ parentRoutePolylines=[];
+ $('parentRouteSummary')?.classList.add('hidden');
+}
+
+async function renderParentMarkers(){
+ if(!parentMap)return;
+ parentMarkers.forEach(m=>{m.map=null});
+ parentMarkers=[];
+ const campus=renderParentCampusInfo();
+ if(campus&&typeof campus.lat==='number'&&typeof campus.lng==='number'){
+  const m=await createPinMarker({
+   map:parentMap,
+   position:{lat:campus.lat,lng:campus.lng},
+   title:(campus.name||'School campus')+' · '+campus.formattedAddress,
+   glyphText:'SCH',
+   background:'#167a55',
+   borderColor:'#0f573c',
+   glyphColor:'#ffffff'
+  });
+  parentMarkers.push(m);
+  if(!parentOrigin){
+   parentMap.setCenter({lat:campus.lat,lng:campus.lng});
+   parentMap.setZoom(14);
+  }
+ }
+ if(parentOrigin&&typeof parentOrigin.lat==='number'&&typeof parentOrigin.lng==='number'){
+  const m=await createPinMarker({
+   map:parentMap,
+   position:{lat:parentOrigin.lat,lng:parentOrigin.lng},
+   title:parentOrigin.label||'Your starting location',
+   glyphText:'YOU',
+   background:'#292267',
+   borderColor:'#191445',
+   glyphColor:'#ffffff'
+  });
+  parentMarkers.push(m);
+ }
+}
+
+async function calculateParentDirections(){
+ const campus=loadCampusLocation(schoolId||'default');
+ if(!campus){setParentMapStatus('Set the school campus address first using the search box on the right.');return}
+ if(!parentOrigin){setParentMapStatus('Enter your starting location or tap "Use my current location" first.');return}
+ clearParentRoute();
+ setParentMapStatus('Calculating route to school campus…');
+ try{
+  const mode=$('parentTravelMode')?.value||'DRIVE';
+  const result=await computeSchoolRoute({
+   origin:{lat:parentOrigin.lat,lng:parentOrigin.lng},
+   destination:{lat:campus.lat,lng:campus.lng},
+   travelMode:mode,
+   map:parentMap
+  });
+  if(!result){setParentMapStatus('No route found between those two locations.');return}
+  parentRoutePolylines=result.polylines||[];
+  if($('parentRouteDuration'))$('parentRouteDuration').textContent=result.durationText;
+  if($('parentRouteDistance'))$('parentRouteDistance').textContent=result.distanceText;
+  $('parentRouteSummary')?.classList.remove('hidden');
+  setParentMapStatus((mode==='WALK'?'Walking':'Driving')+' route to '+(campus.name||'school campus')+' displayed.');
+ }catch(err){
+  setParentMapStatus(err.message||'Could not calculate directions right now.');
+ }
+}
+
+async function initParentCampusMap(){
+ const campus=renderParentCampusInfo();
+ if(parentMapInit||!$('parentCampusMap')){
+  if(parentMap)renderParentMarkers().catch(()=>{});
+  return;
+ }
+ parentMapInit=true;
+ setParentMapStatus('Loading Google Maps…');
+ try{
+  parentMap=await createSchoolMap($('parentCampusMap'),{
+   center:campus?{lat:campus.lat,lng:campus.lng}:DEFAULT_NG_CENTER,
+   zoom:campus?14:11
+  });
+  await Promise.all([
+   mountPlaceAutocomplete($('parentOriginAutocomplete'),{
+    placeholder:'Enter your home or starting address…',
+    onSelect(place){
+     parentOrigin={lat:place.lat,lng:place.lng,label:place.formattedAddress};
+     renderParentMarkers().then(()=>calculateParentDirections());
+    },
+    onError(err){setParentMapStatus(err.message||'Could not read starting address.')}
+   }),
+   mountPlaceAutocomplete($('parentCampusAutocomplete'),{
+    placeholder:'Search for your school campus…',
+    onSelect(place){
+     const existing=loadCampusLocation(schoolId||'default');
+     saveCampusLocation(schoolId||'default',{
+      ...place,
+      name:place.displayName||existing?.name||'School campus',
+      dropoffNote:existing?.dropoffNote||'',
+      updatedAt:new Date().toISOString()
+     });
+     clearParentRoute();
+     renderParentMarkers();
+     setParentMapStatus('School campus updated to '+place.formattedAddress+'.');
+     if(parentOrigin)calculateParentDirections();
+    },
+    onError(err){setParentMapStatus(err.message||'Could not read school campus address.')}
+   })
+  ]);
+  await renderParentMarkers();
+  setParentMapStatus(campus?'Enter your starting address or use your current location to get travel time.':'Search for your school campus above to pin it on the map.');
+ }catch(err){
+  parentMapInit=false;
+  setParentMapStatus(err.message||'Google Maps could not be loaded.');
+ }
+}
+
+$('useMyLocationBtn')?.addEventListener('click',()=>{
+ if(!navigator.geolocation){setParentMapStatus('Geolocation is not supported in this browser. Type your address above instead.');return}
+ setParentMapStatus('Getting your current location…');
+ navigator.geolocation.getCurrentPosition(
+  pos=>{
+   parentOrigin={lat:pos.coords.latitude,lng:pos.coords.longitude,label:'My current location'};
+   renderParentMarkers().then(()=>calculateParentDirections());
+  },
+  err=>{
+   setParentMapStatus(err.code===1?'Location permission was denied. Enter your address above instead.':'Could not get your current location. Enter your address above instead.');
+  },
+  {enableHighAccuracy:false,timeout:10000}
+ );
+});
+$('getDirectionsBtn')?.addEventListener('click',()=>calculateParentDirections());
+$('parentTravelMode')?.addEventListener('change',()=>{if(parentOrigin)calculateParentDirections()});
+
 db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else showApp(false)});
 load().catch(e=>message(e.message||'Unable to load parent data. Database permissions may not be configured yet.','error'))

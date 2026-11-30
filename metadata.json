@@ -1,0 +1,11 @@
+{
+  "name": "Mento SchoolFlow",
+  "description": "School operations staff and parent portal with voice audio transcription, Gemini assistant, live Google Search grounding, and Google Maps integration.",
+  "requestFramePermissions": [
+    "microphone",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -3,10 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "build": "node build.mjs"
+    "dev": "npm run build && node server.mjs",
+    "build": "node build.mjs",
+    "start": "node server.mjs"
   },
   "devDependencies": {
     "@supabase/supabase-js": "^2.57.0",
     "esbuild": "^0.25.0"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "@googlemaps/js-api-loader": "^2.1.3"
   }
 }

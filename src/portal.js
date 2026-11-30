@@ -1,4 +1,20 @@
 import { createClient } from "@supabase/supabase-js";
+import { createAudioRecorder, attachMicDictationButton, mountGeminiAssistant } from "./ai-helpers.js";
+import {
+ installMapsQuotaDefense,
+ createSchoolMap,
+ createPinMarker,
+ mountPlaceAutocomplete,
+ computeSchoolRoute,
+ loadCampusLocation,
+ saveCampusLocation,
+ loadStudentLocations,
+ saveStudentLocation,
+ removeStudentLocation,
+ DEFAULT_NG_CENTER,
+} from "./maps-helpers.js";
+
+installMapsQuotaDefense();
 
 // Use production only on the canonical live domains. Vercel previews and local testing use isolated staging.
 const isProductionHost=['mento-schoolflow.vercel.app','mento-schoolflow-mento-solutions.vercel.app','mento-schoolflow-git-main-mento-solutions.vercel.app'].includes(window.location.hostname);
@@ -6,7 +22,7 @@ const SUPABASE_URL=isProductionHost?'https://rkwcfkkckfitcgvstekr.supabase.co':'
 const SUPABASE_PUBLISHABLE_KEY=isProductionHost?'sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC':'sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o';
 const db=createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
 const $=id=>document.getElementById(id);
-let user=null,profile=null,classes=[],students=[],staff=[],guardians=[],marks={},reportRows=[];
+let user=null,profile=null,classes=[],students=[],staff=[],guardians=[],marks={},reportRows=[],activeTab='overview';
 const today=()=>{const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')};
 $('registerDate').value=today();const monthAgo=new Date();monthAgo.setDate(monthAgo.getDate()-29);$('reportFrom').value=[monthAgo.getFullYear(),String(monthAgo.getMonth()+1).padStart(2,'0'),String(monthAgo.getDate()).padStart(2,'0')].join('-');$('reportTo').value=today();
 function msg(text,type=''){const el=$('message');el.textContent=text;el.className='message'+(type?' '+type:'');el.classList.remove('hidden');}
@@ -16,7 +32,7 @@ function clearMsg(){$('message').classList.add('hidden')}
 function busy(form,on){form.querySelectorAll('button').forEach(b=>b.disabled=on)}
 function show(view){['authView','setupView','appView'].forEach(id=>$(id).classList.toggle('hidden',id!==view));$('signOutBtn').classList.toggle('hidden',view==='authView')}
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function setTab(tab){document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','attendance','admissions','intake','fees','results','classes','staff','parents','reports','messages','finance'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==tab));if(tab==='overview')renderWorkspaceOverview();if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions')loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'))}
+function setTab(tab){activeTab=tab;document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','attendance','admissions','intake','fees','results','classes','staff','parents','reports','messages','finance'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==tab));if(tab==='overview')renderWorkspaceOverview();if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();}if(tab==='classes'){initCatchmentMapPanel();}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'))}
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
 
 let staffActiveConversation=null,staffChatChannel=null,staffPendingMessageId=null;
@@ -63,7 +79,7 @@ async function openStaffConversation(id){
  $('staffChatTitle').textContent=data.subject;
  const participant=await db.from('school_conversation_participants').select('user_id').eq('conversation_id',id).eq('user_id',user.id).maybeSingle();
  const canReply=!!participant.data;
- $('staffChatBody').disabled=!canReply;$('staffSendMessage').disabled=!canReply;
+ $('staffChatBody').disabled=!canReply;$('staffSendMessage').disabled=!canReply;$('dictateStaffChatBtn').disabled=!canReply;
  await renderStaffMessages();
  staffChatChannel=db.channel('staff-chat-'+id).on('postgres_changes',{event:'INSERT',schema:'public',table:'school_messages',filter:'conversation_id=eq.'+id},()=>renderStaffMessages().catch(e=>staffChatStatus(e.message))).subscribe();
 }
@@ -241,9 +257,9 @@ $('financeGrantRows').addEventListener('click',async e=>{const b=e.target.closes
 
 async function loadProfile(){msg('Credentials accepted. Checking your account role…');const {data,error}=await db.from('profiles').select('id,school_id,full_name,role').eq('id',user.id).maybeSingle();if(error)throw new Error('Profile lookup failed: '+error.message);profile=data;if(!profile){const guardian=await db.from('student_guardians').select('student_id').eq('guardian_user_id',user.id).limit(1);if(guardian.error)throw new Error('Account role lookup failed: '+guardian.error.message);if(guardian.data?.length){await db.auth.signOut();user=null;show('authView');msg('This account is registered as a parent. Please sign in through the Parents Portal.','error');return}show('setupView');$('setupFullName').value=user.user_metadata?.full_name||'';clearMsg();return}if(!['admin','head_teacher','teacher'].includes(profile.role)){await db.auth.signOut();user=null;profile=null;show('authView');msg('This account does not have a staff role. Please use the portal assigned to your account.','error');return}await loadWorkspace();await refreshFinanceAccess()}
 async function workspaceStep(label,task){msg('Signed in. '+label+'…');try{return await task()}catch(error){throw new Error(label+' failed: '+(error?.message||String(error)))}}
-async function loadWorkspace(){if(!user||!profile){show('authView');throw new Error('Your staff profile could not be loaded. Please sign in again.')}show('appView');$('welcomeTitle').textContent=profile.full_name;const {data:school,error:schoolError}=await workspaceStep('Loading school details',()=>db.from('schools').select('name').eq('id',profile.school_id).maybeSingle());if(schoolError)throw new Error('School details failed: '+schoolError.message);$('welcomeSub').textContent=(school?.name||'School workspace')+' · '+profile.role.replace('_',' ');$('roleBadge').textContent=profile.role.replace('_',' ');document.querySelector('[data-tab="admissions"]').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role));document.querySelector('[data-tab="intake"]').classList.toggle('hidden',profile.role!=='teacher');document.querySelector('[data-tab="fees"]').classList.toggle('hidden',profile.role!=='admin');document.querySelector('[data-tab="parents"]').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role));$('classCreateArea').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role));$('studentForm').classList.toggle('hidden',profile.role!=='admin');$('inviteForm').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role)); $('inviteRole').querySelector('option[value="admin"]').disabled=profile.role!=='admin';$('inviteRole').querySelector('option[value="parent"]').disabled=profile.role!=='admin';$('inviteParentStudentWrap').classList.add('hidden');$('admissionForm').classList.toggle('hidden',profile.role!=='admin');$('admissionDate').value=today();await workspaceStep('Loading staff',loadStaff);await workspaceStep('Loading classes',loadClasses);await workspaceStep('Loading students',loadStudents);await workspaceStep('Loading attendance',loadRegister);await workspaceStep('Loading admissions',loadAdmissions);renderRegister();renderClasses();renderStaff();renderIntake();if(profile.role==='admin')await workspaceStep('Loading fee records',loadFeeRecords);setTab('overview');msg('You are signed in. Your school workspace is ready.','success')}
-async function loadClasses(){const activeProfile=profile;if(!activeProfile?.role||!activeProfile?.school_id)throw new Error('Your staff session or school is no longer available while classes are loading. Please sign in again.');let {data:existingClasses,error:loadError}=await db.from('classes').select('id,name,teacher_id').eq('school_id',activeProfile.school_id).order('name');if(loadError)throw loadError;existingClasses=existingClasses||[];if(existingClasses.length===0&&['admin','head_teacher'].includes(activeProfile.role)){const standardClasses=['Pre-Nursery','Nursery 1','Nursery 2','Nursery 3','Primary 1','Primary 2','Primary 3','Primary 4','Primary 5','Primary 6','JS 1','JS 2','JS 3','SS 1','SS 2','SS 3'];const existingNames=new Set(existingClasses.map(c=>c.name.trim().toLowerCase()));const missingClasses=standardClasses.filter(name=>!existingNames.has(name.toLowerCase()));if(missingClasses.length){const {error:seedError}=await db.from('classes').upsert(missingClasses.map(name=>({school_id:activeProfile.school_id,name,teacher_id:null})),{onConflict:'school_id,name',ignoreDuplicates:true});if(seedError)throw seedError;const {data:refreshedClasses,error:refreshError}=await db.from('classes').select('id,name,teacher_id').eq('school_id',activeProfile.school_id).order('name');if(refreshError)throw refreshError;existingClasses=refreshedClasses||[];}}const standardOrder=['Pre-Nursery','Nursery 1','Nursery 2','Nursery 3','Primary 1','Primary 2','Primary 3','Primary 4','Primary 5','Primary 6','JS 1','JS 2','JS 3','SS 1','SS 2','SS 3'];classes=existingClasses.sort((a,b)=>{const ai=standardOrder.findIndex(n=>n.toLowerCase()===a.name.trim().toLowerCase()),bi=standardOrder.findIndex(n=>n.toLowerCase()===b.name.trim().toLowerCase());return (ai<0?999:ai)-(bi<0?999:bi)||a.name.localeCompare(b.name)});const opts='<option value="">Choose a class</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');$('registerClass').innerHTML=opts;$('studentClass').innerHTML=opts;$('admissionClass').innerHTML=opts;$('classTeacher').innerHTML='<option value="">Unassigned</option>'+staff.filter(p=>p.role==='teacher').map(p=>'<option value="'+esc(p.id)+'">'+esc(p.full_name)+'</option>').join('');$('reportClass').innerHTML='<option value="">All accessible classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');if(activeProfile.role==='teacher'){$('registerClass').value=classes.find(c=>c.teacher_id===user.id)?.id||'';$('registerClass').disabled=true}else{$('registerClass').disabled=false}}
-async function loadStudents(){const {data,error}=await db.from('students').select('id,full_name,student_code,class_id,active,created_at,admission_date,admission_status').order('full_name');if(error)throw error;students=data||[];$("directoryClass").innerHTML='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');renderStudentDirectory()}
+async function loadWorkspace(){if(!user||!profile){show('authView');throw new Error('Your staff profile could not be loaded. Please sign in again.')}show('appView');$('welcomeTitle').textContent=profile.full_name;const {data:school,error:schoolError}=await workspaceStep('Loading school details',()=>db.from('schools').select('name').eq('id',profile.school_id).maybeSingle());if(schoolError)throw new Error('School details failed: '+schoolError.message);schoolDisplayName=school?.name||'SchoolFlow';$('welcomeSub').textContent=(school?.name||'School workspace')+' · '+profile.role.replace('_',' ');$('roleBadge').textContent=profile.role.replace('_',' ');document.querySelector('[data-tab="admissions"]').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role));document.querySelector('[data-tab="intake"]').classList.toggle('hidden',profile.role!=='teacher');document.querySelector('[data-tab="fees"]').classList.toggle('hidden',profile.role!=='admin');document.querySelector('[data-tab="parents"]').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role));$('classCreateArea').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role));$('studentForm').classList.toggle('hidden',profile.role!=='admin');$('inviteForm').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role)); $('inviteRole').querySelector('option[value="admin"]').disabled=profile.role!=='admin';$('inviteRole').querySelector('option[value="parent"]').disabled=profile.role!=='admin';$('inviteParentStudentWrap').classList.add('hidden');$('admissionForm').classList.toggle('hidden',profile.role!=='admin');$('admissionDate').value=today();await workspaceStep('Loading staff',loadStaff);await workspaceStep('Loading classes',loadClasses);await workspaceStep('Loading students',loadStudents);await workspaceStep('Loading attendance',loadRegister);await workspaceStep('Loading admissions',loadAdmissions);renderRegister();renderClasses();renderStaff();renderIntake();if(profile.role==='admin')await workspaceStep('Loading fee records',loadFeeRecords);if(typeof staffAssistant!=='undefined')staffAssistant.refreshPrompts();setTab('overview');msg('You are signed in. Your school workspace is ready.','success')}
+async function loadClasses(){const activeProfile=profile;if(!activeProfile?.role||!activeProfile?.school_id)throw new Error('Your staff session or school is no longer available while classes are loading. Please sign in again.');let {data:existingClasses,error:loadError}=await db.from('classes').select('id,name,teacher_id').eq('school_id',activeProfile.school_id).order('name');if(loadError)throw loadError;existingClasses=existingClasses||[];if(existingClasses.length===0&&['admin','head_teacher'].includes(activeProfile.role)){const standardClasses=['Pre-Nursery','Nursery 1','Nursery 2','Nursery 3','Primary 1','Primary 2','Primary 3','Primary 4','Primary 5','Primary 6','JS 1','JS 2','JS 3','SS 1','SS 2','SS 3'];const existingNames=new Set(existingClasses.map(c=>c.name.trim().toLowerCase()));const missingClasses=standardClasses.filter(name=>!existingNames.has(name.toLowerCase()));if(missingClasses.length){const {error:seedError}=await db.from('classes').upsert(missingClasses.map(name=>({school_id:activeProfile.school_id,name,teacher_id:null})),{onConflict:'school_id,name',ignoreDuplicates:true});if(seedError)throw seedError;const {data:refreshedClasses,error:refreshError}=await db.from('classes').select('id,name,teacher_id').eq('school_id',activeProfile.school_id).order('name');if(refreshError)throw refreshError;existingClasses=refreshedClasses||[];}}const standardOrder=['Pre-Nursery','Nursery 1','Nursery 2','Nursery 3','Primary 1','Primary 2','Primary 3','Primary 4','Primary 5','Primary 6','JS 1','JS 2','JS 3','SS 1','SS 2','SS 3'];classes=existingClasses.sort((a,b)=>{const ai=standardOrder.findIndex(n=>n.toLowerCase()===a.name.trim().toLowerCase()),bi=standardOrder.findIndex(n=>n.toLowerCase()===b.name.trim().toLowerCase());return (ai<0?999:ai)-(bi<0?999:bi)||a.name.localeCompare(b.name)});const opts='<option value="">Choose a class</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');$('registerClass').innerHTML=opts;$('studentClass').innerHTML=opts;$('admissionClass').innerHTML=opts;$('classTeacher').innerHTML='<option value="">Unassigned</option>'+staff.filter(p=>p.role==='teacher').map(p=>'<option value="'+esc(p.id)+'">'+esc(p.full_name)+'</option>').join('');$('reportClass').innerHTML='<option value="">All accessible classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');if($('mapClassFilter'))$('mapClassFilter').innerHTML='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');if(activeProfile.role==='teacher'){$('registerClass').value=classes.find(c=>c.teacher_id===user.id)?.id||'';$('registerClass').disabled=true}else{$('registerClass').disabled=false}}
+async function loadStudents(){const {data,error}=await db.from('students').select('id,full_name,student_code,class_id,active,created_at,admission_date,admission_status').order('full_name');if(error)throw error;students=data||[];$("directoryClass").innerHTML='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');if($('mapPinStudent'))$('mapPinStudent').innerHTML='<option value="">Choose a student to pin</option>'+students.filter(s=>s.active!==false).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.full_name)+(s.student_code?' · '+esc(s.student_code):'')+'</option>').join('');renderStudentDirectory();if(typeof syncCatchmentMapData==='function')syncCatchmentMapData()}
 async function loadStaff(){const {data,error}=await db.from('profiles').select('id,full_name,role').order('full_name');if(error)throw error;staff=data||[]}
 function parentLinkMessage(t,type=''){const el=$('parentLinkMessage');el.textContent=t;el.className='message'+(type?' '+type:'');el.classList.remove('hidden')}
 async function loadParentLinks(){if(!['admin','head_teacher'].includes(profile?.role))return;$('parentLinkStudent').innerHTML='<option value="">Choose a student</option>'+students.map(s=>'<option value="'+esc(s.id)+'">'+esc(s.full_name)+' · '+esc(s.student_code||'No ID')+'</option>').join('');const {data,error}=await db.from('student_guardians').select('student_id,guardian_name,guardian_email,guardian_phone,guardian_user_id').order('guardian_name');if(error)throw error;const rows=data||[];$('parentLinksList').innerHTML=rows.map(g=>{const st=students.find(s=>s.id===g.student_id);return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(st?.full_name||'Student record')+'</strong><br><small>'+esc(g.guardian_name)+' · '+esc(g.guardian_email||'No email recorded')+' · '+esc(g.guardian_phone||'No phone')+'</small></div><span class="status">'+(g.guardian_user_id?'Account linked':'Not linked')+'</span></div>'}).join('')||'<p class="muted">No guardian records found.</p>'}
@@ -384,9 +400,13 @@ function renderStaff(){
  const activeStaff=staff.filter(p=>['admin','head_teacher','teacher'].includes(p.role));
  $('staffList').innerHTML=activeStaff.map(p=>'<div class="item"><div style="flex:1"><strong>'+esc(p.full_name)+'</strong><br><small>'+esc(p.role.replace('_',' '))+'</small></div>'+(profile?.role==='admin'&&p.role==='teacher'?'<button type="button" class="danger" data-remove-teacher="'+esc(p.id)+'">Remove from school</button>':'')+'</div>').join('')||'<p class="muted">No staff profiles found.</p>';
 }
-function renderRegister(){$('registerList').innerHTML='';const classId=$('registerClass').value;const list=students.filter(s=>s.class_id===classId&&s.active);list.forEach(s=>{const status=marks[s.id]||'unmarked';const row=document.createElement('div');row.className='attendance';row.innerHTML='<div><strong>'+esc(s.full_name)+'</strong><br><small>'+esc(s.student_code||'Student record')+'</small></div><div class="choices">'+['present','late','absent'].map(v=>'<button type="button" data-student="'+esc(s.id)+'" data-status="'+v+'" class="'+(status===v?'selected':'')+'">'+v[0].toUpperCase()+v.slice(1)+'</button>').join('')+'</div>';$('registerList').appendChild(row)});$('registerSummary').textContent=list.length?list.length+' students · '+Object.values(marks).filter(v=>v==='present').length+' present · '+Object.values(marks).filter(v=>v==='late').length+' late · '+Object.values(marks).filter(v=>v==='absent').length+' absent':'No students in this class yet.';$('submitRegister').disabled=!classId||!list.length}
+function csvCell(v){const s=String(v??'');const safe=/^[=+\-@\t\r]/.test(s)?"'"+s:s;return '"'+safe.replace(/"/g,'""')+'"'}
+function downloadCsv(filename,headers,rows){const csv='\uFEFF'+[headers.map(csvCell).join(','),...rows.map(r=>r.map(csvCell).join(','))].join('\r\n');const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=filename;a.click();URL.revokeObjectURL(url)}
+function slugifyFilename(v){return String(v||'report').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'')||'report'}
+function renderRegister(){$('registerList').innerHTML='';const classId=$('registerClass').value;const list=students.filter(s=>s.class_id===classId&&s.active);list.forEach(s=>{const status=marks[s.id]||'unmarked';const row=document.createElement('div');row.className='attendance';row.innerHTML='<div><strong>'+esc(s.full_name)+'</strong><br><small>'+esc(s.student_code||'Student record')+'</small></div><div class="choices">'+['present','late','absent'].map(v=>'<button type="button" data-student="'+esc(s.id)+'" data-status="'+v+'" class="'+(status===v?'selected':'')+'">'+v[0].toUpperCase()+v.slice(1)+'</button>').join('')+'</div>';$('registerList').appendChild(row)});$('registerSummary').textContent=list.length?list.length+' students · '+Object.values(marks).filter(v=>v==='present').length+' present · '+Object.values(marks).filter(v=>v==='late').length+' late · '+Object.values(marks).filter(v=>v==='absent').length+' absent':'No students in this class yet.';$('submitRegister').disabled=!classId||!list.length;$('exportRegisterCsv').disabled=!classId||!list.length}
+$('exportRegisterCsv').addEventListener('click',()=>{const classId=$('registerClass').value;const list=students.filter(s=>s.class_id===classId&&s.active);if(!classId||!list.length){msg('Choose a class with students before exporting attendance.','error');return}const cl=classes.find(c=>c.id===classId);const date=$('registerDate').value||today();const className=cl?.name||'Class';const rows=list.map(s=>{const raw=marks[s.id]||'unmarked';const status=raw[0].toUpperCase()+raw.slice(1);return [date,className,s.full_name,s.student_code||'',status]});downloadCsv('attendance-'+slugifyFilename(className)+'-'+date+'.csv',['Date','Class','Student Name','Admission Number','Status'],rows);msg('Attendance CSV exported.','success')});
 
-let voiceRecognition=null,voiceDraft=null;
+let voiceDraft=null;
 function activeRegisterStudents(){const classId=$('registerClass').value;return students.filter(s=>s.class_id===classId&&s.active&&(s.admission_status||'admitted')==='admitted')}
 function voiceMessage(text){$('voiceStatus').textContent=text}
 function normalizeVoiceText(value){return ' '+String(value||'').toLowerCase().replace(/[^a-z0-9\s'-]/g,' ').replace(/\s+/g,' ').trim()+' '}
@@ -419,24 +439,46 @@ function interpretVoiceAttendance(raw){
 }
 function showVoicePreview(){
  try{const result=interpretVoiceAttendance($('voiceTranscript').value);voiceDraft=result.draft;$('applyVoiceAttendance').disabled=false;voiceMessage('Instruction interpreted. Review the preview, then apply it to the register.')}
- catch(err){voiceDraft=null;$('applyVoiceAttendance').disabled=true;$('voicePreview').textContent=err.message;voiceMessage('Could not interpret that instruction. Try again or use manual marking.')}
+ catch(err){voiceDraft=null;$('applyVoiceAttendance').disabled=true;$('voicePreview').textContent=err.message;voiceMessage('Could not interpret that instruction. Edit the text or try recording again.')}
 }
 $('previewVoiceAttendance').addEventListener('click',showVoicePreview);
 $('applyVoiceAttendance').addEventListener('click',()=>{if(!voiceDraft)return;Object.entries(voiceDraft).forEach(([id,status])=>marks[id]=status);renderRegister();voiceMessage('Voice statuses applied. Review every student, then submit attendance.');$('applyVoiceAttendance').disabled=true});
-$('startVoiceAttendance').addEventListener('click',()=>{
- const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
- if(!SpeechRecognition){voiceMessage('Voice recognition is not available in this browser. Continue with manual marking.');return}
- if(!$('registerClass').value){voiceMessage('Choose your class before starting voice attendance.');return}
- try{
-  voiceRecognition=new SpeechRecognition();voiceRecognition.lang='en-NG';voiceRecognition.continuous=false;voiceRecognition.interimResults=true;
-  $('startVoiceAttendance').disabled=true;$('stopVoiceAttendance').disabled=false;$('voiceTranscript').value='';voiceDraft=null;$('applyVoiceAttendance').disabled=true;voiceMessage('Listening… speak your instruction clearly.');
-  voiceRecognition.onresult=e=>{let transcript='';for(let i=0;i<e.results.length;i++)transcript+=e.results[i][0].transcript+' ';$('voiceTranscript').value=transcript.trim();if(e.results[e.results.length-1].isFinal)showVoicePreview()};
-  voiceRecognition.onerror=e=>voiceMessage('Voice recognition issue: '+(e.error||'please try again')+'. You can continue with manual marking.');
-  voiceRecognition.onend=()=>{$('startVoiceAttendance').disabled=false;$('stopVoiceAttendance').disabled=true;if($('voiceTranscript').value.trim())showVoicePreview()};
-  voiceRecognition.start();
- }catch(err){$('startVoiceAttendance').disabled=false;$('stopVoiceAttendance').disabled=true;voiceMessage('Could not start the microphone. Check browser microphone permission and try again.')}
+const attendanceVoiceRecorder=createAudioRecorder({
+ context:'attendance',
+ onStateChange(state){
+  if(state==='recording'){
+   $('startVoiceAttendance').disabled=true;
+   $('startVoiceAttendance').classList.add('mic-recording');
+   $('stopVoiceAttendance').disabled=false;
+   voiceDraft=null;
+   $('applyVoiceAttendance').disabled=true;
+   voiceMessage('Recording… speak your roll-call instruction, then tap Stop & transcribe.');
+  }else if(state==='transcribing'){
+   $('startVoiceAttendance').disabled=true;
+   $('startVoiceAttendance').classList.remove('mic-recording');
+   $('stopVoiceAttendance').disabled=true;
+   voiceMessage('Transcribing audio with Gemini…');
+  }else{
+   $('startVoiceAttendance').disabled=false;
+   $('startVoiceAttendance').classList.remove('mic-recording');
+   $('stopVoiceAttendance').disabled=true;
+  }
+ },
+ onTranscript(transcript){
+  $('voiceTranscript').value=transcript;
+  showVoicePreview();
+ },
+ onError(err){
+  voiceMessage((err?.message||'Could not transcribe audio.')+' You can edit the text below or continue with manual marking.');
+ }
 });
-$('stopVoiceAttendance').addEventListener('click',()=>{if(voiceRecognition)voiceRecognition.stop()});
+$('startVoiceAttendance').addEventListener('click',async()=>{
+ if(!$('registerClass').value){voiceMessage('Choose your class before starting voice attendance.');return}
+ $('voiceTranscript').value='';
+ $('voicePreview').textContent='';
+ try{await attendanceVoiceRecorder.start()}catch(err){voiceMessage(err.message||'Could not start the microphone.')}
+});
+$('stopVoiceAttendance').addEventListener('click',()=>attendanceVoiceRecorder.stop());
 $('registerList').addEventListener('click',e=>{const b=e.target.closest('button[data-student]');if(!b)return;marks[b.dataset.student]=b.dataset.status;renderRegister()});
 $('registerClass').addEventListener('change',async()=>{marks={};await loadRegister();renderRegister()});
 async function loadRegister(){const classId=$('registerClass').value;if(!classId)return;const date=$('registerDate').value;const {data:session,error}=await db.from('attendance_sessions').select('id').eq('class_id',classId).eq('attendance_date',date).maybeSingle();if(error)throw error;marks={};if(!session)return;const {data,error:e}=await db.from('attendance_records').select('student_id,status').eq('session_id',session.id);if(e)throw e;(data||[]).forEach(r=>marks[r.student_id]=r.status)}
@@ -465,14 +507,16 @@ $('applyReport').addEventListener('click',()=>loadReports().catch(e=>msg(e.messa
 $('exportReport').addEventListener('click',()=>{if(!reportRows.length){msg('There are no report rows to export. Apply filters first.','error');return}const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"';const csv=['Date,Class,Register status,Students marked',...reportRows.map(r=>[r.date,r.className,r.status,r.marked].map(quote).join(','))].join('\r\n');const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='schoolflow-attendance-report.csv';a.click();URL.revokeObjectURL(url);msg('CSV report exported.','success')});
 $('classForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);try{const name=$('className').value.trim(),teacherId=$('classTeacher').value||null;if(classes.some(c=>c.name.trim().toLowerCase()===name.toLowerCase()))throw new Error('That class already exists. Select it below to assign or change its teacher.');const {error}=await db.from('classes').insert({school_id:profile.school_id,name,teacher_id:teacherId});if(error){if(error.code==='23505')throw new Error('That class already exists. Select it below to assign or change its teacher.');throw error}$('className').value='';$('classTeacher').value='';await loadClasses();renderClasses();msg('Class created.','success')}catch(e){msg(e.message||'Could not create class.','error')}finally{busy(f,false)}});
 $('studentForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);try{const {error}=await db.from('students').insert({school_id:profile.school_id,class_id:$('studentClass').value,full_name:$('studentName').value.trim(),student_code:$('studentCode').value.trim()||null,admission_status:'admitted',active:true});if(error)throw error;$('studentName').value='';$('studentCode').value='';await loadStudents();renderClasses();renderRegister();renderAdmissions();msg('Student added.','success')}catch(e){msg(e.message,'error')}finally{busy(f,false)}});
-$('admissionForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);try{const fullName=$('admissionFullName').value.trim(),guardianName=$('guardianName').value.trim(),guardianPhone=$('guardianPhone').value.trim(),guardianEmail=$('guardianEmail').value.trim().toLowerCase()||null,admissionDate=$('admissionDate').value;if(!fullName||!guardianName||!guardianPhone||!admissionDate||!$('admissionClass').value)throw new Error('Complete the student, guardian, class, and admission date fields.');const {data,error}=await db.rpc('schoolflow_submit_admission',{p_class_id:$('admissionClass').value,p_full_name:fullName,p_admission_date:admissionDate,p_date_of_birth:$('admissionDob').value||null,p_guardian_name:guardianName,p_guardian_phone:guardianPhone,p_guardian_email:guardianEmail});if(error)throw error;f.reset();$('admissionDate').value=today();await loadStudents();await loadAdmissions();msg('Admission application saved. Generated admission number: '+(data?.[0]?.student_code||'created')+'. It remains pending until approved.','success')}catch(err){msg(err.message||'Could not submit admission.','error')}finally{busy(f,false)}});
+$('admissionForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);try{const fullName=$('admissionFullName').value.trim(),guardianName=$('guardianName').value.trim(),guardianPhone=$('guardianPhone').value.trim(),guardianEmail=$('guardianEmail').value.trim().toLowerCase()||null,admissionDate=$('admissionDate').value,busZone=$('admissionBusZone')?.value.trim()||'';if(!fullName||!guardianName||!guardianPhone||!admissionDate||!$('admissionClass').value)throw new Error('Complete the student, guardian, class, and admission date fields.');const {data,error}=await db.rpc('schoolflow_submit_admission',{p_class_id:$('admissionClass').value,p_full_name:fullName,p_admission_date:admissionDate,p_date_of_birth:$('admissionDob').value||null,p_guardian_name:guardianName,p_guardian_phone:guardianPhone,p_guardian_email:guardianEmail});if(error)throw error;const createdCode=data?.[0]?.student_code||null;const createdId=data?.[0]?.student_id||data?.[0]?.id||null;f.reset();$('admissionDate').value=today();await loadStudents();await loadAdmissions();if(pendingAdmissionPlace){const matched=students.find(s=>(createdId&&s.id===createdId)||(createdCode&&s.student_code===createdCode)||s.full_name.toLowerCase()===fullName.toLowerCase());const locKey=matched?.id||createdId||('admission:'+fullName.toLowerCase());saveStudentLocation(profile?.school_id,locKey,{...pendingAdmissionPlace,busZone,studentName:fullName,updatedAt:new Date().toISOString()});pendingAdmissionPlace=null;if($('admissionAddressPreview'))$('admissionAddressPreview').textContent='Search and select an address to pin this student on the Catchment & Transport Map.';syncCatchmentMapData();}msg('Admission application saved. Generated admission number: '+(createdCode||'created')+'. It remains pending until approved.','success')}catch(err){msg(err.message||'Could not submit admission.','error')}finally{busy(f,false)}});
 $('admissionSearch').addEventListener('input',renderAdmissions);$('admissionStatusFilter').addEventListener('change',renderAdmissions);
 $('admissionsList').addEventListener('click',async e=>{const b=e.target.closest('button[data-admission-action]');if(!b)return;const s=students.find(x=>x.id===b.dataset.studentId);if(!s)return;const action=b.dataset.admissionAction;if(!['approve','reject'].includes(action))return;if(!confirm((action==='approve'?'Approve admission for ':'Reject admission for ')+s.full_name+'?'))return;b.disabled=true;try{const {error}=await db.rpc('schoolflow_review_admission',{p_student_id:s.id,p_decision:action});if(error)throw error;await loadStudents();renderAdmissions();renderClasses();renderRegister();msg(action==='approve'?'Admission approved. Student is now active in the class.':'Admission rejected. Student remains inactive.','success')}catch(err){msg(err.message||'Could not update admission status.','error')}finally{b.disabled=false}});
 $('studentSearch').addEventListener('input',renderStudentDirectory);
 $('directoryClass').addEventListener('change',renderStudentDirectory);
 $('directoryStatus').addEventListener('change',renderStudentDirectory);
 $('closeStudentProfile').addEventListener('click',()=>{$('studentProfilePanel').classList.add('hidden')});
-async function openStudentProfile(studentId){const s=students.find(x=>x.id===studentId);if(!s)return;const cl=classes.find(x=>x.id===s.class_id);$('studentProfilePanel').classList.remove('hidden');$('studentProfileTitle').textContent=s.full_name;$('studentProfileSub').textContent=(s.student_code||'No admission number')+' · '+(cl?.name||'Class unavailable')+' · '+((s.admission_status||'admitted')==='pending'?'Pending admission':(s.admission_status||'admitted')==='rejected'?'Admission rejected':s.active?'Active enrollment':'Archived');$('studentProfileSummary').innerHTML='<div class="report-kpi">Enrollment<strong>'+(s.active?'Active':'Archived')+'</strong></div><div class="report-kpi">Class<strong>'+esc(cl?.name||'Unavailable')+'</strong></div><div class="report-kpi">Admission number<strong>'+esc(s.student_code||'Not set')+'</strong></div><div class="report-kpi">Record created<strong>'+esc(s.created_at?s.created_at.slice(0,10):'Unknown')+'</strong></div>';$('studentProfileAttendance').innerHTML='<p class="muted">Loading attendance history…</p>';$('studentProfilePanel').scrollIntoView({behavior:'smooth',block:'start'});try{const {data,error}=await db.from('attendance_records').select('status,marked_at,attendance_sessions(attendance_date,status,class_id)').eq('student_id',studentId).order('marked_at',{ascending:false});if(error)throw error;const records=(data||[]).filter(r=>r.attendance_sessions);const counts={present:0,late:0,absent:0};records.forEach(r=>{if(Object.prototype.hasOwnProperty.call(counts,r.status))counts[r.status]++});$('studentProfileSummary').innerHTML+='<div class="report-kpi">Registers<strong>'+records.length+'</strong></div><div class="report-kpi">Present<strong>'+counts.present+'</strong></div><div class="report-kpi">Late<strong>'+counts.late+'</strong></div><div class="report-kpi">Absent<strong>'+counts.absent+'</strong></div>';$('studentProfileAttendance').innerHTML=records.map(r=>{const session=r.attendance_sessions;const sessionClass=classes.find(x=>x.id===session.class_id);return '<div class="item"><div><strong>'+esc(session.attendance_date||'Date unavailable')+'</strong><br><small>'+esc(sessionClass?.name||'Class unavailable')+' · '+esc(session.status||'Register status unknown')+'</small></div><span class="status">'+esc(String(r.status||'unknown').replace(/^./,m=>m.toUpperCase()))+'</span></div>'}).join('')||'<p class="muted">No accessible attendance records were found for this student yet.</p>'}catch(err){$('studentProfileAttendance').innerHTML='<p class="muted">Could not load attendance history: '+esc(err.message||'Please try again.')+'</p>'}}
+let studentAttendanceExport=null,activeProfileStudentId=null;
+$('exportStudentAttendanceCsv').addEventListener('click',()=>{if(!studentAttendanceExport||!studentAttendanceExport.records.length){msg('There are no attendance records to export for this student.','error');return}const {student,records}=studentAttendanceExport;const rows=records.map(r=>{const session=r.attendance_sessions;const sessionClass=classes.find(x=>x.id===session.class_id);return [student.full_name,student.student_code||'',session.attendance_date||'',sessionClass?.name||'',session.status||'',String(r.status||'unknown').replace(/^./,m=>m.toUpperCase())]});downloadCsv('student-attendance-'+slugifyFilename(student.full_name)+'.csv',['Student Name','Admission Number','Date','Class','Register Status','Attendance Status'],rows);msg('Student attendance CSV exported.','success')});
+async function openStudentProfile(studentId){const s=students.find(x=>x.id===studentId);if(!s)return;const cl=classes.find(x=>x.id===s.class_id);activeProfileStudentId=studentId;studentAttendanceExport=null;$('exportStudentAttendanceCsv').disabled=true;$('studentProfilePanel').classList.remove('hidden');$('studentProfileTitle').textContent=s.full_name;$('studentProfileSub').textContent=(s.student_code||'No admission number')+' · '+(cl?.name||'Class unavailable')+' · '+((s.admission_status||'admitted')==='pending'?'Pending admission':(s.admission_status||'admitted')==='rejected'?'Admission rejected':s.active?'Active enrollment':'Archived');$('studentProfileSummary').innerHTML='<div class="report-kpi">Enrollment<strong>'+(s.active?'Active':'Archived')+'</strong></div><div class="report-kpi">Class<strong>'+esc(cl?.name||'Unavailable')+'</strong></div><div class="report-kpi">Admission number<strong>'+esc(s.student_code||'Not set')+'</strong></div><div class="report-kpi">Record created<strong>'+esc(s.created_at?s.created_at.slice(0,10):'Unknown')+'</strong></div>';refreshProfileLocationDisplay(studentId);initProfileAutocomplete();$('studentProfileAttendance').innerHTML='<p class="muted">Loading attendance history…</p>';$('studentProfilePanel').scrollIntoView({behavior:'smooth',block:'start'});try{const {data,error}=await db.from('attendance_records').select('status,marked_at,attendance_sessions(attendance_date,status,class_id)').eq('student_id',studentId).order('marked_at',{ascending:false});if(error)throw error;const records=(data||[]).filter(r=>r.attendance_sessions);studentAttendanceExport={student:s,records};$('exportStudentAttendanceCsv').disabled=!records.length;const counts={present:0,late:0,absent:0};records.forEach(r=>{if(Object.prototype.hasOwnProperty.call(counts,r.status))counts[r.status]++});$('studentProfileSummary').innerHTML+='<div class="report-kpi">Registers<strong>'+records.length+'</strong></div><div class="report-kpi">Present<strong>'+counts.present+'</strong></div><div class="report-kpi">Late<strong>'+counts.late+'</strong></div><div class="report-kpi">Absent<strong>'+counts.absent+'</strong></div>';$('studentProfileAttendance').innerHTML=records.map(r=>{const session=r.attendance_sessions;const sessionClass=classes.find(x=>x.id===session.class_id);return '<div class="item"><div><strong>'+esc(session.attendance_date||'Date unavailable')+'</strong><br><small>'+esc(sessionClass?.name||'Class unavailable')+' · '+esc(session.status||'Register status unknown')+'</small></div><span class="status">'+esc(String(r.status||'unknown').replace(/^./,m=>m.toUpperCase()))+'</span></div>'}).join('')||'<p class="muted">No accessible attendance records were found for this student yet.</p>'}catch(err){$('studentProfileAttendance').innerHTML='<p class="muted">Could not load attendance history: '+esc(err.message||'Please try again.')+'</p>'}}
 $('studentDirectory').addEventListener('click',async e=>{const b=e.target.closest('button[data-student-action]');if(!b)return;const s=students.find(x=>x.id===b.dataset.studentId);if(!s)return;try{if(b.dataset.studentAction==='view'){await openStudentProfile(s.id);return}if(b.dataset.studentAction==='toggle'){const next=!s.active;const action=next?'restore':'archive';if(!confirm((next?'Restore':'Archive')+' '+s.full_name+'? '+(next?'The student will appear in active lists again.':'The student will be hidden from active lists, but their attendance history will be preserved.')))return;b.disabled=true;const {error}=await db.from('students').update({active:next}).eq('id',s.id);if(error)throw error;await loadStudents();renderClasses();renderRegister();msg('Student '+(next?'restored':'archived')+'. Attendance history was preserved.','success');return}
 if(b.dataset.studentAction==='edit'){const row=b.closest('[data-student-row]');row.innerHTML='<form data-student-edit="'+esc(s.id)+'" class="grid" style="width:100%"><div class="field"><label>Full name</label><input name="full_name" required maxlength="160" value="'+esc(s.full_name)+'"></div><div class="field"><label>Admission number</label><input name="student_code" maxlength="80" value="'+esc(s.student_code||'')+'"></div><div class="field"><label>Class</label><select name="class_id" required>'+classes.map(cl=>'<option value="'+esc(cl.id)+'" '+(cl.id===s.class_id?'selected':'')+'>'+esc(cl.name)+'</option>').join('')+'</select></div><div class="row"><button type="submit">Save changes</button><button type="button" class="secondary" data-student-action="cancel" data-student-id="'+esc(s.id)+'">Cancel</button></div></form>';return}
 if(b.dataset.studentAction==='cancel'){renderStudentDirectory()}
@@ -491,5 +535,367 @@ $('acceptInviteBtn').addEventListener('click',async()=>{const b=$('acceptInviteB
 $('signOutBtn').addEventListener('click',async()=>{await db.auth.signOut();user=null;profile=null;show('authView');msg('Signed out.','success')});
 async function start(){try{const {data:{session},error}=await db.auth.getSession();if(error)throw error;if(!session){show('authView');return}user=session.user;await loadProfile()}catch(e){if(user){workspaceLoadFailed(e)}else{show('authView');msg('Unable to check your sign-in session: '+(e.message||'Please refresh and try again.'),'error')}}}
 db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){$('authView').classList.add('hidden');$('setupView').classList.add('hidden');$('appView').classList.add('hidden');$('recoveryView').classList.remove('hidden');msg('Choose a new password to finish recovering your account.','');return}if(event==='SIGNED_OUT'){user=null;profile=null;classes=[];students=[];staff=[];guardians=[];show('authView')}});
+/* Gemini dictation add-ons for Teacher remarks and Staff messages */
+attachMicDictationButton($('dictateRemarkBtn'),$('resultRemarks'),{context:'remarks',statusEl:$('dictateRemarkStatus'),append:true});
+attachMicDictationButton($('dictateStaffChatBtn'),$('staffChatBody'),{context:'general',statusEl:$('staffChatStatus'),append:true});
+
+/* Slide-over Staff Gemini Assistant (role-aware + Live Google Search grounding) */
+const staffAssistant=mountGeminiAssistant({
+ portal:'staff',
+ title:'SchoolFlow Assistant',
+ subtitle:'Role-aware school assistant with optional Live Google Search.',
+ allowSearch:true,
+ triggerButtons:[$('openStaffAssistant')],
+ getContext:()=>({
+  role:profile?.role||'staff',
+  fullName:profile?.full_name||'',
+  schoolName:schoolDisplayName,
+  activeTab,
+  totalStudents:students.filter(s=>s.active!==false).length,
+  totalClasses:classes.length,
+  pendingAdmissions:students.filter(s=>(s.admission_status||'admitted')==='pending').length,
+  selectedRegisterClass:classes.find(c=>c.id===$('registerClass')?.value)?.name||'',
+  attendanceMarkedToday:Object.values(marks).filter(Boolean).length,
+  feeRecordsCount:feeRecords.length,
+  outstandingFeeNaira:feeRecords.reduce((s,r)=>s+Math.max(0,Number(r.amount_due||0)-Number(r.amount_paid||0)),0)
+ }),
+ getQuickPrompts:()=>{
+  if(profile?.role==='teacher'){
+   return [
+    {label:'Draft lesson note',prompt:'Draft a structured 40-minute lesson note aligned with the Nigerian NERDC curriculum for my class. Include objectives, starter activity, teaching steps, and quick classwork.',useSearch:false},
+    {label:'Parent message',prompt:'Draft a warm, concise message to a parent celebrating their child\'s progress while gently noting areas to practice at home.',useSearch:false},
+    {label:'Report card remarks',prompt:'Write 6 varied, encouraging teacher report card remarks covering A, B, C, and students who need extra support.',useSearch:false},
+    {label:'Live: WAEC / BECE dates',prompt:'Look up current WAEC, NECO, and BECE exam dates and Nigerian public holidays for the current academic year.',useSearch:true}
+   ];
+  }
+  return [
+   {label:'Draft school circular',prompt:'Draft a polite school-wide circular to parents about morning resumption punctuality, school uniform standards, and mid-term test dates.',useSearch:false},
+   {label:'Fee follow-up message',prompt:'Draft a courteous fee balance reminder message for parents with part-paid or unpaid term balances.',useSearch:false},
+   {label:'Attendance action plan',prompt:'Based on our school workspace overview, suggest practical steps for improving morning punctuality and following up with absent students.',useSearch:false},
+   {label:'Live: School calendar & holidays',prompt:'Search for current Nigerian federal and state school term dates, public holidays, and WAEC/NECO exam timetable notices.',useSearch:true},
+   {label:'Live: Budget & statutory info',prompt:'Look up current Nigerian school statutory compliance reminders and practical benchmark prices for budgeting utilities, diesel, and stationery.',useSearch:true}
+  ];
+ }
+});
+
+$('financeSearchAssistantBtn')?.addEventListener('click',()=>{
+ staffAssistant.open({
+  useSearch:true,
+  presetPrompt:'Look up current Nigerian school statutory compliance guidelines and benchmark budgeting tips for utilities, transport fuel, and learning supplies.'
+ });
+});
+
+/* Google Maps Platform: Admissions Autocomplete, Student Profile Location, and Catchment & Transport Map */
+let pendingAdmissionPlace=null,admissionsAutocompleteReady=false;
+let pendingProfilePlace=null,profileAutocompleteReady=false;
+let pendingCampusPlace=null,pendingMapStudentPlace=null;
+let catchmentMap=null,catchmentInitStarted=false,catchmentMarkers=[],catchmentRoutePolylines=[];
+
+function setMapStatus(text){
+ const el=$('mapStatusText');
+ if(el)el.textContent=text||'';
+}
+
+async function initAdmissionsAutocomplete(){
+ if(admissionsAutocompleteReady||!$('admissionAddressAutocomplete'))return;
+ admissionsAutocompleteReady=true;
+ try{
+  await mountPlaceAutocomplete($('admissionAddressAutocomplete'),{
+   placeholder:'Search guardian/student home address or landmark…',
+   onSelect(place){
+    pendingAdmissionPlace=place;
+    if($('admissionAddressPreview'))$('admissionAddressPreview').textContent='Selected address: '+place.formattedAddress;
+   },
+   onError(err){
+    if($('admissionAddressPreview'))$('admissionAddressPreview').textContent=err.message||'Could not load address details.';
+   }
+  });
+ }catch(err){
+  admissionsAutocompleteReady=false;
+  if($('admissionAddressPreview'))$('admissionAddressPreview').textContent=err.message||'Address autocomplete is currently unavailable.';
+ }
+}
+
+function refreshProfileLocationDisplay(studentId){
+ const loc=loadStudentLocations(profile?.school_id)[studentId];
+ const display=$('profileAddressDisplay');
+ const zoneInput=$('profileBusZone');
+ if(display){
+  display.textContent=loc
+   ?(loc.formattedAddress+(loc.busZone?' · Bus zone: '+loc.busZone:''))
+   :'No home address pinned yet.';
+ }
+ if(zoneInput)zoneInput.value=loc?.busZone||'';
+ pendingProfilePlace=null;
+}
+
+async function initProfileAutocomplete(){
+ if(profileAutocompleteReady||!$('profileAddressAutocomplete'))return;
+ profileAutocompleteReady=true;
+ try{
+  await mountPlaceAutocomplete($('profileAddressAutocomplete'),{
+   placeholder:'Search student home or pickup address…',
+   onSelect(place){
+    pendingProfilePlace=place;
+    if($('profileAddressDisplay'))$('profileAddressDisplay').textContent='Ready to save: '+place.formattedAddress;
+   },
+   onError(err){
+    msg(err.message||'Could not fetch address details.','error');
+   }
+  });
+ }catch(err){
+  profileAutocompleteReady=false;
+  if($('profileAddressDisplay'))$('profileAddressDisplay').textContent=err.message||'Address search unavailable.';
+ }
+}
+
+$('saveProfileAddressBtn')?.addEventListener('click',()=>{
+ if(!activeProfileStudentId)return;
+ const existing=loadStudentLocations(profile?.school_id)[activeProfileStudentId];
+ const base=pendingProfilePlace||existing;
+ if(!base){msg('Search and select an address from Google Maps first.','error');return}
+ const st=students.find(x=>x.id===activeProfileStudentId);
+ saveStudentLocation(profile?.school_id,activeProfileStudentId,{
+  ...base,
+  busZone:$('profileBusZone')?.value.trim()||'',
+  studentName:st?.full_name||base.studentName||'',
+  updatedAt:new Date().toISOString()
+ });
+ refreshProfileLocationDisplay(activeProfileStudentId);
+ syncCatchmentMapData();
+ msg('Student home location pin saved.','success');
+});
+
+$('clearProfileAddressBtn')?.addEventListener('click',()=>{
+ if(!activeProfileStudentId)return;
+ removeStudentLocation(profile?.school_id,activeProfileStudentId);
+ refreshProfileLocationDisplay(activeProfileStudentId);
+ syncCatchmentMapData();
+ msg('Student location pin cleared.','success');
+});
+
+$('openCatchmentFromAdmissions')?.addEventListener('click',()=>{
+ setTab('classes');
+ setTimeout(()=>$('catchmentMapPanel')?.scrollIntoView({behavior:'smooth',block:'start'}),80);
+});
+
+function clearCatchmentRoute(){
+ catchmentRoutePolylines.forEach(p=>p.setMap(null));
+ catchmentRoutePolylines=[];
+ if($('catchmentRouteInfo')){
+  $('catchmentRouteInfo').classList.add('hidden');
+  $('catchmentRouteInfo').textContent='';
+ }
+}
+
+async function showStudentToCampusRoute(studentLabel,loc){
+ const campus=loadCampusLocation(profile?.school_id);
+ if(!campus){
+  setMapStatus('Save the school campus location above first to calculate routes.');
+  return;
+ }
+ clearCatchmentRoute();
+ setMapStatus('Calculating driving route to school…');
+ try{
+  const result=await computeSchoolRoute({
+   origin:{lat:loc.lat,lng:loc.lng},
+   destination:{lat:campus.lat,lng:campus.lng},
+   travelMode:'DRIVE',
+   map:catchmentMap
+  });
+  if(!result){setMapStatus('No driving route found for this pin.');return}
+  catchmentRoutePolylines=result.polylines||[];
+  const info=$('catchmentRouteInfo');
+  if(info){
+   info.textContent=studentLabel+' → '+(campus.name||schoolDisplayName)+': '+result.distanceText+' · Approx. '+result.durationText+' drive'+(loc.busZone?' · Zone: '+loc.busZone:'');
+   info.classList.remove('hidden');
+  }
+  setMapStatus('Route displayed on map.');
+ }catch(err){
+  setMapStatus(err.message||'Could not calculate driving route.');
+ }
+}
+
+function getFilteredPinnedStudents(){
+ const locs=loadStudentLocations(profile?.school_id);
+ const classFilter=$('mapClassFilter')?.value||'';
+ const entries=[];
+ for(const [key,loc] of Object.entries(locs)){
+  if(!loc||typeof loc.lat!=='number'||typeof loc.lng!=='number')continue;
+  const student=students.find(s=>s.id===key);
+  if(classFilter&&student&&student.class_id!==classFilter)continue;
+  if(classFilter&&!student)continue;
+  const cls=student?classes.find(c=>c.id===student.class_id):null;
+  entries.push({key,loc,student,className:cls?.name||'Unassigned',label:student?.full_name||loc.studentName||'Student'});
+ }
+ return entries;
+}
+
+function renderCatchmentPinsList(){
+ const entries=getFilteredPinnedStudents();
+ const campus=loadCampusLocation(profile?.school_id);
+ if($('catchmentPinCount'))$('catchmentPinCount').textContent=entries.length+(entries.length===1?' student pinned':' students pinned');
+ if($('campusLocationDisplay')){
+  $('campusLocationDisplay').textContent=campus
+   ?'Campus pinned: '+campus.formattedAddress+(campus.dropoffNote?' · '+campus.dropoffNote:'')
+   :'Set your school\'s address so transport distances & parent directions work.';
+ }
+ if($('campusDropoffNote')&&!$('campusDropoffNote').value&&campus?.dropoffNote){
+  $('campusDropoffNote').value=campus.dropoffNote;
+ }
+ const listEl=$('catchmentPinsList');
+ if(!listEl)return;
+ listEl.innerHTML=entries.length
+  ?entries.map(({key,loc,className,label})=>'<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(label)+'</strong> <small>· '+esc(className)+'</small><br><small>'+esc(loc.formattedAddress)+(loc.busZone?' · Zone: '+esc(loc.busZone):'')+'</small></div><div class="top-actions"><button type="button" class="secondary btn-sm" data-route-student="'+esc(key)+'">Route to school</button><button type="button" class="secondary btn-sm" data-unpin-student="'+esc(key)+'">Remove</button></div></div>').join('')
+  :'<p class="muted">No students pinned for this filter yet. Pin a student above, during Admissions, or from a Student Profile.</p>';
+}
+
+async function renderCatchmentMarkers(){
+ if(!catchmentMap)return;
+ catchmentMarkers.forEach(m=>{m.map=null});
+ catchmentMarkers=[];
+ const campus=loadCampusLocation(profile?.school_id);
+ const entries=getFilteredPinnedStudents();
+ const boundsPoints=[];
+
+ if(campus&&typeof campus.lat==='number'&&typeof campus.lng==='number'){
+  const campusMarker=await createPinMarker({
+   map:catchmentMap,
+   position:{lat:campus.lat,lng:campus.lng},
+   title:(campus.name||schoolDisplayName)+' (School Campus)',
+   glyphText:'SCH',
+   background:'#167a55',
+   borderColor:'#0f573c',
+   glyphColor:'#ffffff',
+   onClick:()=>{
+    setMapStatus('Campus: '+campus.formattedAddress+(campus.dropoffNote?' · '+campus.dropoffNote:''));
+   }
+  });
+  catchmentMarkers.push(campusMarker);
+  boundsPoints.push({lat:campus.lat,lng:campus.lng});
+ }
+
+ for(const {label,loc} of entries){
+  const initials=label.trim().split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase()||'ST';
+  const marker=await createPinMarker({
+   map:catchmentMap,
+   position:{lat:loc.lat,lng:loc.lng},
+   title:label+' · '+loc.formattedAddress,
+   glyphText:initials,
+   background:'#292267',
+   borderColor:'#191445',
+   glyphColor:'#ffffff',
+   onClick:()=>showStudentToCampusRoute(label,loc)
+  });
+  catchmentMarkers.push(marker);
+  boundsPoints.push({lat:loc.lat,lng:loc.lng});
+ }
+
+ if(boundsPoints.length===1){
+  catchmentMap.setCenter(boundsPoints[0]);
+  catchmentMap.setZoom(14);
+ }else if(boundsPoints.length>1&&window.google?.maps?.LatLngBounds){
+  const bounds=new window.google.maps.LatLngBounds();
+  boundsPoints.forEach(pt=>bounds.extend(pt));
+  catchmentMap.fitBounds(bounds,60);
+ }
+}
+
+function syncCatchmentMapData(){
+ renderCatchmentPinsList();
+ if(catchmentMap)renderCatchmentMarkers().catch(err=>setMapStatus(err.message||'Could not refresh map pins.'));
+}
+
+async function initCatchmentMapPanel(){
+ renderCatchmentPinsList();
+ if(catchmentInitStarted||!$('catchmentMap'))return;
+ catchmentInitStarted=true;
+ setMapStatus('Loading Google Maps…');
+ try{
+  const campus=loadCampusLocation(profile?.school_id);
+  catchmentMap=await createSchoolMap($('catchmentMap'),{
+   center:campus?{lat:campus.lat,lng:campus.lng}:DEFAULT_NG_CENTER,
+   zoom:campus?14:11
+  });
+  await Promise.all([
+   mountPlaceAutocomplete($('campusAddressAutocomplete'),{
+    placeholder:'Search your school campus address…',
+    onSelect(place){
+     pendingCampusPlace=place;
+     if($('campusLocationDisplay'))$('campusLocationDisplay').textContent='Selected campus: '+place.formattedAddress+' (tap Save campus location)';
+    },
+    onError(err){setMapStatus(err.message||'Could not read campus place.')}
+   }),
+   mountPlaceAutocomplete($('mapStudentAddressAutocomplete'),{
+    placeholder:'Search selected student\'s home address…',
+    onSelect(place){
+     pendingMapStudentPlace=place;
+     setMapStatus('Address ready: '+place.formattedAddress);
+    },
+    onError(err){setMapStatus(err.message||'Could not read student address.')}
+   })
+  ]);
+  await renderCatchmentMarkers();
+  setMapStatus('Click any student pin or "Route to school" to measure driving distance.');
+ }catch(err){
+  catchmentInitStarted=false;
+  setMapStatus(err.message||'Google Maps could not be initialized.');
+ }
+}
+
+$('saveCampusBtn')?.addEventListener('click',()=>{
+ const existing=loadCampusLocation(profile?.school_id);
+ const base=pendingCampusPlace||existing;
+ if(!base){setMapStatus('Search and select the school campus address first.');return}
+ saveCampusLocation(profile?.school_id,{
+  ...base,
+  name:schoolDisplayName,
+  dropoffNote:$('campusDropoffNote')?.value.trim()||'',
+  updatedAt:new Date().toISOString()
+ });
+ pendingCampusPlace=null;
+ clearCatchmentRoute();
+ syncCatchmentMapData();
+ setMapStatus('School campus location saved. Parents can now see directions in the Parent Portal.');
+});
+
+$('saveMapStudentPinBtn')?.addEventListener('click',()=>{
+ const studentId=$('mapPinStudent')?.value;
+ if(!studentId){setMapStatus('Choose a student to pin first.');return}
+ if(!pendingMapStudentPlace){setMapStatus('Search and select an address for this student first.');return}
+ const st=students.find(s=>s.id===studentId);
+ saveStudentLocation(profile?.school_id,studentId,{
+  ...pendingMapStudentPlace,
+  studentName:st?.full_name||'',
+  updatedAt:new Date().toISOString()
+ });
+ pendingMapStudentPlace=null;
+ syncCatchmentMapData();
+ setMapStatus('Pinned '+(st?.full_name||'student')+' on the catchment map.');
+});
+
+$('mapClassFilter')?.addEventListener('change',()=>{
+ clearCatchmentRoute();
+ syncCatchmentMapData();
+});
+
+$('catchmentPinsList')?.addEventListener('click',e=>{
+ const routeBtn=e.target.closest('[data-route-student]');
+ if(routeBtn){
+  const key=routeBtn.dataset.routeStudent;
+  const loc=loadStudentLocations(profile?.school_id)[key];
+  const st=students.find(s=>s.id===key);
+  if(loc)showStudentToCampusRoute(st?.full_name||loc.studentName||'Student',loc);
+  return;
+ }
+ const removeBtn=e.target.closest('[data-unpin-student]');
+ if(removeBtn){
+  removeStudentLocation(profile?.school_id,removeBtn.dataset.unpinStudent);
+  clearCatchmentRoute();
+  syncCatchmentMapData();
+  setMapStatus('Student pin removed.');
+ }
+});
+
 window.__schoolflowModuleReady = true;
 start();

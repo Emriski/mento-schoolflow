@@ -1,0 +1,153 @@
+// Server-side Supabase JWT verification and role resolution.
+// Uses the caller's own Bearer JWT against Supabase Auth and PostgREST so
+// Supabase RLS enforces tenant isolation with zero service-role key required.
+
+const PROD_HOSTS = new Set([
+  "mento-schoolflow.vercel.app",
+  "mento-schoolflow-mento-solutions.vercel.app",
+  "mento-schoolflow-git-main-mento-solutions.vercel.app",
+]);
+
+const DEFAULT_PROD_SUPABASE_URL = "https://rkwcfkkckfitcgvstekr.supabase.co";
+const DEFAULT_PROD_SUPABASE_KEY = "sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC";
+const DEFAULT_STAGING_SUPABASE_URL = "https://jzrxzbejnudzkhbjyxai.supabase.co";
+const DEFAULT_STAGING_SUPABASE_KEY = "sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o";
+
+const STAFF_ROLES = new Set(["admin", "head_teacher", "teacher"]);
+
+export function getSupabaseServerConfig(req) {
+  const envUrl = String(
+    process.env.SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const envKey = String(
+    process.env.SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      ""
+  ).trim();
+
+  if (envUrl && envKey) {
+    return { url: envUrl, anonKey: envKey };
+  }
+
+  const rawHost = String(
+    req?.headers?.["x-forwarded-host"] || req?.headers?.host || ""
+  )
+    .split(",")[0]
+    .trim()
+    .split(":")[0]
+    .toLowerCase();
+
+  const isProd = PROD_HOSTS.has(rawHost);
+  return {
+    url: isProd ? DEFAULT_PROD_SUPABASE_URL : DEFAULT_STAGING_SUPABASE_URL,
+    anonKey: isProd ? DEFAULT_PROD_SUPABASE_KEY : DEFAULT_STAGING_SUPABASE_KEY,
+  };
+}
+
+export function extractBearerToken(req) {
+  const header = String(req?.headers?.authorization || req?.headers?.Authorization || "").trim();
+  if (!header.toLowerCase().startsWith("bearer ")) return "";
+  return header.slice(7).trim();
+}
+
+function httpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+export async function authenticateSupabaseRequest(req) {
+  const token = extractBearerToken(req);
+  if (!token || token.length < 20) {
+    throw httpError(401, "Sign in is required to use this service.");
+  }
+
+  const { url, anonKey } = getSupabaseServerConfig(req);
+  const authHeaders = {
+    apikey: anonKey,
+    Authorization: `Bearer ${token}`,
+    Accept: "application/json",
+  };
+
+  let userRes;
+  try {
+    userRes = await fetch(`${url}/auth/v1/user`, {
+      method: "GET",
+      headers: authHeaders,
+    });
+  } catch {
+    throw httpError(503, "Could not verify your sign-in session right now. Please try again.");
+  }
+
+  if (!userRes.ok) {
+    throw httpError(401, "Your sign-in session has expired. Please sign in again.");
+  }
+
+  const user = await userRes.json().catch(() => null);
+  const userId = String(user?.id || "").trim();
+  if (!userId) {
+    throw httpError(401, "Invalid sign-in session.");
+  }
+
+  // Resolve staff profile strictly server-side using the user's own JWT (respecting RLS).
+  const profileUrl = `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(
+    userId
+  )}&select=id,school_id,role,full_name&limit=1`;
+  const profileRes = await fetch(profileUrl, {
+    method: "GET",
+    headers: authHeaders,
+  });
+
+  if (profileRes.ok) {
+    const rows = await profileRes.json().catch(() => []);
+    const profile = Array.isArray(rows) ? rows[0] : null;
+    if (profile && STAFF_ROLES.has(String(profile.role || "").toLowerCase())) {
+      return {
+        userId,
+        email: user.email || "",
+        portal: "staff",
+        role: String(profile.role).toLowerCase(),
+        schoolId: profile.school_id || null,
+        fullName: profile.full_name || "",
+      };
+    }
+  }
+
+  // Otherwise verify whether the user is an authenticated linked parent.
+  const guardianUrl = `${url}/rest/v1/student_guardians?guardian_user_id=eq.${encodeURIComponent(
+    userId
+  )}&select=school_id,student_id&limit=1`;
+  const guardianRes = await fetch(guardianUrl, {
+    method: "GET",
+    headers: authHeaders,
+  });
+
+  if (guardianRes.ok) {
+    const gRows = await guardianRes.json().catch(() => []);
+    const link = Array.isArray(gRows) ? gRows[0] : null;
+    if (link) {
+      return {
+        userId,
+        email: user.email || "",
+        portal: "parent",
+        role: "parent",
+        schoolId: link.school_id || null,
+        fullName: user.user_metadata?.full_name || "",
+      };
+    }
+  }
+
+  throw httpError(
+    403,
+    "Your account is not linked to an active SchoolFlow staff or parent workspace."
+  );
+}

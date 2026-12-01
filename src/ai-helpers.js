@@ -31,15 +31,58 @@ function blobToBase64(blob) {
   });
 }
 
+let aiAuthTokenProvider = null;
+let featureFlagsPromise = null;
+
+export function setAiAuthTokenProvider(fn) {
+  aiAuthTokenProvider = typeof fn === "function" ? fn : null;
+}
+
+export async function fetchFeatureFlags({ force = false } = {}) {
+  if (force) featureFlagsPromise = null;
+  if (!featureFlagsPromise) {
+    featureFlagsPromise = (async () => {
+      try {
+        const res = await fetch("/api/config/features", { cache: "no-store" });
+        if (!res.ok) return { aiChat: false, aiTranscribe: false, maps: false };
+        const data = await res.json().catch(() => ({}));
+        return {
+          aiChat: Boolean(data?.aiChat),
+          aiTranscribe: Boolean(data?.aiTranscribe),
+          maps: Boolean(data?.maps),
+        };
+      } catch {
+        return { aiChat: false, aiTranscribe: false, maps: false };
+      }
+    })();
+  }
+  return featureFlagsPromise;
+}
+
+async function getAiAuthHeaders() {
+  if (!aiAuthTokenProvider) {
+    throw new Error("Please sign in to use SchoolFlow AI features.");
+  }
+  const token = String((await aiAuthTokenProvider()) || "").trim();
+  if (!token) {
+    throw new Error("Please sign in to use SchoolFlow AI features.");
+  }
+  return {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`,
+  };
+}
+
 export async function transcribeAudioBlob(blob, context = "general") {
   if (!blob || blob.size < 100) {
     throw new Error("Recording was too short. Please speak clearly and try again.");
   }
+  const headers = await getAiAuthHeaders();
   const audioBase64 = await blobToBase64(blob);
   const mimeType = (blob.type || "audio/webm").split(";")[0].trim() || "audio/webm";
   const res = await fetch("/api/ai/transcribe", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({ audioBase64, mimeType, context }),
   });
   const data = await res.json().catch(() => ({}));
@@ -441,9 +484,10 @@ export function mountGeminiAssistant({
       : "Thinking…";
 
     try {
+      const headers = await getAiAuthHeaders();
       const res = await fetch("/api/ai/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           portal,
           role: ctx.role || portal,
@@ -520,8 +564,12 @@ export function mountGeminiAssistant({
     if (btn) btn.addEventListener("click", () => open());
   });
 
+  function setMicEnabled(enabled) {
+    micBtn?.classList.toggle("hidden", !enabled);
+  }
+
   renderQuickPrompts();
   renderThread();
 
-  return { open, close, refreshPrompts: renderQuickPrompts };
+  return { open, close, refreshPrompts: renderQuickPrompts, setMicEnabled };
 }

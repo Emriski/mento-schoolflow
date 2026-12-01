@@ -5,6 +5,8 @@
  * Renders exclusively from real authorized Supabase records; never invents data.
  */
 
+import { formatCurrency } from "./currency.js";
+
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;",
@@ -43,13 +45,8 @@ function fullDateLabel(iso) {
   });
 }
 
-function formatNaira(amount) {
-  const num = Number(amount) || 0;
-  return new Intl.NumberFormat("en-NG", {
-    style: "currency",
-    currency: "NGN",
-    maximumFractionDigits: num % 1 === 0 ? 0 : 2,
-  }).format(num);
+function formatMoneyWidget(amount, currencyOptions = {}) {
+  return formatCurrency(amount, currencyOptions);
 }
 
 function schoolFlowGrade(avg) {
@@ -973,7 +970,11 @@ export function buildFeesDonutSummary(
   };
 }
 
-export function renderFeesDonutChartHtml(summary, { authorized = true } = {}) {
+export function renderFeesDonutChartHtml(
+  summary,
+  { authorized = true, currencySymbol = "₦", currencyCode = "NGN" } = {}
+) {
+  const fmtMoney = (amt) => formatMoneyWidget(amt, { symbol: currencySymbol, code: currencyCode });
   if (!authorized) {
     return (
       '<div class="att-chart-empty">' +
@@ -1014,9 +1015,9 @@ export function renderFeesDonutChartHtml(summary, { authorized = true } = {}) {
   const outstandingLen = outstandingRatio * circumference;
   const gap = collectedLen > 4 && outstandingLen > 4 ? 3 : 0;
 
-  const collectedTip = `${formatNaira(summary.collected)} (${summary.collectionPct.toFixed(1)}% of expected)`;
+  const collectedTip = `${fmtMoney(summary.collected)} (${summary.collectionPct.toFixed(1)}% of expected)`;
   const outstandingPct = summary.expected > 0 ? Math.max(0, Math.round((summary.outstanding / summary.expected) * 1000) / 10) : 0;
-  const outstandingTip = `${formatNaira(summary.outstanding)} (${outstandingPct.toFixed(1)}% remaining)`;
+  const outstandingTip = `${fmtMoney(summary.outstanding)} (${outstandingPct.toFixed(1)}% remaining)`;
 
   const donutSvg =
     '<svg class="fees-donut-svg sf-anim-chart" viewBox="0 0 ' +
@@ -1055,7 +1056,7 @@ export function renderFeesDonutChartHtml(summary, { authorized = true } = {}) {
         " " +
         cy +
         ')" tabindex="0" role="graphics-symbol" data-tip-title="Outstanding Fees" data-tip-value="' +
-        esc(formatNaira(summary.outstanding)) +
+        esc(fmtMoney(summary.outstanding)) +
         '" data-tip-meta="' +
         esc(outstandingTip) +
         '" data-tip-tone="amber"/>'
@@ -1078,7 +1079,7 @@ export function renderFeesDonutChartHtml(summary, { authorized = true } = {}) {
         " " +
         cy +
         ')" tabindex="0" role="graphics-symbol" data-tip-title="Fees Collected" data-tip-value="' +
-        esc(formatNaira(summary.collected)) +
+        esc(fmtMoney(summary.collected)) +
         '" data-tip-meta="' +
         esc(collectedTip) +
         '" data-tip-tone="green"/>'
@@ -1102,19 +1103,19 @@ export function renderFeesDonutChartHtml(summary, { authorized = true } = {}) {
     '<div class="fees-ledger-row">' +
     '<span class="fees-ledger-label"><i class="fees-dot fees-dot-navy"></i>Total Expected</span>' +
     '<strong class="tabular">' +
-    esc(formatNaira(summary.expected)) +
+    esc(fmtMoney(summary.expected)) +
     "</strong>" +
     "</div>" +
     '<div class="fees-ledger-row">' +
     '<span class="fees-ledger-label"><i class="fees-dot fees-dot-green"></i>Total Collected</span>' +
     '<strong class="tabular is-collected">' +
-    esc(formatNaira(summary.collected)) +
+    esc(fmtMoney(summary.collected)) +
     "</strong>" +
     "</div>" +
     '<div class="fees-ledger-row">' +
     '<span class="fees-ledger-label"><i class="fees-dot fees-dot-amber"></i>Outstanding</span>' +
     '<strong class="tabular is-outstanding">' +
-    esc(formatNaira(summary.outstanding)) +
+    esc(fmtMoney(summary.outstanding)) +
     "</strong>" +
     "</div>" +
     '<div class="fees-ledger-row fees-ledger-foot">' +

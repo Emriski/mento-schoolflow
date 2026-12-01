@@ -4837,3 +4837,69 @@ body.modal-open {
   }
 }
 
+/* Phase 0: Accessible In-App Dialog Modals & Ledger Action Controls */
+.sf-dialog-backdrop {
+  z-index: 1200;
+}
+
+.sf-dialog-modal {
+  max-width: 480px;
+}
+
+.sf-dialog-modal.is-danger .sf-modal-head h2 {
+  color: var(--sf-danger, #b91c1c);
+}
+
+.sf-dialog-body {
+  display: grid;
+  gap: 12px;
+  font-size: 14px;
+  color: var(--sf-ink);
+  line-height: 1.5;
+}
+
+.sf-dialog-body p {
+  margin: 0;
+}
+
+.sf-dialog-details {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--sf-border);
+  border-radius: var(--sf-radius-sm);
+  background: var(--sf-surface-subtle);
+}
+
+.sf-dialog-detail-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.sf-dialog-detail-row span {
+  color: var(--sf-muted);
+}
+
+.sf-dialog-form {
+  display: grid;
+  gap: 12px;
+}
+
+.sf-dialog-form .field {
+  margin-bottom: 0;
+}
+
+.report-table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+input[readonly] {
+  background: var(--sf-surface-subtle);
+  color: var(--sf-muted);
+  cursor: not-allowed;
+}

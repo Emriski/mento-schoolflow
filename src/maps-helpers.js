@@ -79,16 +79,40 @@ function checkQuotaError(err) {
 }
 
 let mapsConfigPromise = null;
+let mapsAuthTokenProvider = null;
+
+export function setMapsAuthTokenProvider(fn) {
+  mapsAuthTokenProvider = typeof fn === "function" ? fn : null;
+  mapsConfigPromise = null;
+}
+
+export function resetMapsAvailabilityCache() {
+  mapsConfigPromise = null;
+}
 
 /**
  * Checks whether Google Maps is configured on the server without throwing
- * or loading the Maps SDK. Safe on both Node server.mjs and static hosting.
+ * or loading the Maps SDK. Requires an active Supabase session token.
  */
 export async function checkMapsAvailability() {
   if (!mapsConfigPromise) {
     mapsConfigPromise = (async () => {
       try {
-        const res = await fetch("/api/config/maps", { cache: "no-store" });
+        const token = mapsAuthTokenProvider
+          ? String((await mapsAuthTokenProvider()) || "").trim()
+          : "";
+        if (!token) {
+          mapsConfigPromise = null;
+          return { enabled: false, apiKey: "" };
+        }
+        const res = await fetch("/api/config/maps", {
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401 || res.status === 403) {
+          mapsConfigPromise = null;
+          return { enabled: false, apiKey: "" };
+        }
         if (!res.ok) return { enabled: false, apiKey: "" };
         const data = await res.json().catch(() => ({}));
         const apiKey = typeof data?.apiKey === "string" ? data.apiKey.trim() : "";

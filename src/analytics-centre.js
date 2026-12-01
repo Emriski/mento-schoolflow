@@ -581,7 +581,11 @@ export function createAnalyticsCentre(ctx) {
         ? panelCard(
             "School Fee Collection",
             feeSummary.scopeLabel,
-            renderFeesDonutChartHtml(feeSummary, { authorized: true }),
+            renderFeesDonutChartHtml(feeSummary, {
+              authorized: true,
+              currencySymbol: c.financeSymbol,
+              currencyCode: c.financeCurrency,
+            }),
             {
               actionHtml: '<button type="button" class="link-action" data-ac-section="financial">Full Finance →</button>',
             }
@@ -1087,9 +1091,18 @@ export function createAnalyticsCentre(ctx) {
     return (
       `<div class="ac-kpi-grid">${kpis.join("")}</div>` +
       '<div class="ac-two-col">' +
-      panelCard("Fee Billing & Collection Overview", `${donutSummary.scopeLabel} · ${fin.tierA.recordCount} records`, renderFeesDonutChartHtml(donutSummary, { authorized: true }), {
-        actionHtml: feeScopeToggle,
-      }) +
+      panelCard(
+        "Fee Billing & Collection Overview",
+        `${donutSummary.scopeLabel} · ${fin.tierA.recordCount} records`,
+        renderFeesDonutChartHtml(donutSummary, {
+          authorized: true,
+          currencySymbol: c.financeSymbol,
+          currencyCode: c.financeCurrency,
+        }),
+        {
+          actionHtml: feeScopeToggle,
+        }
+      ) +
       panelCard(
         "Collection Rate by Class",
         "Lowest collection rates surfaced first for follow-up",

@@ -876,8 +876,39 @@ async function loadStudents(){const {rows,error}=await fetchAllRows(()=>db.from(
 async function loadStaff(){const {data,error}=await db.from('profiles').select('id,full_name,role').order('full_name');if(error)throw error;staff=data||[]}
 function parentLinkMessage(t,type=''){const el=$('parentLinkMessage');el.textContent=t;el.className='message'+(type?' '+type:'');el.classList.remove('hidden')}
 async function loadParentLinks(){if(!['admin','head_teacher'].includes(profile?.role))return;$('parentLinkStudent').innerHTML='<option value="">Choose a student</option>'+students.map(s=>'<option value="'+esc(s.id)+'">'+esc(s.full_name)+' · '+esc(s.student_code||'No ID')+'</option>').join('');const {data,error}=await db.from('student_guardians').select('student_id,guardian_name,guardian_email,guardian_phone,guardian_user_id').order('guardian_name');if(error)throw error;const rows=data||[];$('parentLinksList').innerHTML=rows.map(g=>{const st=students.find(s=>s.id===g.student_id);return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(st?.full_name||'Student record')+'</strong><br><small>'+esc(g.guardian_name)+' · '+esc(g.guardian_email||'No email recorded')+' · '+esc(g.guardian_phone||'No phone')+'</small></div><span class="status">'+(g.guardian_user_id?'Account linked':'Not linked')+'</span></div>'}).join('')||'<p class="muted">No guardian records found.</p>';analyticsCentre.renderModuleStrips('parents',{guardianRows:rows})}
+$('parentLinkStudent').addEventListener('change',()=>{
+ const g=guardians.find(x=>x.student_id===$('parentLinkStudent').value);
+ $('parentLinkEmail').value=g?.guardian_email||'';
+});
+$('saveGuardianEmail').addEventListener('click',async()=>{
+ const b=$('saveGuardianEmail');b.disabled=true;
+ try{
+  if(profile?.role!=='admin')throw new Error('Only the school administrator can update guardian contact details.');
+  const studentId=$('parentLinkStudent').value,email=$('parentLinkEmail').value.trim().toLowerCase();
+  if(!studentId||!email)throw new Error('Choose a student and enter the verified guardian email.');
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new Error('Enter a valid email address.');
+  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('student_id',studentId).eq('school_id',profile.school_id).select('student_id,guardian_name,guardian_email,guardian_phone,guardian_user_id').single();
+  if(error)throw error;
+  guardians=guardians.filter(g=>g.student_id!==studentId).concat([data]);
+  parentLinkMessage('Guardian email saved. You can now send a parent invitation using this email.','success');
+  await loadParentLinks();
+ }catch(e){parentLinkMessage(e.message||'Could not save guardian email.','error')}
+ finally{b.disabled=false}
+});
 $('refreshParentLinks').addEventListener('click',()=>loadParentLinks().catch(e=>parentLinkMessage(e.message,'error')));
-$('linkParentAccount').addEventListener('click',async()=>{const b=$('linkParentAccount');b.disabled=true;try{if(!['admin','head_teacher'].includes(profile?.role))throw new Error('Only school leadership can link parent accounts.');const studentId=$('parentLinkStudent').value,email=$('parentLinkEmail').value.trim().toLowerCase();if(!studentId||!email)throw new Error('Choose a student and enter the guardian email.');const {data,error}=await db.rpc('schoolflow_link_parent_account',{p_student_id:studentId,p_parent_email:email});if(error)throw error;parentLinkMessage('Parent account linked successfully. Guardian records linked: '+data+'.','success');analyticsCentre.invalidate(['guardians','communication']);await loadParentLinks();loadOverviewAnalytics().catch(()=>{})}catch(e){parentLinkMessage(e.message||'Unable to link parent account.','error')}finally{b.disabled=false}});
+$('linkParentAccount').addEventListener('click',async()=>{
+ const b=$('linkParentAccount');b.disabled=true;
+ try{
+  if(!['admin','head_teacher'].includes(profile?.role))throw new Error('Only school leadership can link parent accounts.');
+  const studentId=$('parentLinkStudent').value,email=$('parentLinkEmail').value.trim().toLowerCase();
+  if(!studentId||!email)throw new Error('Choose a student and enter the guardian email.');
+  const {data,error}=await db.rpc('schoolflow_link_parent_account',{p_student_id:studentId,p_parent_email:email});
+  if(error)throw error;
+  parentLinkMessage('Parent account linked successfully. Guardian records linked: '+data+'.','success');
+  analyticsCentre.invalidate(['guardians','communication']);await loadParentLinks();loadOverviewAnalytics().catch(()=>{});
+ }catch(e){parentLinkMessage(e.message||'Unable to link parent account.','error')}
+ finally{b.disabled=false}
+});
 function renderAdmissions(){const q=$('admissionSearch').value.trim().toLowerCase(),filter=$('admissionStatusFilter').value;const rows=students.filter(s=>{const g=guardians.find(x=>x.student_id===s.id);return (!q||s.full_name.toLowerCase().includes(q)||(s.student_code||'').toLowerCase().includes(q)||(g?.guardian_name||'').toLowerCase().includes(q)||(g?.guardian_phone||'').toLowerCase().includes(q))&&(filter==='all'||(s.admission_status||'admitted')===filter)});const pending=students.filter(s=>(s.admission_status||'admitted')==='pending').length;$('admissionCount').textContent=pending+' pending';const canReview=['admin','head_teacher'].includes(profile.role);$('admissionsList').innerHTML=rows.map(s=>{const cl=classes.find(c=>c.id===s.class_id);const status=s.admission_status||'admitted';const g=guardians.find(x=>x.student_id===s.id);return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(s.full_name)+'</strong><br><small>'+esc(s.student_code||'Admission number pending')+' · '+esc(cl?.name||'Class unavailable')+'</small><br><small>Admission date: '+esc(s.admission_date||'Not set')+' · Guardian: '+esc(g?.guardian_name||'Not provided')+' · '+esc(g?.guardian_phone||'No phone')+(g?.guardian_email?' · '+esc(g.guardian_email):'')+'</small>'+(g?.date_of_birth?'<br><small>Date of birth: '+esc(g.date_of_birth)+'</small>':'')+'<br><span class="status">'+esc(status)+'</span></div>'+(canReview&&status==='pending'?'<div class="row"><button type="button" data-admission-action="approve" data-student-id="'+esc(s.id)+'">Approve</button><button type="button" class="danger" data-admission-action="reject" data-student-id="'+esc(s.id)+'">Reject</button></div>':'')+'</div>'}).join('')||'<p class="muted">No applications match this filter.</p>';analyticsCentre.renderModuleStrips('admissions')}
 async function loadAdmissions(){if(!profile)return;const canReview=['admin','head_teacher'].includes(profile.role);$('admissionForm').classList.toggle('hidden',profile.role!=='admin');$('admissionClass').innerHTML='<option value="">Choose a class</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');guardians=[];if(canReview){const {data,error}=await db.from('student_guardians').select('student_id,date_of_birth,guardian_name,guardian_phone,guardian_email');if(error)throw error;guardians=data||[]}renderAdmissions()}
 function currentAcademicYear(){const d=new Date(),start=d.getMonth()>=8?d.getFullYear():d.getFullYear()-1;return start+'/'+(start+1)}
@@ -887,8 +918,27 @@ async function loadFeeRecords(){if(profile?.role!=='admin')return;const year=$('
 function renderFees(){if(profile?.role!=='admin')return;const year=$('feeFilterYear').value.trim()||currentAcademicYear(),term=$('feeFilterTerm').value||'First Term',statusFilter=$('feeFilterStatus').value,query=$('feeSearch').value.trim().toLowerCase();const all=students.filter(s=>s.active!==false&&(s.admission_status||'admitted')==='admitted').map(s=>{const record=feeRecords.find(r=>r.student_id===s.id&&String(r.academic_year||'').toLowerCase()===year.toLowerCase()&&String(r.term||'').toLowerCase()===term.toLowerCase());const due=Number(record?.amount_due)||0,paid=Number(record?.amount_paid)||0;const status=!record||paid<=0?'unpaid':due>0&&paid>=due?'paid':'part_payment';return {student:s,record,status,due,paid,balance:Math.max(0,due-paid)}});const filtered=all.filter(x=>(!query||x.student.full_name.toLowerCase().includes(query)||(x.student.student_code||'').toLowerCase().includes(query))&&(statusFilter==='all'||x.status===statusFilter));$('feePaidCount').textContent=all.filter(x=>x.status==='paid').length;$('feePartCount').textContent=all.filter(x=>x.status==='part_payment').length;$('feeUnpaidCount').textContent=all.filter(x=>x.status==='unpaid').length;$('feeCollected').textContent=naira(all.reduce((sum,x)=>sum+x.paid,0));$('feeRecordCount').textContent=all.length+' students · '+year+' · '+term;$('feeList').innerHTML=filtered.map(x=>'<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(x.student.full_name)+'</strong><br><small>'+esc(x.student.student_code||'No student ID')+' · '+esc(classes.find(c=>c.id===x.student.class_id)?.name||'Class unavailable')+'</small><br><small>Due: '+(x.record?naira(x.due):'Not set')+' · Paid: '+naira(x.paid)+' · Balance: '+(x.record?naira(x.balance):'Not set')+'</small><br><span class="status">'+(x.status==='part_payment'?'Part payment':x.status==='paid'?'Paid':'Unpaid')+'</span>'+(x.record?.note?'<br><small>Note: '+esc(x.record.note)+'</small>':'')+'</div><button type="button" class="secondary" data-fee-edit="'+esc(x.student.id)+'" data-fee-due="'+(x.record?esc(String(x.due)):'')+'" data-fee-paid="'+esc(String(x.paid))+'" data-fee-note="'+esc(x.record?.note||'')+'">Record / update</button></div>').join('')||'<p class="muted">No students match this filter.</p>';analyticsCentre.renderModuleStrips('fees',{filteredRows:feeRecords.filter(r=>r.academic_year===year&&r.term===term)})}
 $('feeFilterYear').addEventListener('change',()=>loadFeeRecords().catch(e=>msg(e.message||'Unable to load fees.','error')));
 ['feeFilterTerm','feeFilterStatus','feeSearch'].forEach(id=>$(id).addEventListener('input',renderFees));
-$('feeList').addEventListener('click',e=>{const b=e.target.closest('button[data-fee-edit]');if(!b)return;$('feeStudent').value=b.dataset.feeEdit;$('feeAcademicYear').value=$('feeFilterYear').value.trim()||currentAcademicYear();$('feeTerm').value=$('feeFilterTerm').value;$('feeAmountDue').value=b.dataset.feeDue;$('feeAmountPaid').value=b.dataset.feePaid||'0';$('feeNote').value=b.dataset.feeNote||'';$('feeForm').scrollIntoView({behavior:'smooth',block:'start'})});
-$('feeForm').addEventListener('submit',async e=>{e.preventDefault();if(profile?.role!=='admin'){msg('Only the school admin can manage fee records.','error');return}const f=e.currentTarget;busy(f,true);try{const studentId=$('feeStudent').value,year=$('feeAcademicYear').value.trim(),term=$('feeTerm').value,due=Number($('feeAmountDue').value),paid=Number($('feeAmountPaid').value);if(!studentId||!year||!Number.isFinite(due)||due<=0||!Number.isFinite(paid)||paid<0||paid>due)throw new Error('Enter a valid student, academic year, fee due, and amount paid. Amount paid cannot exceed the total fee due.');const {error}=await db.from('school_fee_records').upsert({school_id:profile.school_id,student_id:studentId,academic_year:year,term,amount_due:due,amount_paid:paid,note:$('feeNote').value.trim()||null,recorded_by:user.id,updated_at:new Date().toISOString()},{onConflict:'student_id,academic_year,term'});if(error)throw error;$('feeFilterYear').value=year;$('feeFilterTerm').value=term;analyticsCentre.invalidate(['fees']);await loadFeeRecords();msg('School fee record saved.','success')}catch(err){msg(err.message||'Could not save fee record.','error')}finally{busy(f,false)}});
+$('feeList').addEventListener('click',e=>{const b=e.target.closest('button[data-fee-edit]');if(!b)return;$('feeStudent').value=b.dataset.feeEdit;$('feeAcademicYear').value=$('feeFilterYear').value.trim()||currentAcademicYear();$('feeTerm').value=$('feeFilterTerm').value;$('feeAmountDue').value=b.dataset.feeDue;$('feeAmountPaid').value='0';$('feePaymentMethod').value='other';$('feePaymentReference').value='';$('feeNote').value=b.dataset.feeNote||'';$('feeForm').scrollIntoView({behavior:'smooth',block:'start'})});
+$('feeForm').addEventListener('submit',async e=>{
+ e.preventDefault();
+ if(profile?.role!=='admin'){msg('Only the school admin can manage fee records.','error');return}
+ const f=e.currentTarget;busy(f,true);
+ try{
+  const studentId=$('feeStudent').value,year=$('feeAcademicYear').value.trim(),term=$('feeTerm').value;
+  const due=Number($('feeAmountDue').value),payment=Number($('feeAmountPaid').value);
+  const method=$('feePaymentMethod').value,reference=$('feePaymentReference').value.trim()||null,note=$('feeNote').value.trim()||null;
+  if(!studentId||!year||!Number.isFinite(due)||due<=0||!Number.isFinite(payment)||payment<0)throw new Error('Enter a valid student, academic year, total fee due, and new payment amount.');
+  const {error}=await db.rpc('schoolflow_save_fee_record',{p_student_id:studentId,p_academic_year:year,p_term:term,p_amount_due:due,p_amount_paid_now:payment,p_payment_method:method,p_reference:reference,p_note:note});
+  if(error)throw error;
+  $('feeFilterYear').value=year;$('feeFilterTerm').value=term;
+  $('feeAmountPaid').value='0';$('feePaymentReference').value='';
+  analyticsCentre.invalidate(['fees','finance']);await loadFeeRecords();
+  msg(payment>0?'Fee record and payment receipt saved.':'Fee record saved.','success');
+  if(typeof loadFinanceFees==='function')loadFinanceFees().catch(()=>{});
+  loadOverviewAnalytics().catch(()=>{});
+ }catch(err){msg(err.message||'Could not save fee record and payment.','error')}
+ finally{busy(f,false)}
+});
 function renderIntake(){const assignedClass=classes.find(c=>c.teacher_id===user?.id);const rows=students.filter(s=>assignedClass&&s.class_id===assignedClass.id&&s.active&&(s.admission_status||'admitted')==='admitted').sort((a,b)=>String(b.created_at||'').localeCompare(String(a.created_at||'')));$('intakeCount').textContent=rows.length+' students';$('intakeList').innerHTML=rows.map(s=>'<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(s.full_name)+'</strong><br><small>'+esc(s.student_code||'Student ID pending')+' · '+esc(assignedClass.name)+'</small><br><small>Added '+esc(s.created_at?s.created_at.slice(0,10):'date unavailable')+'</small></div><button type="button" class="secondary" data-intake-student="'+esc(s.id)+'">View profile</button></div>').join('')||'<p class="muted">No students are currently assigned to your class.</p>'}
 $('intakeList').addEventListener('click',async e=>{const b=e.target.closest('button[data-intake-student]');if(b)await openStudentProfile(b.dataset.intakeStudent)});
 function renderClasses(){
@@ -1234,10 +1284,24 @@ function subscribeStaffAttendanceRealtime(){
  staffAttendanceChannel=ch.subscribe();
 }
 
+async function loadAttendanceHistory(classId){
+ const box=$('attendanceHistory');if(!box)return;
+ if(!classId){box.innerHTML='<p class="muted">Choose a class to see recent attendance history.</p>';return}
+ const {data,error}=await db.from('attendance_sessions').select('id,attendance_date,status').eq('class_id',classId).order('attendance_date',{ascending:false}).limit(30);
+ if(error)throw error;
+ const rows=data||[];
+ box.innerHTML=rows.length?'<div class="row-tight" style="justify-content:space-between"><strong>Recent registers</strong><small class="muted">Select a date to reopen it</small></div>'+rows.map(x=>'<button type="button" class="secondary btn-sm" data-att-history-date="'+esc(x.attendance_date)+'" style="margin:4px 6px 4px 0">'+esc(x.attendance_date)+' · '+(x.status==='submitted'?'Submitted':'Draft')+'</button>').join(''):'<p class="muted">No previous attendance sessions for this class.</p>';
+}
+$('attendanceHistory')?.addEventListener('click',async e=>{
+ const b=e.target.closest('[data-att-history-date]');if(!b)return;
+ $('registerDate').value=b.dataset.attHistoryDate;
+ try{await loadRegister();renderRegister()}catch(err){msg(err.message||'Could not load that attendance date.','error')}
+});
 async function loadRegister({silent=false}={}){
  const seq=++registerLoadSeq;
  const classId=$('registerClass').value;
  const date=$('registerDate').value;
+ if(classId)await loadAttendanceHistory(classId);else await loadAttendanceHistory('');
  if(!classId||!date){
   currentRegisterSession=null;marks={};markRecordIds.clear();
   subscribeStaffAttendanceRealtime();

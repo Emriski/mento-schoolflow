@@ -613,7 +613,7 @@
       <div class="section-bar">
         <div>
           <h2>School fees</h2>
-          <p class="muted">Admin-only fee tracking. Record the amount due and how much each student has paid for a selected academic year and term.</p>
+          <p class="muted">Admin-only fee tracking. Set the total fee due and record each new payment as a separate receipt. Existing balances are preserved.</p>
         </div>
         <span id="feeRecordCount" class="status">0 records</span>
       </div>
@@ -633,10 +633,12 @@
         <div class="field"><label for="feeAcademicYear">Academic year</label><input id="feeAcademicYear" required maxlength="20" placeholder="2026/2027"></div>
         <div class="field"><label for="feeTerm">Term</label><select id="feeTerm" required><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
         <div class="field"><label for="feeAmountDue">Total school fees due (₦)</label><input id="feeAmountDue" type="number" min="1" step="0.01" required></div>
-        <div class="field"><label for="feeAmountPaid">Amount paid so far (₦)</label><input id="feeAmountPaid" type="number" min="0" step="0.01" value="0" required></div>
-        <div class="field"><label for="feeNote">Note / receipt reference (optional)</label><input id="feeNote" maxlength="240" placeholder="Receipt number or payment note"></div>
+        <div class="field"><label for="feeAmountPaid">New payment received now (₦)</label><input id="feeAmountPaid" type="number" min="0" step="0.01" value="0" required></div>
+        <div class="field"><label for="feePaymentMethod">Payment method</label><select id="feePaymentMethod"><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="pos">POS</option><option value="online">Online</option><option value="cheque">Cheque</option><option value="other">Other</option></select></div>
+        <div class="field"><label for="feePaymentReference">Receipt / transaction reference (optional)</label><input id="feePaymentReference" maxlength="120" placeholder="Receipt or transfer reference"></div>
+        <div class="field"><label for="feeNote">Note (optional)</label><input id="feeNote" maxlength="240" placeholder="Additional payment note"></div>
         <div class="field" style="align-self:end"><button type="submit">Save fee record</button></div>
-        <p class="muted" style="grid-column:1/-1;margin:0;font-size:12.5px">Status is calculated automatically: ₦0 paid = Unpaid; less than the fee due = Part payment; full amount paid = Paid. The balance is shown in the list.</p>
+        <p class="muted" style="grid-column:1/-1;margin:0;font-size:12.5px">Enter only the amount received in this transaction—not the student’s lifetime total. Every payment is saved to the fee ledger with its own date, method and receipt reference. Existing payments remain unchanged.</p>
       </form>
 
       <div class="sub-section">
@@ -714,6 +716,7 @@
         </div>
       </div>
 
+      <div id="attendanceHistory" class="sub-section" style="margin-top:14px"><p class="muted">Choose a class to see recent attendance history.</p></div>
       <div id="registerList" class="list"></div>
 
       <div class="row-tight" style="justify-content:space-between;margin-top:16px;padding-top:14px;border-top:1px solid var(--sf-border)">
@@ -879,6 +882,7 @@
         <div class="field"><label for="parentLinkEmail">Guardian email on the student record</label><input id="parentLinkEmail" type="email" placeholder="parent@example.com" required></div>
       </div>
       <div class="row-tight">
+        <button id="saveGuardianEmail" type="button" class="secondary">Save guardian email</button>
         <button id="linkParentAccount" type="button">Verify and link parent</button>
         <button id="refreshParentLinks" class="secondary" type="button">Refresh linked parents</button>
       </div>

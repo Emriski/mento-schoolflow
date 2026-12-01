@@ -259,6 +259,10 @@
 
         <div class="nav-group">
           <span class="nav-group-title">Analytics</span>
+          <button data-tab="analytics" type="button" title="Analytics Centre">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg>
+            <span class="nav-label">Analytics Centre</span>
+          </button>
           <button data-tab="reports" type="button" title="Attendance reports">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
             <span class="nav-label">Reports</span>
@@ -336,6 +340,7 @@
                   <option value="14" selected>Last 14 Days</option>
                   <option value="30">Last 30 Days</option>
                 </select>
+                <button type="button" class="link-action ac-card-deeplink" data-open-analytics="attendance">Analytics →</button>
               </div>
             </div>
             <div id="overviewAttendanceChart" class="dash-chart-wrap" aria-live="polite"></div>
@@ -391,6 +396,7 @@
               <select id="perfClassFilter" class="period-select">
                 <option value="">All Classes</option>
               </select>
+              <button type="button" class="link-action ac-card-deeplink" data-open-analytics="academics">Analytics →</button>
             </div>
           </div>
           <div id="overviewPerformanceChart" class="dash-chart-wrap" aria-live="polite"></div>
@@ -408,6 +414,7 @@
                 <option value="term" selected>Selected Term</option>
                 <option value="year">Full Academic Year</option>
               </select>
+              <button type="button" class="link-action ac-card-deeplink" data-open-analytics="financial">Analytics →</button>
             </div>
           </div>
           <div id="overviewFeesChart" class="dash-chart-wrap" aria-live="polite"></div>
@@ -415,6 +422,46 @@
       </div>
 
       <p class="overview-footnote">All dashboard figures, charts, and activity entries are calculated live from Supabase records accessible to your role.</p>
+    </section>
+
+    <section id="tab-analytics" class="dashboard-canvas hidden">
+      <div class="ac-header">
+        <div class="ac-header-copy">
+          <div class="ac-title-row">
+            <h1>Analytics Centre</h1>
+            <span id="acRoleScopeBadge" class="ac-scope-tag">Workspace Scope</span>
+          </div>
+          <p class="muted">Role-based intelligence calculated live from authorized SchoolFlow Supabase records.</p>
+        </div>
+        <div class="ac-toolbar">
+          <select id="acYearSelect" class="period-select" aria-label="Analytics academic year"></select>
+          <select id="acTermSelect" class="period-select" aria-label="Analytics term">
+            <option value="First Term">First Term</option>
+            <option value="Second Term">Second Term</option>
+            <option value="Third Term">Third Term</option>
+          </select>
+          <select id="acRangeSelect" class="period-select" aria-label="Analytics date window">
+            <option value="7">Last 7 Days</option>
+            <option value="14">Last 14 Days</option>
+            <option value="30" selected>Last 30 Days</option>
+            <option value="90">Last 90 Days</option>
+          </select>
+          <select id="acClassSelect" class="period-select" aria-label="Analytics class filter">
+            <option value="">All Classes</option>
+          </select>
+          <button id="acRefreshBtn" type="button" class="secondary btn-sm">Refresh</button>
+          <button id="acExportCsvBtn" type="button" class="secondary btn-sm" disabled>Export CSV</button>
+          <button id="acPrintBtn" type="button" class="secondary btn-sm">Print</button>
+        </div>
+      </div>
+
+      <div id="acSubtabs" class="segmented-tabs ac-subtabs" role="tablist" aria-label="Analytics Centre sections"></div>
+
+      <div id="acTruncationNotice" class="message hidden" role="status">
+        Dataset safety ceiling (25,000 rows) reached for this query. Narrow the class, term, or date window for exact complete totals.
+      </div>
+
+      <div id="acStage" aria-live="polite"></div>
     </section>
 
     <section id="tab-messages" class="panel hidden">
@@ -477,6 +524,8 @@
           <button id="openCatchmentFromAdmissions" type="button" class="secondary btn-sm">Catchment &amp; transport</button>
         </div>
       </div>
+
+      <div id="admissionsMiniAnalytics"></div>
 
       <div class="grid-split">
         <div>
@@ -569,6 +618,8 @@
         <span id="feeRecordCount" class="status">0 records</span>
       </div>
 
+      <div id="feesMiniAnalytics"></div>
+
       <div class="report-kpis fee-kpis">
         <div class="report-kpi">Paid<strong id="feePaidCount">0</strong></div>
         <div class="report-kpi">Part payments<strong id="feePartCount">0</strong></div>
@@ -611,6 +662,8 @@
           <input id="registerDate" type="date">
         </div>
       </div>
+
+      <div id="attMiniAnalytics"></div>
 
       <div class="grid">
         <div class="field">
@@ -676,6 +729,8 @@
           <p class="muted">Manage classes and teachers, inspect student profiles and term performance trends, and keep transport records organised.</p>
         </div>
       </div>
+
+      <div id="classesMiniAnalytics"></div>
 
       <div id="classCreateArea" class="grid">
         <form id="classForm">
@@ -818,6 +873,7 @@
           <p class="muted">Link a confirmed parent login to the guardian email recorded for a student. Only administrators can do this.</p>
         </div>
       </div>
+      <div id="parentsMiniAnalytics"></div>
       <div class="grid">
         <div class="field"><label for="parentLinkStudent">Student</label><select id="parentLinkStudent"><option value="">Choose a student</option></select></div>
         <div class="field"><label for="parentLinkEmail">Guardian email on the student record</label><input id="parentLinkEmail" type="email" placeholder="parent@example.com" required></div>
@@ -841,6 +897,7 @@
           <p class="muted">Invite teachers, headteachers and parents by email. Parent invitations are linked to all children in this school with the same guardian email.</p>
         </div>
       </div>
+      <div id="staffMiniAnalytics"></div>
       <form id="inviteForm" class="grid">
         <div class="field"><label for="inviteEmail">Email address</label><input id="inviteEmail" type="email" required></div>
         <div class="field">
@@ -879,6 +936,8 @@
         <div class="field"><label for="resultYear">Academic year</label><input id="resultYear" maxlength="20" required placeholder="2026/2027"></div>
         <div class="field"><label for="resultTerm">Term</label><select id="resultTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
       </div>
+
+      <div id="resultsMiniAnalytics"></div>
 
       <form id="resultForm" class="grid sub-section">
         <h3 style="grid-column:1/-1;margin-bottom:0">Enter or update a subject score</h3>
@@ -974,6 +1033,7 @@
       </div>
 
       <section id="finance-view-overview">
+        <div id="financeMiniAnalytics"></div>
         <div id="financeKpis" class="report-kpis">
           <div class="report-kpi">Collections<strong>—</strong></div>
           <div class="report-kpi">Other income<strong>—</strong></div>

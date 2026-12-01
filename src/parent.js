@@ -1,6 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import { attachMicDictationButton, mountGeminiAssistant } from "./ai-helpers.js";
 import { renderTermScoreTrendHtml } from "./score-trend-chart.js";
+import { renderParentChildInsightsHtml } from "./analytics-centre.js";
+import { renderMiniStripHtml } from "./analytics-charts.js";
 import {
  installMapsQuotaDefense,
  checkMapsAvailability,
@@ -241,10 +243,37 @@ function render(){
  if($('parentUserAvatar'))$('parentUserAvatar').textContent=initials;
  if($('parentUserName'))$('parentUserName').textContent=user?.email||'Parent';
  $('welcome').textContent='Welcome back'+(user?.email?', '+label:'');$('childCount').textContent=children.length;$('resultCount').textContent=results.length;$('balance').textContent=money(fees.reduce((n,x)=>n+Math.max(0,Number(x.amount_due||0)-Number(x.amount_paid||0)),0));
- $('children').innerHTML='<div class="section-head"><h2>Your children</h2><p>School records and average score trends over the last three terms.</p></div>'+(children.length?children.map(c=>{const childResults=results.filter(r=>r.student_id===c.id);return '<article class="student student-detailed"><div class="student-head"><div class="student-mark" aria-hidden="true">'+esc(String(c.full_name||'S').trim().split(' ').filter(Boolean).slice(0,2).map(n=>n.charAt(0)).join('').toUpperCase())+'</div><div class="student-copy"><h3>'+esc(c.full_name)+'</h3><div class="muted">Student ID: '+esc(c.student_code||'Not assigned')+'</div></div></div>'+renderTermScoreTrendHtml(childResults,{studentName:c.full_name,compact:true})+'</article>'}).join(''):'<p class="muted">No linked children found. Please contact your school office to complete account linking.</p>');
- $('results').innerHTML='<h2>Academic results</h2>'+(results.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Subject</th><th>Score</th><th>Grade</th><th>Remarks</th></tr></thead><tbody>'+results.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td>'+esc(x.subject)+'</td><td>'+esc(x.total_score)+' / '+esc(x.total_max)+' ('+esc(x.percentage)+'%)</td><td>'+esc(x.grade)+'</td><td>'+esc(x.remarks||'—')+'</td></tr>').join('')+'</tbody></table></div>':'<p>No results have been published for your linked children yet.</p>');
- $('attendance').innerHTML='<h2>Attendance history</h2>'+(attendance.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Date</th><th>Status</th></tr></thead><tbody>'+attendance.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.session?.attendance_date||x.marked_at||'—')+'</td><td>'+esc(x.status)+'</td></tr>').join('')+'</tbody></table></div>':'<p>No attendance records available yet.</p>');
- $('fees').innerHTML='<h2>School fees</h2>'+(fees.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Amount due</th><th>Paid</th><th>Balance</th><th>Status</th></tr></thead><tbody>'+fees.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td>'+money(x.amount_due)+'</td><td>'+money(x.amount_paid)+'</td><td>'+money(Math.max(0,Number(x.amount_due||0)-Number(x.amount_paid||0)))+'</td><td><span class="fee-status fee-'+esc(x.payment_status||'unpaid')+'">'+esc((x.payment_status||'unpaid').replace('_',' '))+'</span></td></tr>').join('')+'</tbody></table></div>':'<p>No fee records available yet.</p>');
+ $('children').innerHTML='<div class="section-head"><h2>Your children</h2><p>Attendance consistency, latest term summary, fee progress, and 3-term average score trends for your linked children.</p></div>'+(children.length?children.map(c=>{const childResults=results.filter(r=>r.student_id===c.id);const childAtt=attendance.filter(a=>a.student_id===c.id);const childFees=fees.filter(f=>f.student_id===c.id);return '<article class="student student-detailed"><div class="student-head"><div class="student-mark" aria-hidden="true">'+esc(String(c.full_name||'S').trim().split(' ').filter(Boolean).slice(0,2).map(n=>n.charAt(0)).join('').toUpperCase())+'</div><div class="student-copy"><h3>'+esc(c.full_name)+'</h3><div class="muted">Student ID: '+esc(c.student_code||'Not assigned')+'</div></div></div>'+renderParentChildInsightsHtml({child:c,results:childResults,attendance:childAtt,fees:childFees})+renderTermScoreTrendHtml(childResults,{studentName:c.full_name,compact:true})+'</article>'}).join(''):'<p class="muted">No linked children found. Please contact your school office to complete account linking.</p>');
+ const validPcts=results.map(r=>Number(r.percentage)).filter(v=>Number.isFinite(v)&&v>=0&&v<=100);
+ const avgPct=validPcts.length?Math.round((validPcts.reduce((s,v)=>s+v,0)/validPcts.length)*10)/10:null;
+ const passRate=validPcts.length?Math.round((validPcts.filter(v=>v>=50).length/validPcts.length)*1000)/10:null;
+ const resultsStrip=results.length?renderMiniStripHtml([
+  {label:'Published Records',value:String(results.length),sub:`Across ${children.length} linked ${children.length===1?'child':'children'}`},
+  {label:'Overall Average',value:avgPct!==null?`${avgPct}%`:'—',sub:validPcts.length?`Based on ${validPcts.length} graded subjects`:'No percentages yet',tone:avgPct!==null&&avgPct>=70?'green':'default'},
+  {label:'Pass Rate (≥50%)',value:passRate!==null?`${passRate}%`:'—',sub:validPcts.length?`${validPcts.filter(v=>v>=50).length}/${validPcts.length} passed`:'',tone:passRate!==null&&passRate>=80?'green':passRate!==null&&passRate<60?'amber':'default'}
+ ]):'';
+ $('results').innerHTML='<h2>Academic results</h2>'+resultsStrip+(results.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Subject</th><th>Score</th><th>Grade</th><th>Remarks</th></tr></thead><tbody>'+results.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td>'+esc(x.subject)+'</td><td>'+esc(x.total_score)+' / '+esc(x.total_max)+' ('+esc(x.percentage)+'%)</td><td>'+esc(x.grade)+'</td><td>'+esc(x.remarks||'—')+'</td></tr>').join('')+'</tbody></table></div>':'<p>No results have been published for your linked children yet.</p>');
+ const attPresent=attendance.filter(a=>a.status==='present').length;
+ const attLate=attendance.filter(a=>a.status==='late').length;
+ const attAbsent=attendance.filter(a=>a.status==='absent').length;
+ const attTotal=attPresent+attLate+attAbsent;
+ const attRate=attTotal>0?Math.round(((attPresent+attLate)/attTotal)*1000)/10:null;
+ const attStrip=attendance.length?renderMiniStripHtml([
+  {label:'Attendance Rate',value:attRate!==null?`${attRate}%`:'—',sub:`${attTotal} recorded school days`,tone:attRate!==null&&attRate>=90?'green':attRate!==null&&attRate<80?'amber':'default'},
+  {label:'Present & Late',value:String(attPresent+attLate),sub:`${attPresent} on time · ${attLate} late`,tone:'green'},
+  {label:'Absences',value:String(attAbsent),sub:attAbsent===0?'Perfect presence':'Days marked absent',tone:attAbsent>0?'amber':'green'}
+ ]):'';
+ $('attendance').innerHTML='<h2>Attendance history</h2>'+attStrip+(attendance.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Date</th><th>Status</th></tr></thead><tbody>'+attendance.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.session?.attendance_date||x.marked_at||'—')+'</td><td>'+esc(x.status)+'</td></tr>').join('')+'</tbody></table></div>':'<p>No attendance records available yet.</p>');
+ const feeDueTotal=fees.reduce((n,x)=>n+Math.max(0,Number(x.amount_due||0)),0);
+ const feePaidTotal=fees.reduce((n,x)=>n+Math.max(0,Number(x.amount_paid||0)),0);
+ const feeBalTotal=Math.max(0,feeDueTotal-feePaidTotal);
+ const feePaidPct=feeDueTotal>0?Math.min(100,Math.round((feePaidTotal/feeDueTotal)*1000)/10):null;
+ const feeStrip=fees.length?renderMiniStripHtml([
+  {label:'Total Billed',value:money(feeDueTotal),sub:`${fees.length} fee ${fees.length===1?'record':'records'}`},
+  {label:'Total Paid',value:money(feePaidTotal),sub:feePaidPct!==null?`${feePaidPct}% settled`:'',tone:'green'},
+  {label:'Outstanding Balance',value:money(feeBalTotal),sub:feeBalTotal===0?'All cleared':'Balance due',tone:feeBalTotal>0?'amber':'green'}
+ ]):'';
+ $('fees').innerHTML='<h2>School fees</h2>'+feeStrip+(fees.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Amount due</th><th>Paid</th><th>Balance</th><th>Status</th></tr></thead><tbody>'+fees.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td>'+money(x.amount_due)+'</td><td>'+money(x.amount_paid)+'</td><td>'+money(Math.max(0,Number(x.amount_due||0)-Number(x.amount_paid||0)))+'</td><td><span class="fee-status fee-'+esc(x.payment_status||'unpaid')+'">'+esc((x.payment_status||'unpaid').replace('_',' '))+'</span></td></tr>').join('')+'</tbody></table></div>':'<p>No fee records available yet.</p>');
 }
 document.querySelectorAll('[data-toggle-password]').forEach(b=>b.addEventListener('click',()=>{const input=$(b.dataset.togglePassword);if(!input)return;const reveal=input.type==='password';input.type=reveal?'text':'password';b.textContent=reveal?'Hide':'Show';b.setAttribute('aria-pressed',String(reveal))}));
 $('forgotPasswordBtn').addEventListener('click',async()=>{const email=$('email').value.trim();if(!email){message('Enter your account email address first, then select Forgot password again.','error');$('email').focus();return}const b=$('forgotPasswordBtn');b.disabled=true;try{const {error}=await db.auth.resetPasswordForEmail(email,{redirectTo:'https://mento-schoolflow.vercel.app/parent.html'});if(error)throw error;message('If an account exists for '+email+', a password-reset email has been requested. Check your inbox and spam folder.','success')}catch(e){message(e.message||'Could not request a password reset. Please try again.','error')}finally{b.disabled=false}});

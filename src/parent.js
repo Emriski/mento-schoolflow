@@ -18,8 +18,8 @@ import {
 
 installMapsQuotaDefense();
 
-// Use production only on the canonical live domains. Vercel previews and local testing use isolated staging.
-const isProductionHost=['mento-schoolflow.vercel.app','mento-schoolflow-mento-solutions.vercel.app','mento-schoolflow-git-main-mento-solutions.vercel.app'].includes(window.location.hostname);
+// The build embeds Vercel's deployment environment so production deployment URLs always use production data.
+const isProductionHost=__SCHOOLFLOW_ENV__==='production';
 const db=createClient(isProductionHost?'https://rkwcfkkckfitcgvstekr.supabase.co':'https://jzrxzbejnudzkhbjyxai.supabase.co',isProductionHost?'sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC':'sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o',{auth:{storageKey:'schoolflow-parent-auth-token'}});
 const $=id=>document.getElementById(id);let user=null,children=[],results=[],fees=[],attendance=[],schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],pendingChatMessageId=null;
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

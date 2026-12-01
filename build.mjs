@@ -8,3 +8,4 @@ await Promise.all([
   build({ entryPoints: ["src/parent.js"], outfile: "dist/assets/parent.js", bundle: true, format: "esm", platform: "browser", target: ["es2020"], minify: true })
 ]);
 for (const file of ["index.html", "portal.html", "parent.html"]) await cp(file, "dist/" + file);
+await cp("src/schoolflow.css", "dist/assets/schoolflow.css");

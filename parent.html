@@ -1,134 +1,367 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SchoolFlow Parent Portal</title>
-<style>
-:root{font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;color:#28264b;background:#f1effb;--ink:#28264b;--muted:#77758f;--line:#e3e0f1;--purple:#6559c9;--navy:#292267;--green:#087f6b;--red:#b33c51}
-*{box-sizing:border-box}body{margin:0}button,input{font:inherit}button{cursor:pointer;border:0;border-radius:10px;background:var(--purple);color:white;padding:11px 15px;font-weight:650}button.secondary{background:#efedff;color:var(--navy);border:1px solid #ddd8ff}.password-row{display:flex;gap:8px}.password-row input{flex:1;min-width:0}.password-toggle{flex:0 0 auto;padding:9px 12px}input{width:100%;border:1px solid var(--line);border-radius:10px;padding:12px;background:white;color:var(--ink)}label{display:block;font-size:12px;font-weight:700;color:#66617e;margin-bottom:6px}.shell{max-width:1050px;margin:auto;padding:22px}.top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:22px}.brand{display:flex;align-items:center;gap:12px}.logo{width:44px;height:44px;border-radius:14px;background:var(--navy);color:white;display:grid;place-items:center;font-weight:800;font-size:22px}.brand small{display:block;color:var(--muted);margin-top:3px}.panel{background:white;border:1px solid var(--line);border-radius:18px;padding:20px;margin-bottom:16px;box-shadow:0 8px 24px #2922670b}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}.kpi{background:#faf9ff;border:1px solid var(--line);border-radius:13px;padding:15px}.kpi strong{display:block;font-size:23px;margin-top:6px}.muted,small{color:var(--muted)}.hidden{display:none!important}.field{margin-bottom:13px}.message{padding:12px;border-radius:10px;background:#efedff;margin-bottom:15px;white-space:pre-wrap}.error{background:#ffeaee;color:var(--red)}.success{background:#e1f7f3;color:var(--green)}.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:15px}.tabs button{background:white;color:var(--navy);border:1px solid var(--line)}.tabs button.active{background:var(--navy);color:white}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:530px}th,td{text-align:left;padding:11px;border-bottom:1px solid var(--line);font-size:14px}th{font-size:12px;color:var(--muted)}.student{border:1px solid var(--line);border-radius:12px;padding:13px;margin-bottom:10px}.student h3{margin:0 0 5px}.notice{font-size:13px;line-height:1.6;color:var(--muted)}.chat-layout{display:grid;grid-template-columns:minmax(220px,32%) 1fr;gap:14px;min-height:420px}.chat-list,.chat-window{border:1px solid var(--line);border-radius:13px;padding:12px;min-width:0}.chat-item{width:100%;text-align:left;background:#faf9ff;color:var(--ink);border:1px solid var(--line);margin:5px 0}.chat-item.active{border-color:var(--purple);background:#efedff}.chat-messages{height:300px;overflow:auto;display:flex;flex-direction:column;gap:9px;padding:8px;background:#faf9ff;border-radius:10px;margin:10px 0}.bubble{max-width:85%;padding:10px 12px;border-radius:12px;background:#fff;border:1px solid var(--line);overflow-wrap:anywhere}.bubble.mine{align-self:flex-end;background:#efedff}.chat-compose{display:flex;gap:8px;align-items:flex-end}.chat-compose textarea{flex:1;min-height:44px;max-height:120px;resize:vertical;border:1px solid var(--line);border-radius:10px;padding:11px;font:inherit}.chat-window select,.chat-window input{margin:5px 0 10px}@media(max-width:680px){.chat-layout{grid-template-columns:1fr}.chat-messages{height:260px}}@media(max-width:680px){.shell{padding:13px}.grid,.cards{grid-template-columns:1fr}.panel{padding:15px}.top{align-items:flex-start}}
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SchoolFlow Parent Portal · Mento Solutions</title>
+<meta name="description" content="Parent portal for viewing linked children's academic progress, attendance, fees, messages, and campus directions.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/schoolflow.css">
+</head>
+<body>
+<main class="shell" id="parentShell">
+  <header class="top topbar">
+    <div class="top-left">
+      <div class="top-brand-slot">
+        <a class="brand school-identity" href="/parent.html">
+          <div class="logo" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+          </div>
+          <span class="brand-text">
+            <span class="brand-name">SchoolFlow</span>
+            <span class="brand-tagline">Parent Portal</span>
+          </span>
+        </a>
+      </div>
+      <button id="parentMenuBtn" class="icon-btn sidebar-toggle-btn hidden" type="button" aria-label="Toggle sidebar navigation" aria-expanded="false" title="Toggle sidebar">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <span id="parentActiveCrumb" class="top-crumb hidden"><span>Parent Portal</span><span aria-hidden="true">/</span><strong>My Children</strong></span>
+    </div>
+    <div class="top-actions">
+      <button id="parentMessagesShortcut" class="icon-btn hidden" type="button" aria-label="Open messages" title="Messages">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+      </button>
+      <button id="openParentAssistant" type="button" class="icon-btn" aria-label="Open Family Assistant" title="Family Assistant">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h8"/><path d="M8 14h5"/></svg>
+      </button>
+      <div id="parentUserProfile" class="top-user top-user-menu-wrap hidden">
+        <button id="parentUserMenuBtn" class="top-user-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="parentUserMenu">
+          <div id="parentUserAvatar" class="top-user-avatar" aria-hidden="true">PA</div>
+          <div class="top-user-meta">
+            <strong id="parentUserName">Parent</strong>
+            <span>Family Portal</span>
+          </div>
+          <svg class="top-user-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div id="parentUserMenu" class="top-user-dropdown hidden" role="menu" aria-label="Account menu">
+          <button id="signOut" type="button" class="top-user-menu-item is-danger hidden" role="menuitem">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            <span>Sign out</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
 
-/* SchoolFlow Modern Hybrid — parent portal */
-:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#20243a;background:#f7f8fa;--ink:#20243a;--muted:#687084;--line:#e2e5eb;--purple:#292267;--navy:#292267;--green:#167a55;--red:#b42336;color-scheme:light}
-body{background:#f7f8fa;color:#20243a;font-size:14px;line-height:1.5}
-.shell{max-width:1180px;padding:22px 28px}
-.logo{width:38px;height:38px;border-radius:7px;background:#292267;font-size:19px}
-button{border-radius:6px;background:#292267;padding:10px 14px}button:hover{background:#393184}button.secondary{background:#fff;color:#292267;border:1px solid #d8dce5}
-input,select,textarea{border:1px solid #d8dce5;border-radius:6px;padding:10px 11px;color:#20243a;min-height:40px}
-input:focus,select:focus,textarea:focus{outline:2px solid #c9c6eb;outline-offset:1px;border-color:#292267}
-label{color:#525b70;font-weight:650}
-.panel{border:1px solid #e2e5eb;border-radius:8px;box-shadow:none;padding:20px;margin-bottom:14px}
-h1{font-size:27px;letter-spacing:-.7px;color:#20243a}h2{font-size:17px;color:#20243a}
-.muted,small{color:#687084}
-.kpi{background:#fff;border:1px solid #e2e5eb;border-radius:7px;padding:15px}.kpi strong{font-size:23px;color:#292267}
-.tabs{display:flex;gap:4px;flex-wrap:wrap;padding:6px;background:#fff;border:1px solid #e2e5eb;border-radius:7px;margin:0 0 14px}
-.tabs button{background:transparent;color:#535d72;border:0;border-radius:5px;padding:9px 12px;font-size:12px}
-.tabs button.active{background:#efeff8;color:#292267;box-shadow:inset 0 -2px #292267}
-.message{border-radius:6px}.error{background:#fff0f0;color:#b42336}.success{background:#eaf6ef;color:#167a55}
-table{border-collapse:collapse}th,td{border-bottom:1px solid #e8eaf0;padding:12px 13px}th{color:#687084;font-size:11px}
-.student,.chat-list,.chat-window{border:1px solid #e2e5eb;border-radius:7px}
-.chat-messages{background:#f7f8fa;border-radius:7px}.bubble{border-radius:7px}.bubble.mine{background:#efeff8}
-.notice{color:#687084}
-@media(max-width:680px){.shell{padding:12px}.panel{padding:15px}.grid,.cards{grid-template-columns:1fr}.top{align-items:center}}
+  <div class="shell-messages">
+    <div id="message" class="message hidden" role="status"></div>
+  </div>
 
-/* Parent experience — premium, calm and mobile-first */
-:root{--p-bg:#f8f9fb;--p-ink:#20243a;--p-muted:#687084;--p-line:#e3e6ed;--p-indigo:#292267;--p-soft:#f0eff8}
-body{background:var(--p-bg);font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--p-ink)}
-.shell{max-width:1240px;padding:24px 30px}.top{padding-bottom:15px;border-bottom:1px solid var(--p-line);margin-bottom:20px}
-.brand strong{font-size:15px;letter-spacing:-.25px}.brand small{font-size:11px}.logo{border-radius:9px}
-#auth{align-items:stretch;gap:16px}#auth .panel{padding:26px}#auth h1{font-size:27px;letter-spacing:-.7px;margin-bottom:7px}#auth h2{font-size:18px}
-#auth .notice{padding:12px 14px;border-left:3px solid #d7d4ef;background:#f8f8fc}
-#dashboard>.panel:first-child{padding:23px 24px;margin-bottom:14px;position:relative;overflow:hidden}
-#dashboard>.panel:first-child:before{content:"";position:absolute;inset:0 auto 0 0;width:4px;background:var(--p-indigo)}
-#welcome{font-size:24px;letter-spacing:-.65px;margin:0 0 5px;color:var(--p-ink)}
-#dashboard>.panel:first-child>p{font-size:12px;margin-bottom:18px}
-.cards{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-.kpi{background:#fff;border:1px solid var(--p-line);border-radius:7px;padding:14px 15px;color:var(--p-muted);font-size:11px;font-weight:700}
-.kpi strong{display:block;font-size:23px;letter-spacing:-.55px;color:var(--p-indigo);margin-top:7px}
-#dashboard>.tabs{position:sticky;top:0;z-index:5;background:#fff;border:1px solid var(--p-line);padding:6px;border-radius:7px;gap:4px;margin-bottom:14px}
-#dashboard>.tabs button{border-radius:5px;padding:9px 13px;font-size:11px}
-#dashboard>.tabs button.active{background:var(--p-soft);color:var(--p-indigo);box-shadow:inset 0 -2px var(--p-indigo)}
-#dashboard>section.panel{padding:21px 22px;min-width:0}#dashboard>section.panel h2{font-size:17px;letter-spacing:-.25px}
-#children .section-head{margin-bottom:14px}#children .section-head h2{margin:0 0 3px}#children .section-head p{margin:0;font-size:11px;color:var(--p-muted)}
-.student{border:1px solid var(--p-line);border-radius:7px;padding:16px;margin:0 0 9px;background:#fff;display:flex;align-items:center;gap:13px}
-.student:before{display:none}.student-mark{width:38px;height:38px;flex:0 0 38px;display:grid;place-items:center;border-radius:50%;background:var(--p-soft);border:1px solid #e6e4f3;color:var(--p-indigo);font-size:11px;font-weight:800}.student-copy{min-width:0}
-.student h3{font-size:13px;letter-spacing:-.1px;margin:0 0 3px;color:var(--p-ink)}.student .muted{font-size:10px}
-.tablewrap{border:1px solid var(--p-line);border-radius:7px}table{min-width:600px;background:#fff}
-th{font-size:10px;text-transform:uppercase;letter-spacing:.55px;font-weight:800;color:#7a8293;background:#fafbfc}
-td{font-size:12px;color:#34394c}
-.notice{font-size:11px;line-height:1.55;padding:11px 13px;background:#f7f8fb;border:1px solid var(--p-line);border-radius:6px}
-.chat-layout{gap:12px;min-height:440px}.chat-list,.chat-window{border:1px solid var(--p-line);border-radius:7px;padding:14px;background:#fff}
-.chat-item{border-radius:6px;padding:11px;background:#fafbfc;font-size:11px}.chat-item.active{background:var(--p-soft);border-color:#d8d5ef}
-.chat-messages{background:#f8f9fb;border-radius:6px;min-height:250px}.bubble{border-radius:7px;font-size:12px}.bubble.mine{background:#f0eff8}
-#message{border:1px solid var(--p-line);border-radius:6px;font-size:12px}
-button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #8c84ce;outline-offset:2px}
-@media(max-width:760px){.shell{padding:14px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}#dashboard>.panel:first-child{padding:18px 17px}#dashboard>section.panel{padding:16px}.chat-layout{grid-template-columns:1fr}.chat-list{max-height:230px;overflow:auto}}
-@media(max-width:480px){.cards{grid-template-columns:1fr}.kpi{display:flex;align-items:center;justify-content:space-between;gap:12px}.kpi strong{margin:0;font-size:20px}#dashboard>.tabs{overflow-x:auto;flex-wrap:nowrap;white-space:nowrap}#dashboard>.tabs button{flex:0 0 auto;padding:9px 10px;font-size:10px}}
-.fee-status{display:inline-flex;padding:4px 8px;border-radius:4px;font-size:10px;font-weight:800;text-transform:capitalize;background:#f3f4f6;color:#535d72}
-.fee-paid{background:#eaf6ef;color:#167a55}.fee-part_payment{background:#fff5df;color:#95620d}.fee-unpaid{background:#fff0f0;color:#b42336}
+  <section id="auth" class="auth-split">
+    <div class="auth-hero">
+      <div>
+        <h1>Your child's school life, more connected.</h1>
+        <p>Stay close to the things that matter: learning progress, term performance trends, daily attendance, fee records, and direct communication with your school.</p>
+        <ul class="auth-points">
+          <li>Track term-by-term academic results and average score trends</li>
+          <li>Review daily attendance history and school fee balances</li>
+          <li>Message teachers and school administrators privately</li>
+        </ul>
+      </div>
+      <div class="auth-portal-switch">
+        School staff or administrator? <a href="/portal.html">Go to the Staff Portal</a>
+      </div>
+    </div>
 
-/* First impression — parent sign-in */
-#auth{grid-template-columns:minmax(0,1.08fr) minmax(320px,.92fr);align-items:stretch;min-height:min(650px,calc(100vh - 145px))}
-#auth>.panel{border-radius:9px;box-shadow:none;margin:0}
-#auth>.panel:first-child{position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;justify-content:center;background:#292267;border-color:#292267;color:#fff;min-height:450px;padding:30px 32px}
-#auth>.panel:first-child:before{content:"";position:absolute;z-index:-1;width:330px;height:330px;right:-120px;top:-115px;border:1px solid rgba(255,255,255,.19);border-radius:50%;box-shadow:0 0 0 36px rgba(255,255,255,.055),0 0 0 78px rgba(255,255,255,.035),0 0 0 122px rgba(255,255,255,.02)}
-#auth>.panel:first-child h1{max-width:14ch;font-size:clamp(29px,3.4vw,40px);line-height:1.08;letter-spacing:-1.1px;color:#fff}
-#auth>.panel:first-child>p{max-width:42ch;color:#d8d6ed;font-size:13px;line-height:1.7;margin-bottom:24px}
-#auth>.panel:first-child label{color:#e7e5f4}
-#auth>.panel:first-child input{background:#fff;color:#20243a;border-color:rgba(255,255,255,.35)}
-#auth>.panel:first-child button[type=submit]{background:#fff;color:#292267;border:1px solid #fff}
-#auth>.panel:first-child button.secondary{background:transparent;color:#fff;border-color:rgba(255,255,255,.4)}
-#auth>.panel:first-child .password-toggle{background:#f0eff8;color:#292267;border-color:#f0eff8}
-#auth>.panel:last-child{display:flex;flex-direction:column;justify-content:center;background:#fff}
-#auth>.panel:last-child h2{font-size:20px;letter-spacing:-.45px}
-#auth>.panel:last-child>p{font-size:12px;line-height:1.65}
-#auth .notice{border-left:3px solid #d9d6ef;background:#f7f7fb;padding:12px 14px}
-@media(max-width:760px){#auth{grid-template-columns:1fr;min-height:0}#auth>.panel:first-child{min-height:0;padding:25px 22px}#auth>.panel:last-child{padding:24px 22px}}
-@media(max-width:420px){#auth>.panel:first-child h1{font-size:29px}}
+    <div class="auth-card">
+      <div class="auth-tabs" role="tablist" aria-label="Parent account access">
+        <button id="parentAuthTabLogin" class="active" type="button" role="tab" aria-selected="true" aria-controls="parentAuthPanelLogin">Sign in</button>
+        <button id="parentAuthTabSignup" type="button" role="tab" aria-selected="false" aria-controls="parentAuthPanelSignup">Create account</button>
+      </div>
 
-.top-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-button.btn-sm{padding:6px 11px;font-size:12px;line-height:1.2;min-height:0;width:auto;flex:0 0 auto}
-button.mic-recording{background:#b42336!important;color:#fff!important;border-color:#b42336!important}
+      <div id="parentAuthPanelLogin" role="tabpanel" aria-labelledby="parentAuthTabLogin">
+        <h2>Sign in to your family account</h2>
+        <p class="muted" style="margin-bottom:18px">Enter the email and password linked to your children's school records.</p>
+        <form id="login">
+          <div class="field">
+            <label for="email">Email address</label>
+            <input id="email" type="email" autocomplete="email" placeholder="parent@example.com" required>
+          </div>
+          <div class="field">
+            <label for="password">Password</label>
+            <div class="password-row">
+              <input id="password" type="password" autocomplete="current-password" required minlength="8">
+              <button type="button" class="secondary password-toggle" data-toggle-password="password" aria-pressed="false">Show</button>
+            </div>
+          </div>
+          <div class="auth-actions">
+            <button type="submit">Sign in</button>
+            <button id="forgotPasswordBtn" class="secondary" type="button">Forgot password?</button>
+          </div>
+        </form>
+      </div>
 
-/* Slide-over Gemini Family Assistant drawer */
-.ai-drawer-backdrop{position:fixed;inset:0;background:rgba(20,22,45,.42);z-index:80}
-.ai-drawer{position:fixed;top:0;right:0;bottom:0;width:min(440px,100vw);background:#fff;border-left:1px solid var(--p-line,#e3e6ed);box-shadow:-12px 0 36px rgba(24,22,56,.14);z-index:90;display:flex;flex-direction:column}
-.ai-drawer-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid var(--p-line,#e3e6ed);background:#faf9ff}
-.ai-eyebrow{font-size:10px;font-weight:800;letter-spacing:1.2px;color:#6559c9}
-.ai-title{margin:3px 0 2px;font-size:17px;color:#20243a}
-.ai-sub{margin:0;font-size:11px;color:#687084}
-.ai-head-actions{display:flex;gap:6px;flex-shrink:0}
-.ai-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 18px;border-bottom:1px solid #edf0f4;background:#fff}
-.ai-mode-wrap{display:flex;align-items:center;gap:6px;margin:0;font-size:11px;font-weight:700;color:#525b70}
-.ai-mode-select{width:auto;min-height:30px;padding:4px 8px;font-size:11px}
-.ai-quick-prompts{display:flex;gap:6px;flex-wrap:wrap;padding:10px 18px;border-bottom:1px solid #edf0f4;background:#fafbfc}
-.ai-chip{background:#fff;color:#292267;border:1px solid #d8dce5;border-radius:16px;padding:5px 10px;font-size:11px;font-weight:600}
-.ai-chip:hover{background:#f0eff8;border-color:#b8b2e3}
-.ai-thread{flex:1;overflow-y:auto;padding:14px 18px;display:flex;flex-direction:column;gap:10px;background:#f8f9fb}
-.ai-empty{background:#fff;border:1px dashed #d8dce5;border-radius:8px;padding:16px;font-size:12px;color:#687084}
-.ai-empty strong{display:block;color:#20243a;margin-bottom:4px;font-size:13px}
-.ai-msg{max-width:92%;padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
-.ai-msg-user{align-self:flex-end;background:#292267;color:#fff}
-.ai-msg-model{align-self:flex-start;background:#fff;border:1px solid #e2e5eb;color:#20243a}
-.ai-msg-meta{font-size:10px;font-weight:750;opacity:.75;margin-bottom:4px}
-.ai-heading{font-weight:800;margin:8px 0 4px;color:#292267}
-.ai-para{margin:0 0 6px}.ai-para:last-child{margin-bottom:0}
-.ai-list{margin:4px 0 6px;padding-left:18px}.ai-list li{margin-bottom:3px}
-.ai-status{padding:6px 18px 0;font-size:11px;color:#687084;min-height:18px;background:#fff}
-.ai-compose{padding:10px 18px 14px;border-top:1px solid #edf0f4;background:#fff;display:flex;flex-direction:column;gap:8px}
-.ai-input{width:100%;min-height:56px;resize:vertical}
-.ai-compose-actions{display:flex;justify-content:space-between;align-items:center;gap:8px}
+      <div id="parentAuthPanelSignup" class="hidden" role="tabpanel" aria-labelledby="parentAuthTabSignup">
+        <h2>New to the Parent Portal?</h2>
+        <p class="muted" style="margin-bottom:18px">Create an account using the email address recorded by your school. The school administrator must link your account to your child before records become visible.</p>
+        <form id="signup">
+          <div class="field">
+            <label for="newEmail">Email address</label>
+            <input id="newEmail" type="email" autocomplete="email" placeholder="parent@example.com" required>
+          </div>
+          <div class="field">
+            <label for="newPassword">Password (at least 8 characters)</label>
+            <div class="password-row">
+              <input id="newPassword" type="password" autocomplete="new-password" required minlength="8">
+              <button type="button" class="secondary password-toggle" data-toggle-password="newPassword" aria-pressed="false">Show</button>
+            </div>
+          </div>
+          <button type="submit">Create parent account</button>
+        </form>
+        <p class="notice">After creating your account and confirming your email, contact the school administrator to link your account to your guardian record. Your children’s records will remain private until the school completes that step.</p>
+      </div>
+    </div>
+  </section>
 
-/* Google Maps campus & directions */
-.sf-map-box{width:100%;height:360px;border:1px solid var(--p-line,#e3e6ed);border-radius:8px;background:#eef0f6;overflow:hidden}
-.sf-autocomplete-host{min-height:42px;border:1px solid #d8dce5;border-radius:6px;background:#fff;padding:2px}
-.sf-autocomplete-host gmp-place-autocomplete{width:100%;display:block}
-.route-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0}
+  <section id="recoveryView" class="panel hidden" style="max-width:520px;margin:24px auto">
+    <h2>Choose a new password</h2>
+    <p class="muted">Enter a new password for your SchoolFlow parent account.</p>
+    <form id="recoveryForm">
+      <div class="field">
+        <label for="recoveryPassword">New password (at least 8 characters)</label>
+        <div class="password-row">
+          <input id="recoveryPassword" type="password" minlength="8" required autocomplete="new-password">
+          <button type="button" class="secondary password-toggle" data-toggle-password="recoveryPassword" aria-pressed="false">Show</button>
+        </div>
+      </div>
+      <button type="submit">Save new password</button>
+    </form>
+  </section>
 
-</style></head><body><main class="shell">
-<header class="top"><div class="brand"><div class="logo">S</div><div><strong>SchoolFlow Parent Portal</strong><small>by Mento Solutions</small></div></div><div class="top-actions"><button id="openParentAssistant" type="button" class="secondary">✨ Family Assistant</button><button id="signOut" class="secondary hidden">Sign out</button></div></header>
-<div id="message" class="message hidden" role="status"></div>
-<section id="auth" class="grid"><div class="panel"><h1>Your child's school life, more connected.</h1><p class="muted">Stay close to the things that matter: learning progress, attendance, fee records and direct communication with your school.</p><form id="login"><div class="field"><label for="email">Email address</label><input id="email" type="email" autocomplete="email" required></div><div class="field"><label for="password">Password</label><div class="password-row"><input id="password" type="password" autocomplete="current-password" required minlength="8"><button type="button" class="secondary password-toggle" data-toggle-password="password" aria-pressed="false">Show</button></div></div><button type="submit">Sign in</button> <button id="forgotPasswordBtn" class="secondary" type="button">Forgot password?</button></form></div>
-<div class="panel"><h2>New to the Parent Portal?</h2><p class="muted">Create an account using the email address recorded by your school. The school administrator must link your account to your child before records become visible.</p><form id="signup"><div class="field"><label for="newEmail">Email address</label><input id="newEmail" type="email" autocomplete="email" required></div><div class="field"><label for="newPassword">Password (at least 8 characters)</label><div class="password-row"><input id="newPassword" type="password" autocomplete="new-password" required minlength="8"><button type="button" class="secondary password-toggle" data-toggle-password="newPassword" aria-pressed="false">Show</button></div></div><button type="submit">Create parent account</button></form><p class="notice">After creating your account and confirming your email, contact the school administrator to link your account to your guardian record. Your children’s records will remain private until the school completes that step.</p></div></section>
-<section id="recoveryView" class="panel hidden"><h2>Choose a new password</h2><p class="muted">Enter a new password for your SchoolFlow parent account.</p><form id="recoveryForm"><div class="field"><label for="recoveryPassword">New password (at least 8 characters)</label><div class="password-row"><input id="recoveryPassword" type="password" minlength="8" required autocomplete="new-password"><button type="button" class="secondary password-toggle" data-toggle-password="recoveryPassword" aria-pressed="false">Show</button></div></div><button type="submit">Save new password</button></form></section>
-<section id="dashboard" class="hidden"><div class="panel"><h1 id="welcome">Your family dashboard</h1><p class="muted">Results, attendance and fee information for children linked to your account by the school.</p><div class="cards"><div class="kpi">Children<strong id="childCount">0</strong></div><div class="kpi">Results recorded<strong id="resultCount">0</strong></div><div class="kpi">Outstanding fees<strong id="balance">₦0</strong></div></div></div>
-<div class="tabs"><button class="active" data-tab="children">My children</button><button data-tab="results">Results</button><button data-tab="attendance">Attendance</button><button data-tab="fees">School fees</button><button data-tab="messages">Messages</button><button data-tab="campus">Campus &amp; directions</button></div>
-<section id="messages" class="panel hidden"><h2>Messages</h2><p class="muted">Contact your child’s teacher or the school administrator privately.</p><div class="chat-layout"><aside class="chat-list"><button id="newTeacherChat" type="button" class="secondary">Message a teacher</button><button id="newAdminChat" type="button" class="secondary">Message the admin</button><div id="conversationList"></div></aside><div class="chat-window"><div id="newConversation" class="hidden"><h3>Start a conversation</h3><label for="chatStudent">Child</label><select id="chatStudent"></select><label for="chatRecipient">Recipient</label><select id="chatRecipient"></select><label for="chatSubject">Subject</label><input id="chatSubject" maxlength="120" placeholder="What is this about?"><button id="createConversation" type="button">Start chat</button><button id="cancelConversation" type="button" class="secondary">Cancel</button></div><div id="chatActive"><h3 id="chatTitle">Choose a conversation</h3><div id="chatMessages" class="chat-messages"><p class="muted">Your messages will appear here.</p></div><div class="chat-compose"><textarea id="chatBody" maxlength="5000" placeholder="Write or dictate a message…" disabled></textarea><button id="dictateParentChatBtn" type="button" class="secondary btn-sm" aria-pressed="false" disabled>🎙️ Dictate</button><button id="sendChatMessage" type="button" disabled>Send</button></div><p id="chatStatus" class="notice" role="status"></p></div></div></div></section><section id="children" class="panel"></section><section id="results" class="panel hidden"></section><section id="attendance" class="panel hidden"></section><section id="fees" class="panel hidden"></section><section id="campus" class="panel hidden"><h2>School campus &amp; directions</h2><p class="muted">View your school's campus pin, drop-off details, and calculate driving or walking travel time from your location.</p><div class="panel" style="background:#fafbfc;margin-bottom:14px"><strong id="parentCampusName">School campus</strong><p id="parentCampusAddress" class="muted" style="margin:4px 0 6px">No campus address set yet. Search below to set the school location or ask the school office to save it in the Staff Portal.</p><p id="parentCampusDropoff" class="notice hidden" style="margin:6px 0 0"></p></div><div class="grid" style="margin-bottom:12px"><div class="field"><label>Your starting location (address autocomplete)</label><div id="parentOriginAutocomplete" class="sf-autocomplete-host"></div><div class="top-actions" style="margin-top:8px"><button type="button" id="useMyLocationBtn" class="secondary btn-sm">📍 Use my current location</button><select id="parentTravelMode" style="width:auto;min-height:32px;padding:4px 8px;font-size:12px"><option value="DRIVE">Driving</option><option value="WALK">Walking</option></select><button type="button" id="getDirectionsBtn" class="btn-sm">Get directions</button></div></div><div class="field"><label>Find or update school campus pin</label><div id="parentCampusAutocomplete" class="sf-autocomplete-host"></div><small class="muted">Search for your school on Google Maps if the campus pin is not set yet.</small></div></div><div id="parentRouteSummary" class="route-kpis hidden"><div class="kpi">Estimated travel time<strong id="parentRouteDuration">—</strong></div><div class="kpi">Distance<strong id="parentRouteDistance">—</strong></div></div><p id="parentMapStatus" class="notice hidden" role="status"></p><div id="parentCampusMap" class="sf-map-box"></div></section></section>
-<p class="notice">SchoolFlow displays information recorded by your school. For corrections or account-linking help, contact the school office.</p></main>
-<script type="module" src="/assets/parent.js"></script></body></html>
+  <section id="dashboard" class="hidden">
+    <div id="parentSidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+    <aside id="parentSidebar" class="tabs sf-sidebar" aria-label="Parent portal sections">
+      <div class="sidebar-mobile-head">
+        <div class="sidebar-mobile-brand">
+          <div class="logo" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+          </div>
+          <span>SchoolFlow</span>
+        </div>
+        <button id="closeParentSidebarBtn" class="sidebar-close-btn" type="button" aria-label="Close navigation menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="sidebar-scroll">
+        <div class="nav-group">
+          <span class="nav-group-title">Family</span>
+          <button class="active" type="button" data-tab="children" title="My children">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span class="nav-label">My Children</span>
+          </button>
+          <button type="button" data-tab="results" title="Academic results">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span class="nav-label">Academic Results</span>
+          </button>
+          <button type="button" data-tab="attendance" title="Attendance">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg>
+            <span class="nav-label">Attendance</span>
+          </button>
+        </div>
+        <div class="nav-group">
+          <span class="nav-group-title">School</span>
+          <button type="button" data-tab="fees" title="School fees">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+            <span class="nav-label">School Fees</span>
+          </button>
+          <button type="button" data-tab="messages" title="Messages">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span class="nav-label">Messages</span>
+          </button>
+          <button type="button" data-tab="campus" title="Campus &amp; directions">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+            <span class="nav-label">Campus &amp; Directions</span>
+          </button>
+        </div>
+      </div>
+      <div class="sidebar-footer">
+        <a class="sidebar-footer-link" href="/portal.html" title="Switch to Staff Portal">
+          <svg class="nav-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          <span class="nav-label">Staff Portal</span>
+        </a>
+      </div>
+    </aside>
+
+    <div class="parent-main-wrap">
+      <div class="dashboard-welcome-bar">
+        <div>
+          <h1 id="welcome">Your family dashboard</h1>
+          <p class="muted">Live results, attendance, and fee information for children linked to your account.</p>
+        </div>
+      </div>
+
+      <div class="kpi-grid-3" style="margin-bottom:20px">
+        <article class="kpi-card">
+          <div class="kpi-icon kpi-solid-blue" aria-hidden="true">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          </div>
+          <div class="kpi-card-body">
+            <div class="kpi-card-label">Linked Children</div>
+            <strong id="childCount" class="kpi-card-value">0</strong>
+            <div class="kpi-card-note">Verified guardian links</div>
+          </div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-icon kpi-solid-purple" aria-hidden="true">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          </div>
+          <div class="kpi-card-body">
+            <div class="kpi-card-label">Results Recorded</div>
+            <strong id="resultCount" class="kpi-card-value">0</strong>
+            <div class="kpi-card-note">Published subject scores</div>
+          </div>
+        </article>
+        <article class="kpi-card">
+          <div class="kpi-icon kpi-solid-emerald" aria-hidden="true">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+          </div>
+          <div class="kpi-card-body">
+            <div class="kpi-card-label">Outstanding Fees</div>
+            <strong id="balance" class="kpi-card-value">₦0</strong>
+            <div class="kpi-card-note">Remaining school fee balance</div>
+          </div>
+        </article>
+      </div>
+
+      <section id="children" class="panel"></section>
+      <section id="results" class="panel hidden"></section>
+      <section id="attendance" class="panel hidden"></section>
+      <section id="fees" class="panel hidden"></section>
+
+    <section id="messages" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Messages</h2>
+          <p class="muted">Contact your child’s teacher or the school administrator privately.</p>
+        </div>
+      </div>
+      <div class="chat-layout">
+        <aside class="chat-list">
+          <div class="row-tight" style="margin-bottom:10px">
+            <button id="newTeacherChat" type="button" class="secondary btn-sm" style="flex:1">Message a teacher</button>
+            <button id="newAdminChat" type="button" class="secondary btn-sm" style="flex:1">Message admin</button>
+          </div>
+          <div id="conversationList"></div>
+        </aside>
+
+        <div class="chat-window">
+          <div id="newConversation" class="hidden">
+            <h3>Start a conversation</h3>
+            <div class="field">
+              <label for="chatStudent">Child</label>
+              <select id="chatStudent"></select>
+            </div>
+            <div class="field">
+              <label for="chatRecipient">Recipient</label>
+              <select id="chatRecipient"></select>
+            </div>
+            <div class="field">
+              <label for="chatSubject">Subject</label>
+              <input id="chatSubject" maxlength="120" placeholder="What is this about?">
+            </div>
+            <div class="row-tight">
+              <button id="createConversation" type="button">Start chat</button>
+              <button id="cancelConversation" type="button" class="secondary">Cancel</button>
+            </div>
+          </div>
+
+          <div id="chatActive">
+            <h3 id="chatTitle">Choose a conversation</h3>
+            <div id="chatMessages" class="chat-messages">
+              <p class="muted">Your messages will appear here.</p>
+            </div>
+            <div class="chat-compose">
+              <textarea id="chatBody" maxlength="5000" placeholder="Write or dictate a message…" disabled></textarea>
+              <button id="dictateParentChatBtn" type="button" class="secondary btn-sm" aria-pressed="false" disabled>Dictate</button>
+              <button id="sendChatMessage" type="button" disabled>Send</button>
+            </div>
+            <p id="chatStatus" class="status-meta" role="status" style="margin:8px 0 0"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="campus" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>School campus &amp; directions</h2>
+          <p class="muted">View your school's campus address, drop-off details, and travel directions.</p>
+        </div>
+        <a id="parentCampusExternalLink" class="maps-external-link hidden" href="#" target="_blank" rel="noopener noreferrer">Open in Google Maps ↗</a>
+      </div>
+
+      <div class="overview-block" style="padding:16px 18px;margin-bottom:16px">
+        <strong id="parentCampusName" style="display:block;font-size:15px">School campus</strong>
+        <p id="parentCampusAddress" class="muted" style="margin:4px 0 6px">No campus address set yet. Enter your school address below or ask the school office to save it in the Staff Portal.</p>
+        <p id="parentCampusDropoff" class="notice hidden" style="margin:8px 0 0"></p>
+      </div>
+
+      <div id="parentCampusFallbackBox" class="hidden" style="margin-bottom:14px">
+        <div class="maps-fallback-note" style="margin-bottom:12px">
+          <span>Interactive map preview is disabled because Google Maps is not configured. Save your school's address below to launch free turn-by-turn directions in Google Maps.</span>
+        </div>
+        <div class="grid">
+          <div class="field">
+            <label for="parentCampusFallbackInput">School campus address</label>
+            <input id="parentCampusFallbackInput" type="text" maxlength="240" placeholder="Enter your school's street address or landmark">
+          </div>
+          <div class="field" style="align-self:end">
+            <button type="button" id="saveParentCampusFallbackBtn" class="btn-sm">Save campus address</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="parentMapsInteractiveWrap">
+        <div class="grid" style="margin-bottom:12px">
+          <div class="field">
+            <label>Your starting location (address autocomplete)</label>
+            <div id="parentOriginAutocomplete" class="sf-autocomplete-host"></div>
+            <div class="row-tight" style="margin-top:8px">
+              <button type="button" id="useMyLocationBtn" class="secondary btn-sm">Use my current location</button>
+              <select id="parentTravelMode" style="width:auto;min-height:34px;padding:4px 10px;font-size:13px">
+                <option value="DRIVE">Driving</option>
+                <option value="WALK">Walking</option>
+              </select>
+              <button type="button" id="getDirectionsBtn" class="btn-sm">Get directions</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>Find or update school campus pin</label>
+            <div id="parentCampusAutocomplete" class="sf-autocomplete-host"></div>
+            <small class="muted" style="display:block;margin-top:4px">Search for your school on Google Maps if the campus pin is not set yet.</small>
+          </div>
+        </div>
+
+        <div id="parentRouteSummary" class="route-kpis hidden">
+          <div class="kpi">Estimated travel time<strong id="parentRouteDuration">—</strong></div>
+          <div class="kpi">Distance<strong id="parentRouteDistance">—</strong></div>
+        </div>
+
+        <p id="parentMapStatus" class="notice hidden" role="status" style="margin-bottom:12px"></p>
+        <div id="parentCampusMap" class="sf-map-box"></div>
+      </div>
+    </section>
+    </div>
+  </section>
+
+  <div class="shell-footer-note">
+    <p class="notice" style="margin:0">SchoolFlow displays information recorded by your school. For corrections or account-linking help, contact the school office.</p>
+  </div>
+</main>
+<script type="module" src="/assets/parent.js"></script>
+</body>
+</html>

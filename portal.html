@@ -1,314 +1,1209 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SchoolFlow Staff Portal · Mento Solutions</title>
 <meta name="description" content="Secure staff portal for SchoolFlow school management.">
-<style>
-:root{font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;color:#28264b;background:#f1effb;--ink:#28264b;--muted:#77758f;--line:#e3e0f1;--purple:#6559c9;--navy:#292267;--white:#fff;--green:#087f6b;--red:#b33c51}
-*{box-sizing:border-box}body{margin:0}button,input,select{font:inherit}button{cursor:pointer;border:0;border-radius:10px;background:var(--purple);color:#fff;padding:11px 15px;font-weight:650}button.secondary{background:#efedff;color:var(--navy);border:1px solid #ddd8ff}button.danger{background:#b33c51}button:disabled{opacity:.55;cursor:wait}.password-row{display:flex;gap:8px}.password-row input{flex:1;min-width:0}.password-toggle{flex:0 0 auto;padding:9px 12px}input,select{width:100%;border:1px solid var(--line);border-radius:10px;padding:11px 12px;background:#fff;color:var(--ink)}label{font-size:12px;font-weight:700;color:#66617e;display:block;margin:0 0 6px}.field{margin-bottom:13px}h1,h2,h3,p{margin-top:0}h1{font-size:clamp(25px,4vw,36px);margin-bottom:8px}h2{font-size:19px;margin-bottom:14px}small,.muted{color:var(--muted)}.shell{max-width:1120px;margin:auto;padding:24px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:25px}.brand{display:flex;gap:12px;align-items:center}.logo{width:44px;height:44px;border-radius:14px;background:var(--navy);color:#fff;display:grid;place-items:center;font-size:22px;font-weight:800}.brand strong{display:block}.brand small{display:block;margin-top:3px}.panel{background:#fff;border:1px solid var(--line);border-radius:18px;padding:22px;box-shadow:0 8px 24px #2922670b;margin-bottom:18px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.three{grid-template-columns:repeat(3,minmax(0,1fr))}.hidden{display:none!important}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row>*{flex:1}.tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}.tabs button{background:#fff;color:var(--navy);border:1px solid var(--line)}.tabs button.active{background:var(--navy);color:#fff}.status{border-radius:30px;background:#efedff;color:var(--navy);padding:5px 9px;font-size:12px;font-weight:700}.message{border-radius:10px;padding:12px;margin:12px 0;background:#efedff;color:var(--navy);white-space:pre-wrap}.message.error{background:#ffeaee;color:var(--red)}.message.success{background:#e1f7f3;color:var(--green)}.list{display:grid;gap:8px}.item{border:1px solid var(--line);border-radius:12px;padding:12px;display:flex;justify-content:space-between;align-items:center;gap:10px}.attendance{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:11px 0;border-bottom:1px solid #f0eef7}.choices{display:flex;gap:5px}.choices button{padding:8px 10px;background:#f4f2fb;color:var(--ink);border:1px solid var(--line)}.choices button.selected{background:var(--navy);color:#fff}.notice{font-size:13px;line-height:1.6;color:var(--muted)}.report-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0}.report-kpi{border:1px solid var(--line);border-radius:14px;padding:15px;background:#faf9ff}.report-kpi strong{display:block;font-size:25px;margin-top:5px;color:var(--navy)}.report-table-wrap{overflow-x:auto}.report-table{width:100%;border-collapse:collapse;min-width:520px}.report-table th,.report-table td{text-align:left;padding:12px;border-bottom:1px solid var(--line);font-size:14px}.report-table th{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}.report-table td:last-child,.report-table th:last-child{text-align:right}@media(max-width:720px){.shell{padding:14px}.grid,.three{grid-template-columns:1fr}.report-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:16px}.top{align-items:flex-start}.attendance{grid-template-columns:1fr}.choices button{flex:1}.row>*{min-width:100%}}
-
-/* SchoolFlow Modern Hybrid — staff portal foundation */
-:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#20243a;background:#f7f8fa;--ink:#20243a;--muted:#687084;--line:#e2e5eb;--purple:#292267;--navy:#292267;--white:#fff;--green:#167a55;--red:#b42336;color-scheme:light}
-body{background:#f7f8fa;color:var(--ink);font-size:14px;line-height:1.5}
-button{border-radius:6px;background:#292267;padding:10px 14px;font-weight:650;transition:background .15s,border-color .15s}
-button:hover{background:#393184}button.secondary{background:#fff;color:#292267;border:1px solid #d8dce5}button.secondary:hover{background:#f1f2f6}button.danger{background:#b42336}
-input,select,textarea{border:1px solid #d8dce5;border-radius:6px;padding:10px 11px;background:#fff;color:#20243a;min-height:40px}
-input:focus,select:focus,textarea:focus{outline:2px solid #c9c6eb;outline-offset:1px;border-color:#292267}
-label{color:#525b70;font-size:12px;font-weight:650}
-.shell{max-width:none;margin:0;padding:22px 28px}
-.top{padding:0 0 18px;margin-bottom:18px;border-bottom:1px solid #e2e5eb}
-.logo{border-radius:7px;background:#292267;width:38px;height:38px;font-size:19px}
-.panel{background:#fff;border:1px solid #e2e5eb;border-radius:8px;padding:20px;box-shadow:none;margin-bottom:14px}
-h1{font-size:27px;letter-spacing:-.7px;color:#20243a}h2{font-size:17px;letter-spacing:-.2px;color:#20243a}h3{font-size:14px;color:#20243a}
-.muted,small{color:#687084}
-.status{border-radius:4px;background:#f0eff8;color:#292267;padding:4px 8px;font-size:11px}
-.message{border-radius:6px;background:#f0eff8;color:#292267}.message.error{background:#fff0f0;color:#b42336}.message.success{background:#eaf6ef;color:#167a55}
-.list{gap:6px}.item{border:1px solid #e2e5eb;border-radius:6px;padding:12px}
-.attendance{border-color:#eceef2;padding:12px 4px}.choices button{border-radius:5px;background:#f5f6f8}.choices button.selected{background:#292267}
-.report-kpi{border:1px solid #e2e5eb;border-radius:7px;padding:14px;background:#fff}.report-kpi strong{font-size:23px;color:#292267}
-.report-table th,.report-table td{border-bottom:1px solid #e8eaf0;padding:12px 13px}.report-table th{font-size:11px;letter-spacing:.04em;color:#687084}
-#appView{display:grid;grid-template-columns:224px minmax(0,1fr);column-gap:22px;align-items:start}
-#appView>.panel:first-child{grid-column:2;grid-row:1;margin:0 0 14px;padding:18px 20px}
-#appView>.tabs{grid-column:1;grid-row:1 / span 30;position:sticky;top:14px;align-self:start;display:flex;flex-direction:column;gap:3px;margin:0;padding:12px 8px;background:#fff;border:1px solid #e2e5eb;border-radius:8px;min-height:calc(100vh - 42px)}
-#appView>.tabs:before{content:"SCHOOL WORKSPACE";font-size:10px;letter-spacing:1.1px;font-weight:750;color:#8991a1;padding:8px 10px 12px}
-#appView>.tabs button{width:100%;text-align:left;display:flex;align-items:center;min-height:39px;background:transparent;color:#535d72;border:0;border-radius:5px;padding:9px 10px;font-size:12px;font-weight:650}
-#appView>.tabs button:hover{background:#f4f5f8;color:#292267}
-#appView>.tabs button.active{background:#efeff8;color:#292267;box-shadow:inset 3px 0 #292267}
-#appView>section[id^="tab-"]{grid-column:2;min-width:0;margin-bottom:14px}
-#appView>section[id^="tab-"]>.panel{box-shadow:none}
-#appView .report-kpis{gap:10px}
-#appView .notice{border-left:3px solid #c9c6eb;background:#f7f7fb;padding:11px 13px;color:#596176}
-@media(max-width:900px){.shell{padding:16px}#appView{grid-template-columns:190px minmax(0,1fr);gap:14px}#appView>.tabs{padding:8px 5px}}
-@media(max-width:680px){.shell{padding:12px}#appView{display:flex;flex-direction:column;gap:10px}#appView>.panel:first-child{width:100%;order:0}#appView>.tabs{position:static;min-height:0;width:100%;order:1;display:flex;flex-direction:row;overflow-x:auto;white-space:nowrap;padding:7px;gap:5px}#appView>.tabs:before{display:none}#appView>.tabs button{width:auto;flex:0 0 auto;min-height:36px}#appView>section[id^="tab-"]{width:100%;order:2}.grid,.three{grid-template-columns:1fr}.report-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.panel{padding:15px}.top{align-items:center}}
-
-/* Premium SchoolFlow workspace layer */
-:root{--sf-bg:#f8f9fb;--sf-ink:#20243a;--sf-muted:#687084;--sf-line:#e3e6ed;--sf-indigo:#292267;--sf-indigo-soft:#f0eff8;--sf-green:#16835d;--sf-amber:#9a640b;--sf-red:#b42336}
-body{background:var(--sf-bg);color:var(--sf-ink);font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
-.shell{padding:24px 30px}.top{margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--sf-line)}
-.brand{gap:11px}.brand strong{font-size:15px;letter-spacing:-.25px}.brand small{font-size:11px}.logo{width:38px;height:38px;border-radius:9px}
-.workspace-heading{position:relative;padding:18px 22px!important;margin-bottom:14px!important}
-.workspace-heading-main{display:flex;align-items:center;justify-content:space-between;gap:18px}
-.workspace-heading h1{margin:4px 0 3px;font-size:24px;letter-spacing:-.65px}.workspace-heading p{margin:0;font-size:12px}
-.workspace-heading-actions{display:flex;align-items:center;gap:12px}.workspace-date{font-size:11px;color:var(--sf-muted);white-space:nowrap}
-.eyebrow{font-size:10px;font-weight:800;letter-spacing:1.3px;color:#77749b}
-#appView>.tabs{padding:12px 9px;gap:12px;border-radius:9px;box-shadow:0 2px 8px rgba(31,35,55,.025)}
-#appView>.tabs .nav-group{display:grid;gap:3px}#appView>.tabs .nav-group+.nav-group{border-top:1px solid #edf0f4;padding-top:10px}
-#appView>.tabs .nav-group-title{padding:4px 10px 6px;color:#8b91a1;font-size:9px;letter-spacing:1.1px;font-weight:800;text-transform:uppercase}
-#appView>.tabs button{font-size:12px;min-height:38px;border-radius:5px;position:relative}
-#appView>.tabs button.active{background:#f0eff8;box-shadow:inset 3px 0 var(--sf-indigo);color:var(--sf-indigo)}
-#appView>.tabs button:focus-visible,button:focus-visible{outline:2px solid #8880ce;outline-offset:2px}
-.overview-panel{padding:22px!important}.overview-hero{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding-bottom:19px;border-bottom:1px solid #edf0f4}
-.overview-hero h2{font-size:23px;letter-spacing:-.55px;margin:5px 0 3px}.overview-hero p{margin:0;color:var(--sf-muted);font-size:12px}
-.overview-live{display:inline-flex;align-items:center;gap:7px;padding:7px 9px;border:1px solid #dfece5;background:#f6fbf8;color:#397451;border-radius:5px;font-size:10px;font-weight:750;white-space:nowrap}
-.overview-live i{width:7px;height:7px;border-radius:50%;background:#25a16f;display:inline-block}
-.overview-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px;padding:18px 0}
-.overview-metric{min-width:0;padding:15px;border:1px solid var(--sf-line);border-radius:7px;background:#fff}
-.overview-metric-label{font-size:10px;font-weight:700;color:var(--sf-muted)}
-.overview-metric-value{font-size:25px;font-weight:800;letter-spacing:-.75px;color:var(--sf-indigo);margin:8px 0 3px;line-height:1.1}
-.overview-metric-note{font-size:10px;color:var(--sf-muted)}
-.overview-content-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(260px,.8fr);gap:13px}
-.overview-block{border:1px solid var(--sf-line);border-radius:7px;min-width:0}
-.overview-block-head{padding:15px 16px 11px;border-bottom:1px solid #edf0f4}.overview-block-head h3{margin:0;font-size:13px}.overview-block-head p{margin:3px 0 0;color:var(--sf-muted);font-size:10px}
-.overview-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:13px}
-.overview-action{display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;padding:12px;border:1px solid var(--sf-line);background:#fff;color:var(--sf-ink);border-radius:6px;font-size:11px;font-weight:700}
-.overview-action:hover{background:#f8f8fc;border-color:#c9c6e3;color:var(--sf-indigo)}.overview-action span:last-child{font-size:16px;color:#8d8aa9}
-.overview-snapshot{padding:4px 15px}.overview-snapshot-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 0;border-bottom:1px solid #edf0f4;font-size:11px}
-.overview-snapshot-row:last-child{border-bottom:0}.overview-snapshot-row span{color:var(--sf-muted)}.overview-snapshot-row strong{color:var(--sf-ink);font-size:11px;text-align:right}
-.overview-footnote{margin:14px 0 0;color:#858c9b;font-size:10px;line-height:1.5}
-#appView>section[id^="tab-"]{min-width:0}#appView>section[id^="tab-"] h2{font-size:17px;letter-spacing:-.25px}
-.report-kpi{background:#fff}.report-kpi strong{color:var(--sf-indigo)}.status{border-radius:4px;padding:5px 8px;font-size:10px}
-@media(max-width:1000px){.overview-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.overview-content-grid{grid-template-columns:1fr}}
-@media(max-width:680px){.shell{padding:12px}.workspace-heading{padding:15px!important}.workspace-heading h1{font-size:21px}.workspace-heading-main{align-items:flex-start}.workspace-heading-actions{align-items:flex-end;flex-direction:column;gap:6px}.workspace-date{font-size:9px}.overview-panel{padding:15px!important}.overview-hero{display:block}.overview-live{margin-top:12px}.overview-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.overview-metric{padding:12px}.overview-metric-value{font-size:22px}.overview-actions{grid-template-columns:1fr}.overview-snapshot{padding:4px 12px}}
-@media(max-width:420px){.workspace-heading-main{display:block}.workspace-heading-actions{margin-top:10px;flex-direction:row;justify-content:space-between;align-items:center}.overview-metric-value{font-size:20px}}
-
-/* First impression — staff sign-in */
-#authView{grid-template-columns:minmax(0,1.08fr) minmax(340px,.92fr);gap:14px;align-items:stretch;min-height:min(680px,calc(100vh - 150px))}
-#authView>.panel{border-radius:9px;padding:30px 32px;margin:0;box-shadow:none}
-#authView>.panel:first-child{position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;justify-content:center;background:#292267;border-color:#292267;color:#fff;min-height:490px}
-#authView>.panel:first-child:before{content:"";position:absolute;z-index:-1;width:340px;height:340px;right:-120px;top:-115px;border:1px solid rgba(255,255,255,.19);border-radius:50%;box-shadow:0 0 0 36px rgba(255,255,255,.055),0 0 0 78px rgba(255,255,255,.035),0 0 0 122px rgba(255,255,255,.02)}
-#authView>.panel:first-child:after{content:"SCHOOL OPERATIONS  /  MENTO SOLUTIONS";display:block;margin-top:27px;padding-top:17px;border-top:1px solid rgba(255,255,255,.2);font-size:9px;letter-spacing:1.25px;font-weight:800;color:#c9c5e8}
-#authView>.panel:first-child h1{max-width:14ch;font-size:clamp(30px,3.5vw,42px);line-height:1.08;letter-spacing:-1.2px;color:#fff;margin-bottom:12px}
-#authView>.panel:first-child>p{max-width:43ch;color:#d8d6ed;font-size:13px;line-height:1.7;margin-bottom:25px}
-#authView>.panel:first-child label{color:#e7e5f4}
-#authView>.panel:first-child input{background:#fff;border-color:rgba(255,255,255,.35);color:#20243a}
-#authView>.panel:first-child input:focus{outline:2px solid #bcb6f4;outline-offset:2px}
-#authView>.panel:first-child button[type=submit]{background:#fff;color:#292267;border:1px solid #fff}
-#authView>.panel:first-child button[type=submit]:hover{background:#efeff8}
-#authView>.panel:first-child button.secondary{background:transparent;color:#fff;border-color:rgba(255,255,255,.4)}
-#authView>.panel:first-child .password-toggle{background:#f0eff8;color:#292267;border-color:#f0eff8}
-#authView>.panel:first-child #forgotPasswordBtn{margin-left:5px}
-#authView>.panel:last-child{display:flex;flex-direction:column;justify-content:center;background:#fff}
-#authView>.panel:last-child h2{font-size:21px;letter-spacing:-.5px}
-#authView>.panel:last-child>p{font-size:12px;line-height:1.65}
-#authView .notice{border-left:3px solid #d9d6ef;background:#f7f7fb;padding:12px 14px}
-@media(max-width:760px){#authView{grid-template-columns:1fr;min-height:0}#authView>.panel:first-child{min-height:0;padding:25px 22px}#authView>.panel:last-child{padding:24px 22px}}
-@media(max-width:420px){#authView>.panel:first-child h1{font-size:30px}#authView>.panel:first-child #forgotPasswordBtn{margin:8px 0 0}}
-
-/* Compact table header & small Export CSV action */
-.attendance-table-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:16px 0 8px;padding:10px 12px;background:#fafbfc;border:1px solid var(--sf-line,#e2e5eb);border-radius:7px}
-.attendance-table-head h3,.attendance-table-head h4{margin:0;font-size:13px;color:var(--sf-ink,#20243a)}
-.attendance-table-head small{display:block;margin-top:2px;font-size:11px}
-button.btn-sm{padding:6px 11px;font-size:12px;line-height:1.2;min-height:0;width:auto;flex:0 0 auto}
-.top-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.input-with-mic{display:flex;gap:8px;align-items:center}
-.input-with-mic input,.input-with-mic textarea{flex:1;min-width:0}
-button.mic-recording{background:#b42336!important;color:#fff!important;border-color:#b42336!important}
-
-/* Slide-over Gemini Assistant drawer */
-.ai-drawer-backdrop{position:fixed;inset:0;background:rgba(20,22,45,.42);z-index:80}
-.ai-drawer{position:fixed;top:0;right:0;bottom:0;width:min(440px,100vw);background:#fff;border-left:1px solid var(--sf-line,#e2e5eb);box-shadow:-12px 0 36px rgba(24,22,56,.14);z-index:90;display:flex;flex-direction:column}
-.ai-drawer-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:16px 18px;border-bottom:1px solid var(--sf-line,#e2e5eb);background:#faf9ff}
-.ai-eyebrow{font-size:10px;font-weight:800;letter-spacing:1.2px;color:#6559c9}
-.ai-title{margin:3px 0 2px;font-size:17px;color:#20243a}
-.ai-sub{margin:0;font-size:11px;color:#687084}
-.ai-head-actions{display:flex;gap:6px;flex-shrink:0}
-.ai-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 18px;border-bottom:1px solid #edf0f4;background:#fff}
-.ai-mode-wrap{display:flex;align-items:center;gap:6px;margin:0;font-size:11px;font-weight:700;color:#525b70}
-.ai-mode-select{width:auto;min-height:30px;padding:4px 8px;font-size:11px}
-.ai-search-toggle{display:inline-flex;align-items:center;gap:6px;margin:0;font-size:11px;font-weight:700;color:#292267;cursor:pointer}
-.ai-search-toggle input{width:auto;min-height:0;margin:0}
-.ai-quick-prompts{display:flex;gap:6px;flex-wrap:wrap;padding:10px 18px;border-bottom:1px solid #edf0f4;background:#fafbfc}
-.ai-chip{background:#fff;color:#292267;border:1px solid #d8dce5;border-radius:16px;padding:5px 10px;font-size:11px;font-weight:600}
-.ai-chip:hover{background:#f0eff8;border-color:#b8b2e3}
-.ai-thread{flex:1;overflow-y:auto;padding:14px 18px;display:flex;flex-direction:column;gap:10px;background:#f8f9fb}
-.ai-empty{background:#fff;border:1px dashed #d8dce5;border-radius:8px;padding:16px;font-size:12px;color:#687084}
-.ai-empty strong{display:block;color:#20243a;margin-bottom:4px;font-size:13px}
-.ai-msg{max-width:92%;padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
-.ai-msg-user{align-self:flex-end;background:#292267;color:#fff}
-.ai-msg-model{align-self:flex-start;background:#fff;border:1px solid #e2e5eb;color:#20243a}
-.ai-msg-meta{font-size:10px;font-weight:750;opacity:.75;margin-bottom:4px}
-.ai-heading{font-weight:800;margin:8px 0 4px;color:#292267}
-.ai-para{margin:0 0 6px}.ai-para:last-child{margin-bottom:0}
-.ai-list{margin:4px 0 6px;padding-left:18px}.ai-list li{margin-bottom:3px}
-.ai-sources{margin-top:8px;padding-top:8px;border-top:1px solid #edf0f4;display:flex;flex-direction:column;gap:4px}
-.ai-sources-label{font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.6px;color:#687084}
-.ai-source-link{font-size:11px;color:#292267;text-decoration:underline;word-break:break-word}
-.ai-status{padding:6px 18px 0;font-size:11px;color:#687084;min-height:18px;background:#fff}
-.ai-compose{padding:10px 18px 14px;border-top:1px solid #edf0f4;background:#fff;display:flex;flex-direction:column;gap:8px}
-.ai-input{width:100%;min-height:56px;resize:vertical}
-.ai-compose-actions{display:flex;justify-content:space-between;align-items:center;gap:8px}
-
-/* Google Maps Platform containers */
-.sf-map-box{width:100%;height:380px;border:1px solid var(--sf-line,#e2e5eb);border-radius:8px;background:#eef0f6;overflow:hidden}
-.sf-autocomplete-host{min-height:42px;border:1px solid #d8dce5;border-radius:6px;background:#fff;padding:2px}
-.sf-autocomplete-host gmp-place-autocomplete{width:100%;display:block}
-.sf-pin-badge{display:inline-flex;align-items:center;gap:6px;margin-top:6px;padding:5px 9px;border-radius:6px;background:#f0eff8;color:#292267;font-size:11px;font-weight:650}
-
-</style>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/schoolflow.css">
 </head>
 <body>
-<div class="shell">
-<header class="top"><div class="brand"><div class="logo">S</div><div><strong>SchoolFlow Staff Portal</strong><small>by Mento Solutions</small></div></div><div class="top-actions"><button id="openStaffAssistant" class="secondary" type="button">✨ SchoolFlow Assistant</button><button id="signOutBtn" class="secondary hidden" type="button">Sign out</button></div></header>
-<div id="message" class="message hidden" role="status"></div><button id="retryWorkspaceBtn" class="secondary hidden" type="button" style="margin:0 0 16px">Retry loading workspace</button>
-<section id="authView" class="grid">
-<div class="panel"><h1>One connected workspace for your school.</h1><p class="muted">Bring admissions, attendance, academics and everyday school operations into one organised place. Sign in to continue.</p>
-<form id="signInForm"><div class="field"><label for="loginEmail">Email address</label><input id="loginEmail" type="email" autocomplete="email" required></div><div class="field"><label for="loginPassword">Password</label><div class="password-row"><input id="loginPassword" type="password" autocomplete="current-password" required minlength="8"><button type="button" class="secondary password-toggle" data-toggle-password="loginPassword" aria-pressed="false">Show</button></div></div><button type="submit">Sign in</button> <button id="forgotPasswordBtn" class="secondary" type="button">Forgot password?</button></form></div>
-<div class="panel"><h2>First time here?</h2><p class="muted">Create an account using your school invitation, or create the first administrator account for a new school.</p>
-<form id="signUpForm"><div class="field"><label for="newName">Full name</label><input id="newName" required autocomplete="name"></div><div class="field"><label for="newEmail">Email address</label><input id="newEmail" type="email" required autocomplete="email"></div><div class="field"><label for="newPassword">Password (at least 8 characters)</label><div class="password-row"><input id="newPassword" type="password" required minlength="8" autocomplete="new-password"><button type="button" class="secondary password-toggle" data-toggle-password="newPassword" aria-pressed="false">Show</button></div></div><div class="field"><label style="display:flex;gap:8px;align-items:flex-start;font-weight:500;color:var(--ink)"><input id="firstAdmin" type="checkbox" style="width:auto;margin-top:3px"> I am creating a new school as its first administrator.</label></div><button type="submit">Create account</button></form>
-<p class="notice">If you have an invitation, use the exact invited email. Without an invitation, you can set up a new school as its first administrator.</p></div>
-</section>
-<section id="recoveryView" class="panel hidden"><h2>Choose a new password</h2><p class="muted">Enter a new password for your SchoolFlow account.</p><form id="recoveryForm"><div class="field"><label for="recoveryPassword">New password (at least 8 characters)</label><div class="password-row"><input id="recoveryPassword" type="password" minlength="8" required autocomplete="new-password"><button type="button" class="secondary password-toggle" data-toggle-password="recoveryPassword" aria-pressed="false">Show</button></div></div><button type="submit">Save new password</button></form></section>
-<section id="setupView" class="panel hidden"><h1>Set up your school</h1><p class="muted">This account has no SchoolFlow profile yet. Use this only for the first administrator of a new school. Invited staff should sign out and sign up with their invitation email.</p><form id="setupForm" class="grid"><div class="field"><label for="schoolName">School name</label><input id="schoolName" required></div><div class="field"><label for="setupFullName">Your full name</label><input id="setupFullName" required></div><div class="row"><button type="submit">Create school workspace</button><button id="acceptInviteBtn" class="secondary" type="button">Accept staff invitation</button></div></form></section>
-<section id="appView" class="hidden"><div class="panel workspace-heading"><div class="workspace-heading-main"><div><div class="eyebrow">SCHOOL OPERATIONS</div><h1 id="welcomeTitle">School workspace</h1><p id="welcomeSub" class="muted">Attendance and class management</p></div><div class="workspace-heading-actions"><span id="roleBadge" class="status">Staff</span><span class="workspace-date" id="workspaceDate"></span></div></div></div>
-<nav class="tabs" aria-label="Workspace sections"><div class="nav-group"><span class="nav-group-title">Overview</span><button class="active" data-tab="overview" type="button">School overview</button></div><div class="nav-group"><span class="nav-group-title">Workspace</span><button data-tab="attendance" type="button">Attendance</button><button data-tab="admissions" type="button">Admissions</button><button data-tab="intake" type="button">New intake</button><button data-tab="classes" type="button">Classes & students</button><button data-tab="results" type="button">Results & report cards</button></div><div class="nav-group"><span class="nav-group-title">School operations</span><button data-tab="fees" type="button">School fees</button><button data-tab="staff" type="button">Staff & invitations</button><button data-tab="parents" type="button">Parent accounts</button><button data-tab="messages" type="button">Messages</button></div><div class="nav-group"><span class="nav-group-title">Insights</span><button data-tab="reports" type="button">Reports</button><button data-tab="finance" type="button" class="hidden">Finance</button></div></nav>
-<section id="tab-overview" class="panel overview-panel"><div class="overview-hero"><div><div class="eyebrow">YOUR SCHOOL, AT A GLANCE</div><h2 id="overviewGreeting">Welcome to SchoolFlow</h2><p id="overviewDescription">A clear view of the work that matters today.</p></div><span class="overview-live"><i></i> Live school records</span></div><div id="overviewMetrics" class="overview-metrics" aria-live="polite"></div><div class="overview-content-grid"><div class="overview-block"><div class="overview-block-head"><div><h3>Quick actions</h3><p>Go straight to a common task.</p></div></div><div id="overviewActions" class="overview-actions"></div></div><div class="overview-block"><div class="overview-block-head"><div><h3>Workspace snapshot</h3><p>Based on your current role and access.</p></div></div><div id="overviewSnapshot" class="overview-snapshot"></div></div></div><p class="overview-footnote">Figures are calculated from records your account can currently access. SchoolFlow does not fill missing records with estimates.</p></section><section id="tab-messages" class="panel hidden"><h2>School messages</h2><p class="muted">Parent–teacher conversations are visible to school administrators. Parent–admin conversations remain private to their participants. School community and staff groups are shared only with their listed members.</p><div class="grid"><div id="staffNewChatBox" class="item" style="display:block;margin-bottom:12px"><h3>Start a conversation</h3><label for="staffChatStudent">Student</label><select id="staffChatStudent"><option value="">Choose a student</option></select><label for="staffChatParent">Linked parent</label><select id="staffChatParent"><option value="">Choose a parent</option></select><label for="staffChatSubject">Subject</label><input id="staffChatSubject" maxlength="120" placeholder="Conversation subject"><button id="staffStartParentChat" type="button">Start parent conversation</button><p id="staffNewChatStatus" class="notice"></p><div id="staffGroupActions" class="hidden"><button id="createSchoolGroups" type="button" class="secondary">Create / refresh school groups</button><p class="muted">Creates the school-wide parents, teachers and admins group, plus the admins-and-teachers group.</p></div></div><div><div id="staffConversationList" class="list"></div></div><div><h3 id="staffChatTitle">Select a conversation</h3><div id="staffChatMessages" style="height:340px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0"></div><div class="row"><textarea id="staffChatBody" rows="2" maxlength="5000" placeholder="Write or dictate a reply…" style="flex:1" disabled></textarea><button id="dictateStaffChatBtn" type="button" class="secondary btn-sm" aria-pressed="false" disabled>🎙️ Dictate</button><button id="staffSendMessage" type="button" disabled>Send</button></div><p id="staffChatStatus" class="notice"></p></div></div></section><section id="tab-admissions" class="panel hidden"><div class="row"><div><h2>Student admissions</h2><p class="muted">Register applicants, record guardian contacts, and approve or reject enrollment. Only approved students enter active class registers.</p></div><div class="top-actions"><button id="openCatchmentFromAdmissions" type="button" class="secondary btn-sm">🗺️ Catchment map</button><span id="admissionCount" class="status">0 pending</span></div></div><form id="admissionForm" class="grid"><div class="field"><label for="admissionFullName">Student full name</label><input id="admissionFullName" required maxlength="160"></div><div class="field"><label for="admissionDob">Date of birth (optional)</label><input id="admissionDob" type="date"></div><div class="field"><label for="admissionClass">Requested class</label><select id="admissionClass" required><option value="">Choose a class</option></select></div><div class="field"><label for="admissionDate">Admission date</label><input id="admissionDate" type="date" required></div><div class="field"><label for="guardianName">Parent/guardian name</label><input id="guardianName" maxlength="160" required></div><div class="field"><label for="guardianPhone">Parent/guardian phone</label><input id="guardianPhone" type="tel" maxlength="40" required></div><div class="field"><label for="guardianEmail">Parent/guardian email (optional)</label><input id="guardianEmail" type="email" maxlength="254"></div><div class="field"><label for="admissionBusZone">Transport / bus zone (optional)</label><input id="admissionBusZone" maxlength="80" placeholder="e.g. Lekki Phase 1 / Ikeja Route"></div><div class="field" style="grid-column:1/-1"><label>Home / pickup address (Google Maps autocomplete)</label><div id="admissionAddressAutocomplete" class="sf-autocomplete-host"></div><div id="admissionAddressPreview" class="muted" style="font-size:11px;margin-top:4px">Search and select an address to pin this student on the Catchment &amp; Transport Map.</div></div><div class="field" style="align-self:end"><button type="submit">Submit admission</button></div></form><div class="grid" style="margin-top:16px"><div class="field"><label for="admissionSearch">Search applications</label><input id="admissionSearch" placeholder="Student, admission number, or guardian"></div><div class="field"><label for="admissionStatusFilter">Status</label><select id="admissionStatusFilter"><option value="pending">Pending review</option><option value="admitted">Admitted</option><option value="rejected">Rejected</option><option value="all">All applications</option></select></div></div><div id="admissionsList" class="list"></div><p class="notice">Admission numbers are generated automatically. Parent/guardian details are sensitive: only enter real records after confirming school access permissions.</p></section><section id="tab-intake" class="panel hidden"><div class="row"><div><h2>New intake</h2><p class="muted">Students assigned to your class appear here. Open a student profile to review their record and attendance history.</p></div><span id="intakeCount" class="status">0 students</span></div><div id="intakeList" class="list"></div></section><section id="tab-fees" class="panel hidden">
-<div class="row"><div><h2>School fees</h2><p class="muted">Admin-only fee tracking. Record the amount due and how much each student has paid for a selected academic year and term.</p></div><span id="feeRecordCount" class="status">0 records</span></div>
-<div class="grid fee-kpis"><div class="report-kpi">Paid<strong id="feePaidCount">0</strong></div><div class="report-kpi">Part payments<strong id="feePartCount">0</strong></div><div class="report-kpi">Unpaid<strong id="feeUnpaidCount">0</strong></div><div class="report-kpi">Amount collected<strong id="feeCollected">₦0</strong></div></div>
-<form id="feeForm" class="grid" style="margin-top:20px"><h3 style="grid-column:1/-1;margin-bottom:0">Record or update school fees</h3>
-<div class="field"><label for="feeStudent">Student</label><select id="feeStudent" required><option value="">Choose a student</option></select></div>
-<div class="field"><label for="feeAcademicYear">Academic year</label><input id="feeAcademicYear" required maxlength="20" placeholder="2026/2027"></div>
-<div class="field"><label for="feeTerm">Term</label><select id="feeTerm" required><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
-<div class="field"><label for="feeAmountDue">Total school fees due (₦)</label><input id="feeAmountDue" type="number" min="1" step="0.01" required></div>
-<div class="field"><label for="feeAmountPaid">Amount paid so far (₦)</label><input id="feeAmountPaid" type="number" min="0" step="0.01" value="0" required></div>
-<div class="field"><label for="feeNote">Note / receipt reference (optional)</label><input id="feeNote" maxlength="240" placeholder="Receipt number or payment note"></div>
-<div class="field" style="align-self:end"><button type="submit">Save fee record</button></div>
-<p class="muted" style="grid-column:1/-1;margin:0">Status is calculated automatically: ₦0 paid = Unpaid; less than the fee due = Part payment; full amount paid = Paid. The balance is shown in the list.</p>
-</form>
-<div class="grid" style="margin-top:20px"><div class="field"><label for="feeSearch">Search student</label><input id="feeSearch" placeholder="Student name or ID"></div><div class="field"><label for="feeFilterYear">Academic year</label><input id="feeFilterYear" maxlength="20"></div><div class="field"><label for="feeFilterTerm">Term</label><select id="feeFilterTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div><div class="field"><label for="feeFilterStatus">Payment status</label><select id="feeFilterStatus"><option value="all">All students</option><option value="paid">Paid</option><option value="part_payment">Part payment</option><option value="unpaid">Unpaid</option></select></div></div>
-<div id="feeList" class="list"></div>
-</section><section id="tab-attendance" class="panel hidden"><div class="row"><div><h2>Daily class register</h2><p class="muted">Mark the class assigned to you, then submit the register for the selected date.</p></div><div class="field"><label for="registerDate">Attendance date</label><input id="registerDate" type="date"></div></div><div class="grid"><div class="field"><label for="registerClass">Class</label><select id="registerClass" required><option value="">Choose a class</option></select></div><div class="field"><label>Quick actions</label><div class="row"><button type="button" class="secondary" id="allPresent">Mark all present</button><button type="button" class="secondary" id="allAbsent">Mark all absent</button></div></div></div><div id="voiceAttendance" class="panel" style="margin-top:14px;background:#faf9ff;border:1px solid var(--line)"><div class="row"><div><h3 style="margin:0">Voice attendance (Gemini transcription)</h3><p class="notice">Record with your microphone—e.g. “Mark everyone present except Daniel Okon late and Grace Eze absent.” Works across mobile &amp; desktop browsers.</p></div><div class="row"><button type="button" id="startVoiceAttendance">🎙️ Start recording</button><button type="button" class="secondary" id="stopVoiceAttendance" disabled>⏹ Stop &amp; transcribe</button></div></div><p id="voiceStatus" class="notice" role="status">Tap Start recording, speak clearly, then tap Stop &amp; transcribe. Manual attendance also works anytime.</p><div class="field"><label for="voiceTranscript">Transcribed instruction (editable)</label><textarea id="voiceTranscript" rows="2" placeholder="Your transcribed voice instruction will appear here."></textarea></div><div id="voicePreview" class="notice" aria-live="polite"></div><div class="row" style="margin-top:10px"><button type="button" class="secondary" id="previewVoiceAttendance">Interpret instruction</button><button type="button" id="applyVoiceAttendance" disabled>Apply to register</button></div><p class="notice">Nothing is saved until you review the register and tap Submit attendance.</p></div><div class="attendance-table-head"><div><h3>Student attendance</h3><small class="muted">Mark each student below or download this register as a CSV report.</small></div><button id="exportRegisterCsv" type="button" class="secondary btn-sm" disabled>Export CSV</button></div><div id="registerList" class="list"></div><div class="row" style="margin-top:16px"><div id="registerSummary" class="muted">Choose a class to begin.</div><button id="submitRegister" type="button">Submit attendance</button></div></section>
-<section id="tab-classes" class="panel hidden"><h2>Student and class management</h2><p class="muted">Search student records, update details, map student catchment areas, and archive leavers without deleting attendance history.</p><div id="classCreateArea" class="grid"><form id="classForm"><h3>Create class</h3><div class="field"><label for="className">Class name</label><input id="className" placeholder="e.g. JSS 1A" required></div><div class="field"><label for="classTeacher">Assign teacher (optional)</label><select id="classTeacher"><option value="">Unassigned</option></select></div><button type="submit">Save class</button></form><form id="studentForm"><h3>Add student</h3><div class="field"><label for="studentName">Student full name</label><input id="studentName" required></div><div class="field"><label for="studentCode">Student ID (optional)</label><input id="studentCode"></div><div class="field"><label for="studentClass">Class</label><select id="studentClass" required><option value="">Choose a class</option></select></div><button type="submit">Add student</button></form></div><div id="classesList" class="list" style="margin-top:18px"></div><section style="margin-top:24px"><div class="row"><div><h3>Student directory</h3><p class="muted">Search by student name or admission number.</p></div><span id="studentCount" class="status">0 students</span></div><div class="grid"><div class="field"><label for="studentSearch">Search students</label><input id="studentSearch" placeholder="Name or admission number"></div><div class="field"><label for="directoryClass">Filter by class</label><select id="directoryClass"><option value="">All classes</option></select></div><div class="field"><label for="directoryStatus">Enrollment status</label><select id="directoryStatus"><option value="active">Active students</option><option value="inactive">Archived students</option><option value="all">All students</option></select></div></div><div id="studentDirectory" class="list"></div><section id="studentProfilePanel" class="panel hidden" style="margin-top:20px"><div class="row"><div><h3 id="studentProfileTitle">Student profile</h3><p id="studentProfileSub" class="muted"></p></div><button type="button" id="closeStudentProfile" class="secondary">Close profile</button></div><div id="studentProfileSummary" class="report-kpis"></div><div class="panel" style="margin-top:16px;background:#fafbfc"><h4 style="margin:0 0 6px">Home / pickup location</h4><p id="profileAddressDisplay" class="muted" style="margin-bottom:10px">No home address pinned yet.</p><div class="grid"><div class="field"><label>Search home address (Google Maps)</label><div id="profileAddressAutocomplete" class="sf-autocomplete-host"></div></div><div class="field"><label for="profileBusZone">Bus / transport zone (optional)</label><input id="profileBusZone" maxlength="80" placeholder="e.g. Victoria Island Route"></div></div><div class="top-actions"><button type="button" id="saveProfileAddressBtn" class="btn-sm">Save location pin</button><button type="button" id="clearProfileAddressBtn" class="secondary btn-sm">Clear pin</button></div></div><div class="attendance-table-head" style="margin-top:20px"><div><h4>Attendance history</h4><small class="muted">Submitted attendance records visible to your account. Access follows your school and class permissions.</small></div><button id="exportStudentAttendanceCsv" type="button" class="secondary btn-sm" disabled>Export CSV</button></div><div id="studentProfileAttendance" class="list"></div></section><section id="catchmentMapPanel" class="panel" style="margin-top:24px"><div class="row"><div><h3>Student catchment &amp; transport map</h3><p class="muted">Pin the school campus and student home locations to plan school bus routes and transport zones.</p></div><span id="catchmentPinCount" class="status">0 students pinned</span></div><div class="grid" style="margin-top:10px"><div class="field"><label>School campus location (Google Maps)</label><div id="campusAddressAutocomplete" class="sf-autocomplete-host"></div><small id="campusLocationDisplay" class="muted">Set your school's address so transport distances &amp; parent directions work.</small></div><div class="field"><label for="campusDropoffNote">Drop-off / gate instructions (shown to parents)</label><input id="campusDropoffNote" maxlength="160" placeholder="e.g. Main gate off Admiralty Way · 7:15 AM drop-off"><div class="top-actions" style="margin-top:8px"><button type="button" id="saveCampusBtn" class="btn-sm">Save campus location</button></div></div></div><div class="grid" style="margin-top:12px"><div class="field"><label for="mapClassFilter">Filter map by class</label><select id="mapClassFilter"><option value="">All classes</option></select></div><div class="field"><label for="mapPinStudent">Quick-pin a student</label><select id="mapPinStudent"><option value="">Choose a student to pin</option></select></div><div class="field" style="grid-column:1/-1"><label>Selected student's home address</label><div id="mapStudentAddressAutocomplete" class="sf-autocomplete-host"></div><div class="top-actions" style="margin-top:8px"><button type="button" id="saveMapStudentPinBtn" class="secondary btn-sm">Pin student on map</button><span id="mapStatusText" class="muted" style="font-size:11px"></span></div></div></div><div id="catchmentMap" class="sf-map-box" style="margin-top:12px"></div><div id="catchmentRouteInfo" class="notice hidden" style="margin-top:10px"></div><div id="catchmentPinsList" class="list" style="margin-top:12px"></div></section></section></section>
-<section id="tab-parents" class="panel hidden">
-<div class="row"><div><h2>Parent account linking</h2><p class="muted">Link a confirmed parent login to the guardian email recorded for a student. Only administrators can do this.</p></div></div>
-<div class="grid">
-<div class="field"><label for="parentLinkStudent">Student</label><select id="parentLinkStudent"><option value="">Choose a student</option></select></div>
-<div class="field"><label for="parentLinkEmail">Guardian email on the student record</label><input id="parentLinkEmail" type="email" placeholder="parent@example.com" required></div>
-</div>
-<div class="row"><button id="linkParentAccount" type="button">Verify and link parent</button><button id="refreshParentLinks" class="secondary" type="button">Refresh linked parents</button></div>
-<div id="parentLinkMessage" class="message hidden" role="status"></div>
-<h3 style="margin-top:22px">Parent links in this school</h3>
-<div id="parentLinksList" class="list"><p class="muted">Choose refresh to load parent links.</p></div>
-<p class="notice">Before linking, confirm the parent's identity and email with the school. The parent must have created an account and confirmed that email. Linking grants read-only access to that student's SchoolFlow information.</p>
-</section><section id="tab-staff" class="panel hidden"><h2>Staff and invitations</h2><p class="muted">Invite teachers, headteachers and parents by email. Parent invitations are linked to all children in this school with the same guardian email.</p><form id="inviteForm" class="grid"><div class="field"><label for="inviteEmail">Email address</label><input id="inviteEmail" type="email" required></div><div class="field"><label for="inviteRole">Invitation type</label><select id="inviteRole"><option value="teacher">Teacher</option><option value="head_teacher">Headteacher</option><option value="admin">Administrator</option><option value="parent">Parent</option></select></div><div class="field hidden" id="inviteParentStudentWrap"><label for="inviteParentStudent">Choose a child whose guardian record contains this email</label><select id="inviteParentStudent"><option value="">Choose a student</option></select></div><div><button type="submit">Send invitation</button></div></form><div id="inviteStatus" class="message hidden" role="status"></div><div id="staffList" class="list" style="margin-top:18px"></div><p class="notice">Parent invitations are available to administrators. After the parent accepts, their account is linked to every matching guardian record in this school. Existing parent accounts are linked without creating a duplicate account.</p></section>
-<section id="tab-results" class="panel hidden">
-<div class="row"><div><h2>Results & report cards</h2><p class="muted">Enter subject scores for your assigned class, review term results, and print a student's report card.</p></div><span id="resultCount" class="status">0 subjects</span></div>
-<div class="grid">
-<div class="field"><label for="resultClass">Class</label><select id="resultClass" required><option value="">Choose a class</option></select></div>
-<div class="field"><label for="resultYear">Academic year</label><input id="resultYear" maxlength="20" required placeholder="2026/2027"></div>
-<div class="field"><label for="resultTerm">Term</label><select id="resultTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
-</div>
-<form id="resultForm" class="grid" style="margin-top:12px">
-<h3 style="grid-column:1/-1;margin-bottom:0">Enter or update a subject score</h3>
-<div class="field"><label for="resultStudent">Student</label><select id="resultStudent" required><option value="">Choose a student</option></select></div>
-<div class="field"><label for="resultSubject">Subject</label><input id="resultSubject" maxlength="100" required placeholder="e.g. Mathematics"></div>
-<div class="field"><label for="resultCaScore">CA score</label><input id="resultCaScore" type="number" min="0" step="0.01" value="0" required></div>
-<div class="field"><label for="resultCaMax">CA maximum</label><input id="resultCaMax" type="number" min="0.01" step="0.01" value="20" required></div>
-<div class="field"><label for="resultExamScore">Exam score</label><input id="resultExamScore" type="number" min="0" step="0.01" value="0" required></div>
-<div class="field"><label for="resultExamMax">Exam maximum</label><input id="resultExamMax" type="number" min="0.01" step="0.01" value="80" required></div>
-<div class="field"><label for="resultRemarks">Teacher's remark (optional)</label><div class="input-with-mic"><input id="resultRemarks" maxlength="240" placeholder="Good effort"><button id="dictateRemarkBtn" type="button" class="secondary btn-sm" aria-pressed="false">🎙️ Dictate</button></div><small id="dictateRemarkStatus" class="muted"></small></div>
-<div class="field" style="align-self:end"><button type="submit">Save subject result</button><button id="clearResultForm" class="secondary" type="button" style="margin-top:8px">Clear form</button></div>
-<p class="notice" style="grid-column:1/-1;margin:0">The total, percentage and grade are calculated automatically. Default grade bands: A 70%+, B 60%+, C 50%+, D 45%+, E 40%+, F below 40%.</p>
-</form>
-<h3 style="margin-top:26px">Class results</h3><div id="resultList" class="list"></div>
-<div class="panel" style="margin-top:24px;background:#faf9ff">
-<h3>Generate a report card</h3><p class="muted">Select a student and term to preview their recorded subject results, then print or save as PDF from your device's print menu.</p>
-<div class="grid"><div class="field"><label for="cardStudent">Student</label><select id="cardStudent"><option value="">Choose a student</option></select></div><div class="field"><label for="cardYear">Academic year</label><input id="cardYear" maxlength="20" placeholder="2026/2027"></div><div class="field"><label for="cardTerm">Term</label><select id="cardTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div><div class="field" style="align-self:end"><button id="generateCard" type="button">Generate report card</button></div></div>
-<div id="reportCardPreview" style="margin-top:18px"></div><button id="printReportCard" type="button" class="secondary hidden" style="margin-top:12px">Print / Save as PDF</button>
-</div>
-</section><section id="tab-reports" class="panel hidden"><div class="row"><div><h2>Attendance reports</h2><p class="muted">Review submitted registers for your school or assigned classes.</p></div><button id="exportReport" class="secondary" type="button">Export CSV</button></div><div class="grid"><div class="field"><label for="reportFrom">From date</label><input id="reportFrom" type="date"></div><div class="field"><label for="reportTo">To date</label><input id="reportTo" type="date"></div><div class="field"><label for="reportClass">Class</label><select id="reportClass"><option value="">All accessible classes</option></select></div><div class="field" style="align-self:end"><button id="applyReport" type="button">Apply filters</button></div></div><div id="reportKpis" class="report-kpis"><div class="report-kpi">Registers<strong>—</strong></div><div class="report-kpi">Students marked<strong>—</strong></div><div class="report-kpi">Present<strong>—</strong></div><div class="report-kpi">Absent<strong>—</strong></div></div><div id="reportSummary" class="muted" style="margin-bottom:12px">Choose a date range and apply filters.</div><div id="reportTable" class="report-table-wrap"></div><p class="notice">Reports use saved attendance records available to your account. A register with no submitted records will not appear in this report.</p></section>
+<div class="shell" id="portalShell">
+  <header class="top topbar">
+    <div class="top-left">
+      <div class="top-brand-slot">
+        <a class="brand school-identity" href="/portal.html">
+          <div class="logo" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+          </div>
+          <span class="brand-text">
+            <span class="brand-name">SchoolFlow</span>
+            <span class="brand-tagline">School Management</span>
+          </span>
+        </a>
+      </div>
+      <button id="mobileMenuBtn" class="icon-btn sidebar-toggle-btn hidden" type="button" aria-label="Toggle sidebar navigation" aria-expanded="false" title="Toggle sidebar">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </button>
+      <div id="topSearchWrap" class="top-search hidden">
+        <svg class="top-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="globalSearchInput" type="search" placeholder="Search anything…" autocomplete="off" aria-label="Search workspace">
+        <div id="globalSearchResults" class="search-dropdown hidden" role="listbox" aria-label="Search results"></div>
+      </div>
+      <span id="activeSectionCrumb" class="top-crumb hidden"><span>Workspace</span><span aria-hidden="true">/</span><strong>Dashboard</strong></span>
+    </div>
 
-<section id="tab-finance" class="panel hidden">
-  <div class="row" style="align-items:flex-start"><div><div class="eyebrow">SCHOOL FINANCIAL CONTROL</div><h2 style="margin:4px 0">Finance management</h2><p class="muted">Track collections, income, spending and payroll in one place. Transactions are recorded in the school ledger; this does not move money between bank accounts.</p></div><div class="top-actions"><button type="button" id="financeSearchAssistantBtn" class="secondary btn-sm">🔍 Live policy &amp; budget search</button><span id="financeCurrencyBadge" class="status">NGN · ₦</span></div></div>
-  <div id="financeNotice" class="message hidden" role="status"></div>
-  <div class="tabs" id="financeTabs" aria-label="Finance sections">
-    <button type="button" class="active" data-finance-tab="overview">Overview</button>
-    <button type="button" data-finance-tab="fees">Fees & collections</button>
-    <button type="button" data-finance-tab="income">Other income</button>
-    <button type="button" data-finance-tab="expenses">Expenses</button>
-    <button type="button" data-finance-tab="payroll">Payroll</button>
-    <button type="button" data-finance-tab="reports">Reports</button>
-    <button type="button" data-finance-tab="audit">Audit & access</button>
+    <div class="top-actions">
+      <button id="topNotificationsBtn" class="icon-btn hidden" type="button" aria-label="Notifications and pending admissions" title="Pending items &amp; reports">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
+        <span id="topNotificationCount" class="icon-badge hidden">0</span>
+      </button>
+      <button id="topMessagesBtn" class="icon-btn hidden" type="button" aria-label="Open school messages" title="School messages">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+      </button>
+      <button id="openStaffAssistant" class="icon-btn" type="button" aria-label="Open SchoolFlow Assistant" title="SchoolFlow Assistant">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h8"/><path d="M8 14h5"/></svg>
+      </button>
+      <div id="topUserProfile" class="top-user top-user-menu-wrap hidden">
+        <button id="topUserMenuBtn" class="top-user-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="topUserMenu">
+          <div id="topUserAvatar" class="top-user-avatar" aria-hidden="true">SF</div>
+          <div class="top-user-meta">
+            <strong id="topUserName">Staff</strong>
+            <span id="topUserRole">Workspace</span>
+          </div>
+          <svg class="top-user-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div id="topUserMenu" class="top-user-dropdown hidden" role="menu" aria-label="Account menu">
+          <button id="quickAddBtn" class="top-user-menu-item hidden" type="button" role="menuitem" aria-haspopup="dialog" aria-controls="quickAddModal">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>Quick Add</span>
+          </button>
+          <button id="signOutBtn" class="top-user-menu-item is-danger hidden" type="button" role="menuitem">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+            <span>Sign out</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="shell-messages">
+    <div id="message" class="message hidden" role="status"></div>
+    <button id="retryWorkspaceBtn" class="secondary hidden" type="button" style="margin:0 0 16px">Retry loading workspace</button>
   </div>
-  <section id="finance-view-overview">
-    <div id="financeKpis" class="report-kpis"><div class="report-kpi">Collections<strong>—</strong></div><div class="report-kpi">Other income<strong>—</strong></div><div class="report-kpi">Expenses<strong>—</strong></div><div class="report-kpi">Payroll paid<strong>—</strong></div></div>
-    <div class="grid">
-      <div class="panel"><h3>Outstanding school fees</h3><div id="financeOutstanding" class="muted">Loading…</div></div>
-      <div class="panel"><h3>Recent transactions</h3><div id="financeRecent" class="list"><p class="muted">Loading…</p></div></div>
+
+  <section id="authView" class="auth-split">
+    <div class="auth-hero">
+      <div>
+        <h1>One connected workspace for your school.</h1>
+        <p>Bring admissions, daily attendance, student records, academic results, school fees, and everyday school operations into one organised platform.</p>
+        <ul class="auth-points">
+          <li>Role-based workspaces for Administrators, Headteachers, and Class Teachers</li>
+          <li>Live attendance registers, term score trends, and printable report cards</li>
+          <li>Integrated fee tracking, parent messaging, and financial controls</li>
+        </ul>
+      </div>
+      <div class="auth-portal-switch">
+        Parent or guardian? <a href="/parent.html">Go to the Parent Portal</a>
+      </div>
     </div>
-    <p class="notice">The overview totals are calculated from posted ledger entries visible to your account. Reversed or voided entries are excluded.</p>
-  </section>
-  <section id="finance-view-fees" class="hidden">
-    <div class="panel"><h3>Record a fee payment</h3><form id="financeFeeForm" class="grid">
-      <div class="field"><label for="financeFeeStudent">Student fee record</label><select id="financeFeeStudent" required><option value="">Choose a student</option></select></div>
-      <div class="field"><label for="financeFeeAmount">Amount received</label><input id="financeFeeAmount" type="number" min="0.01" step="0.01" required></div>
-      <div class="field"><label for="financeFeeMethod">Payment method</label><select id="financeFeeMethod"><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="pos">POS</option><option value="online">Online</option><option value="cheque">Cheque</option><option value="other">Other</option></select></div>
-      <div class="field"><label for="financeFeeReference">Reference (optional)</label><input id="financeFeeReference" maxlength="120"></div>
-      <div class="field"><label for="financeFeeNote">Note (optional)</label><input id="financeFeeNote" maxlength="240"></div>
-      <div style="align-self:end"><button type="submit">Save payment receipt</button></div>
-    </form><p class="notice">Payments are added to the existing student fee record. The system prevents recording more than the outstanding balance.</p></div>
-    <div class="panel"><div class="row"><h3>Fee balances</h3><button type="button" class="secondary" id="financeRefreshFees">Refresh</button></div><div id="financeFeeRows" class="report-table-wrap"></div></div>
-    <div class="panel"><h3>Recent fee receipts</h3><div id="financeFeePayments" class="report-table-wrap"></div></div>
-  </section>
-  <section id="finance-view-income" class="hidden">
-    <div class="panel"><h3>Record other income</h3><form id="financeIncomeForm" class="grid">
-      <div class="field"><label for="financeIncomeCategory">Category</label><select id="financeIncomeCategory"><option>Donations</option><option>Grants</option><option>Transport</option><option>Uniforms</option><option>Books & materials</option><option>Events</option><option>Other</option></select></div>
-      <div class="field"><label for="financeIncomeDescription">Description</label><input id="financeIncomeDescription" maxlength="180" required></div>
-      <div class="field"><label for="financeIncomeAmount">Amount</label><input id="financeIncomeAmount" type="number" min="0.01" step="0.01" required></div>
-      <div class="field"><label for="financeIncomeDate">Date received</label><input id="financeIncomeDate" type="date" required></div>
-      <div class="field"><label for="financeIncomeSource">Source (optional)</label><input id="financeIncomeSource" maxlength="120"></div>
-      <div class="field"><label for="financeIncomeReference">Reference (optional)</label><input id="financeIncomeReference" maxlength="120"></div>
-      <div class="field"><label for="financeIncomeNote">Note (optional)</label><input id="financeIncomeNote" maxlength="240"></div>
-      <div style="align-self:end"><button type="submit">Record income</button></div>
-    </form></div>
-    <div class="panel"><h3>Income ledger</h3><div id="financeIncomeRows" class="report-table-wrap"></div></div>
-  </section>
-  <section id="finance-view-expenses" class="hidden">
-    <div class="panel"><h3>Submit an expense</h3><form id="financeExpenseForm" class="grid">
-      <div class="field"><label for="financeExpenseCategory">Category</label><select id="financeExpenseCategory"><option>Salaries</option><option>Utilities</option><option>Learning materials</option><option>Maintenance</option><option>Transport</option><option>Food</option><option>Rent</option><option>Other</option></select></div>
-      <div class="field"><label for="financeExpenseDescription">Description</label><input id="financeExpenseDescription" maxlength="180" required></div>
-      <div class="field"><label for="financeExpenseAmount">Amount</label><input id="financeExpenseAmount" type="number" min="0.01" step="0.01" required></div>
-      <div class="field"><label for="financeExpenseDate">Expense date</label><input id="financeExpenseDate" type="date" required></div>
-      <div class="field"><label for="financeExpenseSupplier">Supplier / payee (optional)</label><input id="financeExpenseSupplier" maxlength="120"></div>
-      <div class="field"><label for="financeExpenseReceipt">Receipt path (optional)</label><input id="financeExpenseReceipt" maxlength="240" placeholder="Storage path, if uploaded"></div>
-      <div style="align-self:end"><button type="submit">Save draft expense</button></div>
-    </form><p class="notice">An expense must be submitted and approved before it can be marked as paid. Keep the receipt separately; file uploads will be added after the workflow is validated.</p></div>
-    <div class="panel"><h3>Expenses & approvals</h3><div id="financeExpenseRows" class="report-table-wrap"></div></div>
-  </section>
-  <section id="finance-view-payroll" class="hidden">
-    <div class="panel"><h3>Create a salary record</h3><form id="financeSalaryForm" class="grid">
-      <div class="field"><label for="financeSalaryStaff">Staff member</label><select id="financeSalaryStaff" required><option value="">Choose staff</option></select></div>
-      <div class="field"><label for="financeSalaryStart">Pay period start</label><input id="financeSalaryStart" type="date" required></div>
-      <div class="field"><label for="financeSalaryEnd">Pay period end</label><input id="financeSalaryEnd" type="date" required></div>
-      <div class="field"><label for="financeSalaryGross">Gross salary</label><input id="financeSalaryGross" type="number" min="0" step="0.01" required></div>
-      <div class="field"><label for="financeSalaryDeductions">Deductions</label><input id="financeSalaryDeductions" type="number" min="0" step="0.01" value="0" required></div>
-      <div class="field"><label for="financeSalaryNote">Note (optional)</label><input id="financeSalaryNote" maxlength="240"></div>
-      <div style="align-self:end"><button type="submit">Create salary record</button></div>
-    </form></div>
-    <div class="panel"><h3>Salary records & payments</h3><div id="financePayrollRows" class="report-table-wrap"></div></div>
-  </section>
-  <section id="finance-view-reports" class="hidden">
-    <div class="panel"><div class="grid"><div class="field"><label for="financeReportFrom">From</label><input id="financeReportFrom" type="date"></div><div class="field"><label for="financeReportTo">To</label><input id="financeReportTo" type="date"></div><div style="align-self:end"><button type="button" id="financeRunReport">Run report</button></div><div style="align-self:end"><button type="button" class="secondary" id="financeExportReport">Export CSV</button></div></div><div id="financeReportSummary"></div><div id="financeReportRows" class="report-table-wrap"></div></div>
-  </section>
-  <section id="finance-view-audit" class="hidden">
-    <div class="panel"><h3>Finance audit trail</h3><div id="financeAuditRows" class="report-table-wrap"></div></div>
-    <div id="financeAccessPanel" class="panel hidden"><h3>Finance access (school owner)</h3><p class="muted">Only the current school owner can grant or revoke finance permissions. Access is restricted to administrators in this school.</p>
-      <form id="financeGrantForm" class="grid"><div class="field"><label for="financeGrantStaff">Administrator</label><select id="financeGrantStaff" required><option value="">Choose administrator</option></select></div><div class="field"><label for="financeGrantPermission">Permission</label><select id="financeGrantPermission"></select></div><div style="align-self:end"><button type="submit">Grant access</button></div></form><div id="financeGrantRows" class="report-table-wrap"></div>
+
+    <div class="auth-card">
+      <div class="auth-tabs" role="tablist" aria-label="Account access">
+        <button id="authTabSignIn" class="active" type="button" role="tab" aria-selected="true" aria-controls="authPanelSignIn">Sign in</button>
+        <button id="authTabSignUp" type="button" role="tab" aria-selected="false" aria-controls="authPanelSignUp">Create account</button>
+      </div>
+
+      <div id="authPanelSignIn" role="tabpanel" aria-labelledby="authTabSignIn">
+        <h2>Sign in to your school</h2>
+        <p class="muted" style="margin-bottom:18px">Enter your staff email and password to open your SchoolFlow workspace.</p>
+        <form id="signInForm">
+          <div class="field">
+            <label for="loginEmail">Email address</label>
+            <input id="loginEmail" type="email" autocomplete="email" placeholder="name@school.edu" required>
+          </div>
+          <div class="field">
+            <label for="loginPassword">Password</label>
+            <div class="password-row">
+              <input id="loginPassword" type="password" autocomplete="current-password" required minlength="8">
+              <button type="button" class="secondary password-toggle" data-toggle-password="loginPassword" aria-pressed="false">Show</button>
+            </div>
+          </div>
+          <div class="auth-actions">
+            <button type="submit">Sign in</button>
+            <button id="forgotPasswordBtn" class="secondary" type="button">Forgot password?</button>
+          </div>
+        </form>
+      </div>
+
+      <div id="authPanelSignUp" class="hidden" role="tabpanel" aria-labelledby="authTabSignUp">
+        <h2>Create a staff account</h2>
+        <p class="muted" style="margin-bottom:18px">Accept a school invitation using your invited email, or set up a new school as its first administrator.</p>
+        <form id="signUpForm">
+          <div class="field">
+            <label for="newName">Full name</label>
+            <input id="newName" required autocomplete="name" placeholder="e.g. Amina Yusuf">
+          </div>
+          <div class="field">
+            <label for="newEmail">Email address</label>
+            <input id="newEmail" type="email" required autocomplete="email" placeholder="name@school.edu">
+          </div>
+          <div class="field">
+            <label for="newPassword">Password (at least 8 characters)</label>
+            <div class="password-row">
+              <input id="newPassword" type="password" required minlength="8" autocomplete="new-password">
+              <button type="button" class="secondary password-toggle" data-toggle-password="newPassword" aria-pressed="false">Show</button>
+            </div>
+          </div>
+          <div class="field">
+            <label style="display:flex;gap:8px;align-items:flex-start;font-weight:500;color:var(--sf-ink)">
+              <input id="firstAdmin" type="checkbox" style="width:auto;min-height:0;margin-top:3px">
+              <span>I am creating a new school as its first administrator.</span>
+            </label>
+          </div>
+          <button type="submit">Create account</button>
+        </form>
+        <p class="notice">If you have an invitation, use the exact invited email. Without an invitation, you can set up a new school as its first administrator.</p>
+      </div>
     </div>
   </section>
-</section>
-</section>
-<p class="notice">Privacy: do not use real student records until your school has reviewed permissions, configured account recovery and email delivery, and tested its access controls. Never put a Supabase service-role key in this page.</p>
+
+  <section id="recoveryView" class="panel hidden" style="max-width:520px;margin:24px auto">
+    <h2>Choose a new password</h2>
+    <p class="muted">Enter a new password for your SchoolFlow account.</p>
+    <form id="recoveryForm">
+      <div class="field">
+        <label for="recoveryPassword">New password (at least 8 characters)</label>
+        <div class="password-row">
+          <input id="recoveryPassword" type="password" minlength="8" required autocomplete="new-password">
+          <button type="button" class="secondary password-toggle" data-toggle-password="recoveryPassword" aria-pressed="false">Show</button>
+        </div>
+      </div>
+      <button type="submit">Save new password</button>
+    </form>
+  </section>
+
+  <section id="setupView" class="panel hidden" style="max-width:680px;margin:24px auto">
+    <h1>Set up your school</h1>
+    <p class="muted">This account has no SchoolFlow profile yet. Use this only for the first administrator of a new school. Invited staff should sign out and sign up with their invitation email.</p>
+    <form id="setupForm" class="grid">
+      <div class="field">
+        <label for="schoolName">School name</label>
+        <input id="schoolName" required placeholder="e.g. Greenfield Academy">
+      </div>
+      <div class="field">
+        <label for="setupFullName">Your full name</label>
+        <input id="setupFullName" required>
+      </div>
+      <div class="row-tight" style="grid-column:1/-1">
+        <button type="submit">Create school workspace</button>
+        <button id="acceptInviteBtn" class="secondary" type="button">Accept staff invitation</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="appView" class="hidden">
+    <div id="sidebarBackdrop" class="sidebar-backdrop hidden" aria-hidden="true"></div>
+
+    <aside id="staffSidebar" class="tabs sf-sidebar" aria-label="Workspace sections">
+      <div class="sidebar-mobile-head">
+        <div class="sidebar-mobile-brand">
+          <div class="logo" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+          </div>
+          <span>SchoolFlow</span>
+        </div>
+        <button id="closeStaffSidebarBtn" class="sidebar-close-btn" type="button" aria-label="Close navigation menu">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="sidebar-scroll">
+        <div class="nav-group">
+          <span class="nav-group-title">Main</span>
+          <button class="active" data-tab="overview" type="button" title="Dashboard">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+            <span class="nav-label">Dashboard</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <span class="nav-group-title">Academics</span>
+          <button data-tab="classes" type="button" title="Classes &amp; students">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span class="nav-label">Classes &amp; Students</span>
+          </button>
+          <button data-tab="admissions" type="button" title="Admissions">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>
+            <span class="nav-label">Admissions</span>
+          </button>
+          <button data-tab="intake" type="button" title="New intake">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+            <span class="nav-label">My Class Intake</span>
+          </button>
+          <button data-tab="attendance" type="button" title="Attendance">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg>
+            <span class="nav-label">Attendance</span>
+          </button>
+          <button data-tab="results" type="button" title="Results &amp; report cards">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span class="nav-label">Results &amp; Reports</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <span class="nav-group-title">Operations</span>
+          <button data-tab="fees" type="button" title="School fees">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+            <span class="nav-label">Fees &amp; Payments</span>
+          </button>
+          <button data-tab="finance" type="button" class="hidden" title="Finance">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+            <span class="nav-label">Finance Ledger</span>
+          </button>
+          <button data-tab="staff" type="button" title="Staff &amp; invitations">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span class="nav-label">Staff &amp; Invitations</span>
+          </button>
+          <button data-tab="parents" type="button" title="Parent accounts">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            <span class="nav-label">Parent Accounts</span>
+          </button>
+          <button data-tab="messages" type="button" title="Messages">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span class="nav-label">Messages</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <span class="nav-group-title">Analytics</span>
+          <button data-tab="reports" type="button" title="Attendance reports">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+            <span class="nav-label">Reports</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-cta-card">
+          <div class="sidebar-cta-copy">
+            <strong>Quick Actions</strong>
+            <span>Add student, teacher, or register</span>
+          </div>
+          <button id="quickAddSidebarBtn" class="sidebar-quick-add-btn" type="button" aria-haspopup="dialog" aria-controls="quickAddModal" title="Quick Add">
+            <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span class="nav-label">Quick Add</span>
+          </button>
+        </div>
+        <a class="sidebar-footer-link" href="/parent.html" title="Switch to Parent Portal">
+          <svg class="nav-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          <span class="nav-label">Parent Portal</span>
+        </a>
+      </div>
+    </aside>
+
+    <div class="workspace-heading" id="workspaceContextBar">
+      <div class="workspace-heading-main">
+        <div>
+          <h1 id="welcomeTitle">School workspace</h1>
+          <p id="welcomeSub">Attendance and class management</p>
+        </div>
+        <div class="workspace-heading-meta">
+          <span id="roleBadge" class="workspace-role-text">Staff</span>
+          <span aria-hidden="true">·</span>
+          <span id="workspaceDate"></span>
+        </div>
+      </div>
+    </div>
+
+    <section id="tab-overview" class="dashboard-canvas">
+      <div class="dashboard-welcome-bar">
+        <div class="dashboard-heading-copy">
+          <h1>Dashboard</h1>
+          <p id="overviewGreeting" class="dashboard-welcome-sub">Welcome back</p>
+          <p id="overviewDescription" class="sr-only"></p>
+        </div>
+        <div class="term-selector-pill" aria-label="Academic term selector">
+          <svg class="term-pill-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          <label for="overviewTermSelect" class="sr-only">Term</label>
+          <select id="overviewTermSelect" aria-label="Academic term">
+            <option value="First Term">First Term</option>
+            <option value="Second Term">Second Term</option>
+            <option value="Third Term">Third Term</option>
+          </select>
+          <span class="term-pill-sep" aria-hidden="true"></span>
+          <label for="overviewYearSelect" class="sr-only">Academic year</label>
+          <select id="overviewYearSelect" aria-label="Academic year"></select>
+        </div>
+      </div>
+
+      <div id="overviewMetrics" class="kpi-grid-5" aria-live="polite"></div>
+
+      <div class="dashboard-main-grid">
+        <div class="dashboard-left-stack">
+          <div class="dash-card dash-card-chart">
+            <div class="dash-card-head">
+              <div>
+                <h2>Attendance Overview</h2>
+                <p id="attendanceOverviewSubtitle" class="sr-only">Daily attendance trend from saved registers</p>
+              </div>
+              <div class="dash-card-controls">
+                <label for="attendancePeriodSelect" class="sr-only">Attendance period</label>
+                <select id="attendancePeriodSelect" class="period-select">
+                  <option value="7">Last 7 Days</option>
+                  <option value="14" selected>Last 14 Days</option>
+                  <option value="30">Last 30 Days</option>
+                </select>
+              </div>
+            </div>
+            <div id="overviewAttendanceChart" class="dash-chart-wrap" aria-live="polite"></div>
+          </div>
+
+          <div class="dash-card dash-card-actions">
+            <div class="dash-card-head dash-card-head-tight">
+              <div>
+                <h2>Quick Actions</h2>
+              </div>
+            </div>
+            <div id="overviewActions" class="quick-actions-grid"></div>
+          </div>
+
+          <div class="dash-card dash-card-snapshot hidden" aria-hidden="true">
+            <div class="dash-subhead">
+              <h3>Workspace Snapshot</h3>
+              <span class="status-meta">Live Supabase counts</span>
+            </div>
+            <div id="overviewSnapshot" class="overview-snapshot"></div>
+          </div>
+        </div>
+
+        <div class="dashboard-side-stack">
+          <div class="dash-card dash-card-activities">
+            <div class="dash-card-head dash-card-head-tight">
+              <h2>Recent Activities</h2>
+              <button type="button" class="link-action" data-open-tab="reports">View All</button>
+            </div>
+            <div id="overviewRecentActivities" class="activity-feed" aria-live="polite"></div>
+          </div>
+
+          <div class="dash-card dash-card-calendar">
+            <div id="overviewSchoolCalendar"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="dashboard-analytics-grid">
+        <div class="dash-card dash-card-performance">
+          <div class="dash-card-head">
+            <div>
+              <h2>Student Performance Analytics</h2>
+              <p id="performanceChartSubtitle" class="muted">Average examination percentage by class or academic term</p>
+            </div>
+            <div class="dash-card-controls dash-filter-pair">
+              <label for="perfViewSelect" class="sr-only">Performance view</label>
+              <select id="perfViewSelect" class="period-select">
+                <option value="class" selected>By Class</option>
+                <option value="term">Across Terms</option>
+              </select>
+              <label for="perfClassFilter" class="sr-only">Filter by class</label>
+              <select id="perfClassFilter" class="period-select">
+                <option value="">All Classes</option>
+              </select>
+            </div>
+          </div>
+          <div id="overviewPerformanceChart" class="dash-chart-wrap" aria-live="polite"></div>
+        </div>
+
+        <div class="dash-card dash-card-fees">
+          <div class="dash-card-head">
+            <div>
+              <h2>School Fees Analytics</h2>
+              <p id="feesChartSubtitle" class="muted">Expected, collected, and outstanding balances</p>
+            </div>
+            <div class="dash-card-controls">
+              <label for="feesChartScope" class="sr-only">Fees chart scope</label>
+              <select id="feesChartScope" class="period-select">
+                <option value="term" selected>Selected Term</option>
+                <option value="year">Full Academic Year</option>
+              </select>
+            </div>
+          </div>
+          <div id="overviewFeesChart" class="dash-chart-wrap" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <p class="overview-footnote">All dashboard figures, charts, and activity entries are calculated live from Supabase records accessible to your role.</p>
+    </section>
+
+    <section id="tab-messages" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>School messages</h2>
+          <p class="muted">Parent–teacher conversations are visible to school administrators. Parent–admin conversations remain private to their participants. School community and staff groups are shared only with their listed members.</p>
+        </div>
+      </div>
+      <div class="chat-layout">
+        <div class="chat-list">
+          <div id="staffNewChatBox" style="padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--sf-border)">
+            <h3>Start a conversation</h3>
+            <div class="field">
+              <label for="staffChatStudent">Student</label>
+              <select id="staffChatStudent"><option value="">Choose a student</option></select>
+            </div>
+            <div class="field">
+              <label for="staffChatParent">Linked parent</label>
+              <select id="staffChatParent"><option value="">Choose a parent</option></select>
+            </div>
+            <div class="field">
+              <label for="staffChatSubject">Subject</label>
+              <input id="staffChatSubject" maxlength="120" placeholder="Conversation subject">
+            </div>
+            <button id="staffStartParentChat" type="button" class="btn-sm" style="width:100%">Start parent conversation</button>
+            <p id="staffNewChatStatus" class="status-meta" style="margin:8px 0 0"></p>
+            <div id="staffGroupActions" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--sf-border)">
+              <button id="createSchoolGroups" type="button" class="secondary btn-sm" style="width:100%">Create / refresh school groups</button>
+              <small class="muted" style="display:block;margin-top:6px">Creates the school-wide parents, teachers and admins group, plus the admins-and-teachers group.</small>
+            </div>
+          </div>
+          <h3 style="margin-bottom:8px">Conversations</h3>
+          <div id="staffConversationList" class="list"></div>
+        </div>
+
+        <div class="chat-window">
+          <h3 id="staffChatTitle">Select a conversation</h3>
+          <div id="staffChatMessages" class="chat-messages">
+            <p class="muted">Choose a conversation on the left to read or reply.</p>
+          </div>
+          <div class="chat-compose">
+            <textarea id="staffChatBody" rows="2" maxlength="5000" placeholder="Write or dictate a reply…" disabled></textarea>
+            <button id="dictateStaffChatBtn" type="button" class="secondary btn-sm" aria-pressed="false" disabled>Dictate</button>
+            <button id="staffSendMessage" type="button" disabled>Send</button>
+          </div>
+          <p id="staffChatStatus" class="status-meta" style="margin:8px 0 0"></p>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-admissions" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Student admissions</h2>
+          <p class="muted">Register applicants, record guardian contacts, and approve or reject enrollment. Only approved students enter active class registers.</p>
+        </div>
+        <div class="row-tight">
+          <span id="admissionCount" class="status">0 pending</span>
+          <button id="openCatchmentFromAdmissions" type="button" class="secondary btn-sm">Catchment &amp; transport</button>
+        </div>
+      </div>
+
+      <div class="grid-split">
+        <div>
+          <form id="admissionForm" class="grid">
+            <h3 style="grid-column:1/-1;margin-bottom:0">New application</h3>
+            <div class="field">
+              <label for="admissionFullName">Student full name</label>
+              <input id="admissionFullName" required maxlength="160">
+            </div>
+            <div class="field">
+              <label for="admissionDob">Date of birth (optional)</label>
+              <input id="admissionDob" type="date">
+            </div>
+            <div class="field">
+              <label for="admissionClass">Requested class</label>
+              <select id="admissionClass" required><option value="">Choose a class</option></select>
+            </div>
+            <div class="field">
+              <label for="admissionDate">Admission date</label>
+              <input id="admissionDate" type="date" required>
+            </div>
+            <div class="field">
+              <label for="guardianName">Parent/guardian name</label>
+              <input id="guardianName" maxlength="160" required>
+            </div>
+            <div class="field">
+              <label for="guardianPhone">Parent/guardian phone</label>
+              <input id="guardianPhone" type="tel" maxlength="40" required>
+            </div>
+            <div class="field">
+              <label for="guardianEmail">Parent/guardian email (optional)</label>
+              <input id="guardianEmail" type="email" maxlength="254">
+            </div>
+            <div class="field">
+              <label for="admissionBusZone">Transport / bus zone (optional)</label>
+              <input id="admissionBusZone" maxlength="80" placeholder="e.g. Lekki Phase 1 / Ikeja Route">
+            </div>
+            <div class="field" style="grid-column:1/-1">
+              <label for="admissionAddressFallback">Home / pickup address (optional)</label>
+              <div id="admissionAddressAutocomplete" class="sf-autocomplete-host"></div>
+              <input id="admissionAddressFallback" class="hidden" type="text" maxlength="240" placeholder="Enter street address or landmark (optional)">
+              <small id="admissionAddressPreview" class="muted" style="display:block;margin-top:4px">Optional address saved for transport planning and catchment records.</small>
+            </div>
+            <div class="field" style="grid-column:1/-1;margin-bottom:0">
+              <button type="submit">Submit admission</button>
+            </div>
+          </form>
+        </div>
+
+        <div>
+          <h3 style="margin-bottom:10px">Applications review</h3>
+          <div class="grid">
+            <div class="field">
+              <label for="admissionSearch">Search applications</label>
+              <input id="admissionSearch" placeholder="Student, admission number, or guardian">
+            </div>
+            <div class="field">
+              <label for="admissionStatusFilter">Status</label>
+              <select id="admissionStatusFilter">
+                <option value="pending">Pending review</option>
+                <option value="admitted">Admitted</option>
+                <option value="rejected">Rejected</option>
+                <option value="all">All applications</option>
+              </select>
+            </div>
+          </div>
+          <div id="admissionsList" class="list"></div>
+          <p class="notice">Admission numbers are generated automatically. Parent/guardian details are sensitive: only enter real records after confirming school access permissions.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-intake" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>New intake</h2>
+          <p class="muted">Students assigned to your class appear here. Open a student profile to review their record, score trends, and attendance history.</p>
+        </div>
+        <span id="intakeCount" class="status">0 students</span>
+      </div>
+      <div id="intakeList" class="list"></div>
+    </section>
+
+    <section id="tab-fees" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>School fees</h2>
+          <p class="muted">Admin-only fee tracking. Record the amount due and how much each student has paid for a selected academic year and term.</p>
+        </div>
+        <span id="feeRecordCount" class="status">0 records</span>
+      </div>
+
+      <div class="report-kpis fee-kpis">
+        <div class="report-kpi">Paid<strong id="feePaidCount">0</strong></div>
+        <div class="report-kpi">Part payments<strong id="feePartCount">0</strong></div>
+        <div class="report-kpi">Unpaid<strong id="feeUnpaidCount">0</strong></div>
+        <div class="report-kpi">Amount collected<strong id="feeCollected">₦0</strong></div>
+      </div>
+
+      <form id="feeForm" class="grid sub-section">
+        <h3 style="grid-column:1/-1;margin-bottom:0">Record or update school fees</h3>
+        <div class="field"><label for="feeStudent">Student</label><select id="feeStudent" required><option value="">Choose a student</option></select></div>
+        <div class="field"><label for="feeAcademicYear">Academic year</label><input id="feeAcademicYear" required maxlength="20" placeholder="2026/2027"></div>
+        <div class="field"><label for="feeTerm">Term</label><select id="feeTerm" required><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
+        <div class="field"><label for="feeAmountDue">Total school fees due (₦)</label><input id="feeAmountDue" type="number" min="1" step="0.01" required></div>
+        <div class="field"><label for="feeAmountPaid">Amount paid so far (₦)</label><input id="feeAmountPaid" type="number" min="0" step="0.01" value="0" required></div>
+        <div class="field"><label for="feeNote">Note / receipt reference (optional)</label><input id="feeNote" maxlength="240" placeholder="Receipt number or payment note"></div>
+        <div class="field" style="align-self:end"><button type="submit">Save fee record</button></div>
+        <p class="muted" style="grid-column:1/-1;margin:0;font-size:12.5px">Status is calculated automatically: ₦0 paid = Unpaid; less than the fee due = Part payment; full amount paid = Paid. The balance is shown in the list.</p>
+      </form>
+
+      <div class="sub-section">
+        <h3>Student fee ledger</h3>
+        <div class="grid">
+          <div class="field"><label for="feeSearch">Search student</label><input id="feeSearch" placeholder="Student name or ID"></div>
+          <div class="field"><label for="feeFilterYear">Academic year</label><input id="feeFilterYear" maxlength="20"></div>
+          <div class="field"><label for="feeFilterTerm">Term</label><select id="feeFilterTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
+          <div class="field"><label for="feeFilterStatus">Payment status</label><select id="feeFilterStatus"><option value="all">All students</option><option value="paid">Paid</option><option value="part_payment">Part payment</option><option value="unpaid">Unpaid</option></select></div>
+        </div>
+        <div id="feeList" class="list"></div>
+      </div>
+    </section>
+
+    <section id="tab-attendance" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Daily class register</h2>
+          <p class="muted">Mark the class assigned to you, then submit the register for the selected date.</p>
+        </div>
+        <div class="field" style="margin:0;min-width:190px">
+          <label for="registerDate">Attendance date</label>
+          <input id="registerDate" type="date">
+        </div>
+      </div>
+
+      <div class="grid">
+        <div class="field">
+          <label for="registerClass">Class</label>
+          <select id="registerClass" required><option value="">Choose a class</option></select>
+        </div>
+        <div class="field">
+          <label>Quick actions</label>
+          <div class="row-tight">
+            <button type="button" class="secondary" id="allPresent">Mark all present</button>
+            <button type="button" class="secondary" id="allAbsent">Mark all absent</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="voiceAttendance" class="voice-box">
+        <div class="row-tight" style="justify-content:space-between;margin-bottom:8px">
+          <div>
+            <h3 style="margin:0">Voice attendance (optional dictation)</h3>
+            <small class="muted">Record roll-call aloud — e.g. “Mark everyone present except Daniel Okon late and Grace Eze absent.” Manual marking always works.</small>
+          </div>
+          <div class="row-tight">
+            <button type="button" class="btn-sm" id="startVoiceAttendance">Start recording</button>
+            <button type="button" class="secondary btn-sm" id="stopVoiceAttendance" disabled>Stop &amp; transcribe</button>
+          </div>
+        </div>
+        <p id="voiceStatus" class="status-meta" role="status" style="margin:0 0 10px">Tap Start recording, speak clearly, then tap Stop &amp; transcribe.</p>
+        <div class="field" style="margin-bottom:10px">
+          <label for="voiceTranscript">Transcribed instruction (editable)</label>
+          <textarea id="voiceTranscript" rows="2" placeholder="Your transcribed voice instruction will appear here."></textarea>
+        </div>
+        <div id="voicePreview" class="status-meta" aria-live="polite" style="margin-bottom:10px"></div>
+        <div class="row-tight">
+          <button type="button" class="secondary btn-sm" id="previewVoiceAttendance">Interpret instruction</button>
+          <button type="button" class="btn-sm" id="applyVoiceAttendance" disabled>Apply to register</button>
+          <small class="muted">Changes save directly to Supabase as you mark; tap Submit attendance once the whole class is marked.</small>
+        </div>
+      </div>
+
+      <div class="attendance-table-head">
+        <div>
+          <h3>Student attendance</h3>
+          <small class="muted">Mark, update, or clear each student below — changes sync live with Supabase.</small>
+        </div>
+        <div class="row-tight">
+          <button id="clearRegisterBtn" type="button" class="secondary btn-sm" disabled>Clear register</button>
+          <button id="exportRegisterCsv" type="button" class="secondary btn-sm" disabled>Export CSV</button>
+        </div>
+      </div>
+
+      <div id="registerList" class="list"></div>
+
+      <div class="row-tight" style="justify-content:space-between;margin-top:16px;padding-top:14px;border-top:1px solid var(--sf-border)">
+        <div id="registerSummary" class="status-meta">Choose a class to begin.</div>
+        <button id="submitRegister" type="button">Submit attendance</button>
+      </div>
+    </section>
+
+    <section id="tab-classes" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Classes &amp; students</h2>
+          <p class="muted">Manage classes and teachers, inspect student profiles and term performance trends, and keep transport records organised.</p>
+        </div>
+      </div>
+
+      <div id="classCreateArea" class="grid">
+        <form id="classForm">
+          <h3>Create class</h3>
+          <div class="field"><label for="className">Class name</label><input id="className" placeholder="e.g. JSS 1A" required></div>
+          <div class="field"><label for="classTeacher">Assign teacher (optional)</label><select id="classTeacher"><option value="">Unassigned</option></select></div>
+          <button type="submit">Save class</button>
+        </form>
+        <form id="studentForm">
+          <h3>Add student</h3>
+          <div class="field"><label for="studentName">Student full name</label><input id="studentName" required></div>
+          <div class="field"><label for="studentCode">Student ID (optional)</label><input id="studentCode"></div>
+          <div class="field"><label for="studentClass">Class</label><select id="studentClass" required><option value="">Choose a class</option></select></div>
+          <button type="submit">Add student</button>
+        </form>
+      </div>
+
+      <div id="classesList" class="list sub-section"></div>
+
+      <section class="sub-section">
+        <div class="row-tight" style="justify-content:space-between;margin-bottom:12px">
+          <div>
+            <h3 style="margin:0">Student directory</h3>
+            <small class="muted">Search by student name or admission number, then open a profile to view term score trends and attendance.</small>
+          </div>
+          <span id="studentCount" class="status">0 students</span>
+        </div>
+
+        <div class="grid three">
+          <div class="field"><label for="studentSearch">Search students</label><input id="studentSearch" placeholder="Name or admission number"></div>
+          <div class="field"><label for="directoryClass">Filter by class</label><select id="directoryClass"><option value="">All classes</option></select></div>
+          <div class="field"><label for="directoryStatus">Enrollment status</label><select id="directoryStatus"><option value="active">Active students</option><option value="inactive">Archived students</option><option value="all">All students</option></select></div>
+        </div>
+
+        <div id="studentDirectory" class="list"></div>
+
+        <section id="studentProfilePanel" class="profile-surface hidden">
+          <div class="section-bar">
+            <div>
+              <h3 id="studentProfileTitle" style="font-size:17px;margin-bottom:2px">Student profile</h3>
+              <p id="studentProfileSub" class="muted"></p>
+            </div>
+            <button type="button" id="closeStudentProfile" class="secondary btn-sm">Close profile</button>
+          </div>
+
+          <div id="studentProfileSummary" class="report-kpis"></div>
+
+          <div id="studentProfileScoreTrend" style="margin-top:16px"></div>
+
+          <div class="sub-section">
+            <h4 style="margin:0 0 4px">Home / pickup location</h4>
+            <p id="profileAddressDisplay" class="muted" style="margin-bottom:12px;font-size:13px">No home address saved yet.</p>
+            <div class="grid">
+              <div class="field">
+                <label for="profileAddressFallback">Home address</label>
+                <div id="profileAddressAutocomplete" class="sf-autocomplete-host"></div>
+                <input id="profileAddressFallback" class="hidden" type="text" maxlength="240" placeholder="Enter home or pickup address">
+              </div>
+              <div class="field">
+                <label for="profileBusZone">Bus / transport zone (optional)</label>
+                <input id="profileBusZone" maxlength="80" placeholder="e.g. Victoria Island Route">
+              </div>
+            </div>
+            <div class="row-tight">
+              <button type="button" id="saveProfileAddressBtn" class="btn-sm">Save location</button>
+              <button type="button" id="clearProfileAddressBtn" class="secondary btn-sm">Clear location</button>
+            </div>
+          </div>
+
+          <div class="attendance-table-head">
+            <div>
+              <h4>Attendance history</h4>
+              <small class="muted">Submitted attendance records visible to your account. Access follows your school and class permissions.</small>
+            </div>
+            <button id="exportStudentAttendanceCsv" type="button" class="secondary btn-sm" disabled>Export CSV</button>
+          </div>
+          <div id="studentProfileAttendance" class="list"></div>
+        </section>
+
+        <section id="catchmentMapPanel" class="sub-section">
+          <div class="row-tight" style="justify-content:space-between;margin-bottom:12px">
+            <div>
+              <h3 style="margin:0">Student catchment &amp; transport</h3>
+              <small class="muted">Record your school campus location and student pickup zones for school transport planning.</small>
+            </div>
+            <span id="catchmentPinCount" class="status">0 students recorded</span>
+          </div>
+
+          <div id="catchmentMapsFallbackNote" class="maps-fallback-note hidden" style="margin-bottom:14px">
+            <span>Interactive map preview is disabled because Google Maps is not configured. You can still save plain-text campus addresses, student home addresses, and bus zones below.</span>
+          </div>
+
+          <div class="grid">
+            <div class="field">
+              <label for="campusAddressFallback">School campus address</label>
+              <div id="campusAddressAutocomplete" class="sf-autocomplete-host"></div>
+              <input id="campusAddressFallback" class="hidden" type="text" maxlength="240" placeholder="Enter your school campus address">
+              <small id="campusLocationDisplay" class="muted" style="display:block;margin-top:4px">Set your school's address so transport planning &amp; parent directions work.</small>
+            </div>
+            <div class="field">
+              <label for="campusDropoffNote">Drop-off / gate instructions (shown to parents)</label>
+              <input id="campusDropoffNote" maxlength="160" placeholder="e.g. Main gate off Admiralty Way · 7:15 AM drop-off">
+              <div class="row-tight" style="margin-top:8px">
+                <button type="button" id="saveCampusBtn" class="btn-sm">Save campus location</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid">
+            <div class="field">
+              <label for="mapClassFilter">Filter by class</label>
+              <select id="mapClassFilter"><option value="">All classes</option></select>
+            </div>
+            <div class="field">
+              <label for="mapPinStudent">Quick-assign a student address</label>
+              <select id="mapPinStudent"><option value="">Choose a student</option></select>
+            </div>
+            <div class="field" style="grid-column:1/-1">
+              <label for="mapStudentAddressFallback">Selected student's home address</label>
+              <div id="mapStudentAddressAutocomplete" class="sf-autocomplete-host"></div>
+              <input id="mapStudentAddressFallback" class="hidden" type="text" maxlength="240" placeholder="Enter selected student's home address">
+              <div class="row-tight" style="margin-top:8px">
+                <button type="button" id="saveMapStudentPinBtn" class="secondary btn-sm">Save student address</button>
+                <span id="mapStatusText" class="status-meta"></span>
+              </div>
+            </div>
+          </div>
+
+          <div id="catchmentMap" class="sf-map-box" style="margin-top:10px"></div>
+          <div id="catchmentRouteInfo" class="notice hidden"></div>
+          <div id="catchmentPinsList" class="list" style="margin-top:12px"></div>
+        </section>
+      </section>
+    </section>
+
+    <section id="tab-parents" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Parent account linking</h2>
+          <p class="muted">Link a confirmed parent login to the guardian email recorded for a student. Only administrators can do this.</p>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="field"><label for="parentLinkStudent">Student</label><select id="parentLinkStudent"><option value="">Choose a student</option></select></div>
+        <div class="field"><label for="parentLinkEmail">Guardian email on the student record</label><input id="parentLinkEmail" type="email" placeholder="parent@example.com" required></div>
+      </div>
+      <div class="row-tight">
+        <button id="linkParentAccount" type="button">Verify and link parent</button>
+        <button id="refreshParentLinks" class="secondary" type="button">Refresh linked parents</button>
+      </div>
+      <div id="parentLinkMessage" class="message hidden" role="status" style="margin-top:12px"></div>
+      <div class="sub-section">
+        <h3>Parent links in this school</h3>
+        <div id="parentLinksList" class="list"><p class="muted">Choose refresh to load parent links.</p></div>
+        <p class="notice">Before linking, confirm the parent's identity and email with the school. The parent must have created an account and confirmed that email. Linking grants read-only access to that student's SchoolFlow information.</p>
+      </div>
+    </section>
+
+    <section id="tab-staff" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Staff &amp; invitations</h2>
+          <p class="muted">Invite teachers, headteachers and parents by email. Parent invitations are linked to all children in this school with the same guardian email.</p>
+        </div>
+      </div>
+      <form id="inviteForm" class="grid">
+        <div class="field"><label for="inviteEmail">Email address</label><input id="inviteEmail" type="email" required></div>
+        <div class="field">
+          <label for="inviteRole">Invitation type</label>
+          <select id="inviteRole">
+            <option value="teacher">Teacher</option>
+            <option value="head_teacher">Headteacher</option>
+            <option value="admin">Administrator</option>
+            <option value="parent">Parent</option>
+          </select>
+        </div>
+        <div class="field hidden" id="inviteParentStudentWrap" style="grid-column:1/-1">
+          <label for="inviteParentStudent">Choose a child whose guardian record contains this email</label>
+          <select id="inviteParentStudent"><option value="">Choose a student</option></select>
+        </div>
+        <div class="field" style="grid-column:1/-1;margin-bottom:0">
+          <button type="submit">Send invitation</button>
+        </div>
+      </form>
+      <div id="inviteStatus" class="message hidden" role="status" style="margin-top:12px"></div>
+      <div id="staffList" class="list sub-section"></div>
+      <p class="notice">Parent invitations are available to administrators. After the parent accepts, their account is linked to every matching guardian record in this school. Existing parent accounts are linked without creating a duplicate account.</p>
+    </section>
+
+    <section id="tab-results" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Results &amp; report cards</h2>
+          <p class="muted">Enter subject scores for your assigned class, review term results, and print a student's report card.</p>
+        </div>
+        <span id="resultCount" class="status">0 subjects</span>
+      </div>
+
+      <div class="grid three">
+        <div class="field"><label for="resultClass">Class</label><select id="resultClass" required><option value="">Choose a class</option></select></div>
+        <div class="field"><label for="resultYear">Academic year</label><input id="resultYear" maxlength="20" required placeholder="2026/2027"></div>
+        <div class="field"><label for="resultTerm">Term</label><select id="resultTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
+      </div>
+
+      <form id="resultForm" class="grid sub-section">
+        <h3 style="grid-column:1/-1;margin-bottom:0">Enter or update a subject score</h3>
+        <div class="field"><label for="resultStudent">Student</label><select id="resultStudent" required><option value="">Choose a student</option></select></div>
+        <div class="field"><label for="resultSubject">Subject</label><input id="resultSubject" maxlength="100" required placeholder="e.g. Mathematics"></div>
+        <div class="field"><label for="resultCaScore">CA score</label><input id="resultCaScore" type="number" min="0" step="0.01" value="0" required></div>
+        <div class="field"><label for="resultCaMax">CA maximum</label><input id="resultCaMax" type="number" min="0.01" step="0.01" value="20" required></div>
+        <div class="field"><label for="resultExamScore">Exam score</label><input id="resultExamScore" type="number" min="0" step="0.01" value="0" required></div>
+        <div class="field"><label for="resultExamMax">Exam maximum</label><input id="resultExamMax" type="number" min="0.01" step="0.01" value="80" required></div>
+        <div class="field" style="grid-column:1/-1">
+          <label for="resultRemarks">Teacher's remark (optional)</label>
+          <div class="input-with-mic">
+            <input id="resultRemarks" maxlength="240" placeholder="Good effort">
+            <button id="dictateRemarkBtn" type="button" class="secondary btn-sm" aria-pressed="false">Dictate</button>
+          </div>
+          <small id="dictateRemarkStatus" class="muted"></small>
+        </div>
+        <div class="row-tight" style="grid-column:1/-1">
+          <button type="submit">Save subject result</button>
+          <button id="clearResultForm" class="secondary" type="button">Clear form</button>
+        </div>
+        <p class="notice" style="grid-column:1/-1;margin:0">The total, percentage and grade are calculated automatically. Default grade bands: A 70%+, B 60%+, C 50%+, D 45%+, E 40%+, F below 40%.</p>
+      </form>
+
+      <div class="sub-section">
+        <h3>Class results</h3>
+        <div id="resultList" class="list"></div>
+      </div>
+
+      <div class="sub-section">
+        <h3>Generate a report card</h3>
+        <p class="muted" style="font-size:13px">Select a student and term to preview their recorded subject results, then print or save as PDF from your device's print menu.</p>
+        <div class="grid three">
+          <div class="field"><label for="cardStudent">Student</label><select id="cardStudent"><option value="">Choose a student</option></select></div>
+          <div class="field"><label for="cardYear">Academic year</label><input id="cardYear" maxlength="20" placeholder="2026/2027"></div>
+          <div class="field"><label for="cardTerm">Term</label><select id="cardTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
+        </div>
+        <div class="row-tight">
+          <button id="generateCard" type="button">Generate report card</button>
+          <button id="printReportCard" type="button" class="secondary hidden">Print / Save as PDF</button>
+        </div>
+        <div id="reportCardPreview" style="margin-top:18px"></div>
+      </div>
+    </section>
+
+    <section id="tab-reports" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Attendance reports</h2>
+          <p class="muted">Review submitted registers for your school or assigned classes.</p>
+        </div>
+        <button id="exportReport" class="secondary btn-sm" type="button">Export CSV</button>
+      </div>
+      <div class="grid">
+        <div class="field"><label for="reportFrom">From date</label><input id="reportFrom" type="date"></div>
+        <div class="field"><label for="reportTo">To date</label><input id="reportTo" type="date"></div>
+        <div class="field"><label for="reportClass">Class</label><select id="reportClass"><option value="">All accessible classes</option></select></div>
+        <div class="field" style="align-self:end"><button id="applyReport" type="button">Apply filters</button></div>
+      </div>
+      <div id="reportKpis" class="report-kpis">
+        <div class="report-kpi">Registers<strong>—</strong></div>
+        <div class="report-kpi">Students marked<strong>—</strong></div>
+        <div class="report-kpi">Present<strong>—</strong></div>
+        <div class="report-kpi">Absent<strong>—</strong></div>
+      </div>
+      <div id="reportSummary" class="status-meta" style="margin-bottom:12px">Choose a date range and apply filters.</div>
+      <div id="reportTable" class="report-table-wrap"></div>
+      <p class="notice">Reports use saved attendance records available to your account. A register with no submitted records will not appear in this report.</p>
+    </section>
+
+    <section id="tab-finance" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Finance management</h2>
+          <p class="muted">Track collections, income, spending and payroll in one place. Transactions are recorded in the school ledger; this does not move money between bank accounts.</p>
+        </div>
+        <div class="row-tight">
+          <span id="financeCurrencyBadge" class="status">NGN · ₦</span>
+          <button type="button" id="financeSearchAssistantBtn" class="secondary btn-sm">Policy &amp; budget search</button>
+        </div>
+      </div>
+
+      <div id="financeNotice" class="message hidden" role="status"></div>
+
+      <div class="segmented-tabs" id="financeTabs" aria-label="Finance sections">
+        <button type="button" class="active" data-finance-tab="overview">Overview</button>
+        <button type="button" data-finance-tab="fees">Fees &amp; collections</button>
+        <button type="button" data-finance-tab="income">Other income</button>
+        <button type="button" data-finance-tab="expenses">Expenses</button>
+        <button type="button" data-finance-tab="payroll">Payroll</button>
+        <button type="button" data-finance-tab="reports">Reports</button>
+        <button type="button" data-finance-tab="audit">Audit &amp; access</button>
+      </div>
+
+      <section id="finance-view-overview">
+        <div id="financeKpis" class="report-kpis">
+          <div class="report-kpi">Collections<strong>—</strong></div>
+          <div class="report-kpi">Other income<strong>—</strong></div>
+          <div class="report-kpi">Expenses<strong>—</strong></div>
+          <div class="report-kpi">Payroll paid<strong>—</strong></div>
+        </div>
+        <div class="grid">
+          <div class="overview-block" style="padding:16px">
+            <h3>Outstanding school fees</h3>
+            <div id="financeOutstanding" class="muted">Loading…</div>
+          </div>
+          <div class="overview-block" style="padding:16px">
+            <h3>Recent transactions</h3>
+            <div id="financeRecent" class="list"><p class="muted">Loading…</p></div>
+          </div>
+        </div>
+        <p class="notice">The overview totals are calculated from posted ledger entries visible to your account. Reversed or voided entries are excluded.</p>
+      </section>
+
+      <section id="finance-view-fees" class="hidden">
+        <div>
+          <h3>Record a fee payment</h3>
+          <form id="financeFeeForm" class="grid">
+            <div class="field"><label for="financeFeeStudent">Student fee record</label><select id="financeFeeStudent" required><option value="">Choose a student</option></select></div>
+            <div class="field"><label for="financeFeeAmount">Amount received</label><input id="financeFeeAmount" type="number" min="0.01" step="0.01" required></div>
+            <div class="field"><label for="financeFeeMethod">Payment method</label><select id="financeFeeMethod"><option value="bank_transfer">Bank transfer</option><option value="cash">Cash</option><option value="pos">POS</option><option value="online">Online</option><option value="cheque">Cheque</option><option value="other">Other</option></select></div>
+            <div class="field"><label for="financeFeeReference">Reference (optional)</label><input id="financeFeeReference" maxlength="120"></div>
+            <div class="field"><label for="financeFeeNote">Note (optional)</label><input id="financeFeeNote" maxlength="240"></div>
+            <div class="field" style="align-self:end"><button type="submit">Save payment receipt</button></div>
+          </form>
+          <p class="notice">Payments are added to the existing student fee record. The system prevents recording more than the outstanding balance.</p>
+        </div>
+        <div class="sub-section">
+          <div class="row-tight" style="justify-content:space-between;margin-bottom:10px">
+            <h3 style="margin:0">Fee balances</h3>
+            <button type="button" class="secondary btn-sm" id="financeRefreshFees">Refresh</button>
+          </div>
+          <div id="financeFeeRows" class="report-table-wrap"></div>
+        </div>
+        <div class="sub-section">
+          <h3>Recent fee receipts</h3>
+          <div id="financeFeePayments" class="report-table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="finance-view-income" class="hidden">
+        <div>
+          <h3>Record other income</h3>
+          <form id="financeIncomeForm" class="grid">
+            <div class="field"><label for="financeIncomeCategory">Category</label><select id="financeIncomeCategory"><option>Donations</option><option>Grants</option><option>Transport</option><option>Uniforms</option><option>Books &amp; materials</option><option>Events</option><option>Other</option></select></div>
+            <div class="field"><label for="financeIncomeDescription">Description</label><input id="financeIncomeDescription" maxlength="180" required></div>
+            <div class="field"><label for="financeIncomeAmount">Amount</label><input id="financeIncomeAmount" type="number" min="0.01" step="0.01" required></div>
+            <div class="field"><label for="financeIncomeDate">Date received</label><input id="financeIncomeDate" type="date" required></div>
+            <div class="field"><label for="financeIncomeSource">Source (optional)</label><input id="financeIncomeSource" maxlength="120"></div>
+            <div class="field"><label for="financeIncomeReference">Reference (optional)</label><input id="financeIncomeReference" maxlength="120"></div>
+            <div class="field"><label for="financeIncomeNote">Note (optional)</label><input id="financeIncomeNote" maxlength="240"></div>
+            <div class="field" style="align-self:end"><button type="submit">Record income</button></div>
+          </form>
+        </div>
+        <div class="sub-section">
+          <h3>Income ledger</h3>
+          <div id="financeIncomeRows" class="report-table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="finance-view-expenses" class="hidden">
+        <div>
+          <h3>Submit an expense</h3>
+          <form id="financeExpenseForm" class="grid">
+            <div class="field"><label for="financeExpenseCategory">Category</label><select id="financeExpenseCategory"><option>Salaries</option><option>Utilities</option><option>Learning materials</option><option>Maintenance</option><option>Transport</option><option>Food</option><option>Rent</option><option>Other</option></select></div>
+            <div class="field"><label for="financeExpenseDescription">Description</label><input id="financeExpenseDescription" maxlength="180" required></div>
+            <div class="field"><label for="financeExpenseAmount">Amount</label><input id="financeExpenseAmount" type="number" min="0.01" step="0.01" required></div>
+            <div class="field"><label for="financeExpenseDate">Expense date</label><input id="financeExpenseDate" type="date" required></div>
+            <div class="field"><label for="financeExpenseSupplier">Supplier / payee (optional)</label><input id="financeExpenseSupplier" maxlength="120"></div>
+            <div class="field"><label for="financeExpenseReceipt">Receipt path (optional)</label><input id="financeExpenseReceipt" maxlength="240" placeholder="Storage path, if uploaded"></div>
+            <div class="field" style="align-self:end"><button type="submit">Save draft expense</button></div>
+          </form>
+          <p class="notice">An expense must be submitted and approved before it can be marked as paid. Keep the receipt separately; file uploads will be added after the workflow is validated.</p>
+        </div>
+        <div class="sub-section">
+          <h3>Expenses &amp; approvals</h3>
+          <div id="financeExpenseRows" class="report-table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="finance-view-payroll" class="hidden">
+        <div>
+          <h3>Create a salary record</h3>
+          <form id="financeSalaryForm" class="grid">
+            <div class="field"><label for="financeSalaryStaff">Staff member</label><select id="financeSalaryStaff" required><option value="">Choose staff</option></select></div>
+            <div class="field"><label for="financeSalaryStart">Pay period start</label><input id="financeSalaryStart" type="date" required></div>
+            <div class="field"><label for="financeSalaryEnd">Pay period end</label><input id="financeSalaryEnd" type="date" required></div>
+            <div class="field"><label for="financeSalaryGross">Gross salary</label><input id="financeSalaryGross" type="number" min="0" step="0.01" required></div>
+            <div class="field"><label for="financeSalaryDeductions">Deductions</label><input id="financeSalaryDeductions" type="number" min="0" step="0.01" value="0" required></div>
+            <div class="field"><label for="financeSalaryNote">Note (optional)</label><input id="financeSalaryNote" maxlength="240"></div>
+            <div class="field" style="align-self:end"><button type="submit">Create salary record</button></div>
+          </form>
+        </div>
+        <div class="sub-section">
+          <h3>Salary records &amp; payments</h3>
+          <div id="financePayrollRows" class="report-table-wrap"></div>
+        </div>
+      </section>
+
+      <section id="finance-view-reports" class="hidden">
+        <div class="grid">
+          <div class="field"><label for="financeReportFrom">From</label><input id="financeReportFrom" type="date"></div>
+          <div class="field"><label for="financeReportTo">To</label><input id="financeReportTo" type="date"></div>
+        </div>
+        <div class="row-tight" style="margin-bottom:14px">
+          <button type="button" id="financeRunReport">Run report</button>
+          <button type="button" class="secondary" id="financeExportReport">Export CSV</button>
+        </div>
+        <div id="financeReportSummary"></div>
+        <div id="financeReportRows" class="report-table-wrap"></div>
+      </section>
+
+      <section id="finance-view-audit" class="hidden">
+        <div>
+          <h3>Finance audit trail</h3>
+          <div id="financeAuditRows" class="report-table-wrap"></div>
+        </div>
+        <div id="financeAccessPanel" class="sub-section hidden">
+          <h3>Finance access (school owner)</h3>
+          <p class="muted" style="font-size:13px">Only the current school owner can grant or revoke finance permissions. Access is restricted to administrators in this school.</p>
+          <form id="financeGrantForm" class="grid">
+            <div class="field"><label for="financeGrantStaff">Administrator</label><select id="financeGrantStaff" required><option value="">Choose administrator</option></select></div>
+            <div class="field"><label for="financeGrantPermission">Permission</label><select id="financeGrantPermission"></select></div>
+            <div class="field" style="align-self:end"><button type="submit">Grant access</button></div>
+          </form>
+          <div id="financeGrantRows" class="report-table-wrap"></div>
+        </div>
+      </section>
+    </section>
+  </section>
+
+  <div id="quickAddBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="quickAddModal" class="sf-modal" role="dialog" aria-modal="true" aria-labelledby="quickAddTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="quickAddTitle">Quick Add</h2>
+          <p class="muted" id="quickAddSub">Add a student, invite a teacher, or record an attendance entry.</p>
+        </div>
+        <button id="closeQuickAddBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close Quick Add modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div id="quickAddTabs" class="segmented-tabs sf-modal-tabs" role="tablist" aria-label="Quick Add entry type">
+        <button type="button" role="tab" data-qa-mode="student" aria-selected="true" aria-controls="qaPanelStudent" class="active">New Student</button>
+        <button type="button" role="tab" data-qa-mode="teacher" aria-selected="false" aria-controls="qaPanelTeacher">Invite Teacher</button>
+        <button type="button" role="tab" data-qa-mode="attendance" aria-selected="false" aria-controls="qaPanelAttendance">Attendance Entry</button>
+      </div>
+
+      <div id="quickAddStatus" class="message hidden" role="status"></div>
+
+      <div id="qaPanelStudent" class="sf-modal-panel" role="tabpanel">
+        <form id="qaStudentForm">
+          <div class="field">
+            <label for="qaStudentName">Student full name</label>
+            <input id="qaStudentName" required maxlength="160" placeholder="e.g. Chinedu Okafor" autocomplete="off">
+          </div>
+          <div class="grid">
+            <div class="field">
+              <label for="qaStudentClass">Class</label>
+              <select id="qaStudentClass" required><option value="">Choose a class</option></select>
+            </div>
+            <div class="field">
+              <label for="qaStudentCode">Admission / Student ID (optional)</label>
+              <input id="qaStudentCode" maxlength="80" placeholder="e.g. SF-2026-041" autocomplete="off">
+            </div>
+          </div>
+          <div class="sf-modal-foot">
+            <button type="button" class="secondary" data-qa-close>Cancel</button>
+            <button type="submit">Add student</button>
+          </div>
+        </form>
+      </div>
+
+      <div id="qaPanelTeacher" class="sf-modal-panel hidden" role="tabpanel">
+        <form id="qaTeacherForm">
+          <div class="field">
+            <label for="qaTeacherEmail">Teacher email address</label>
+            <input id="qaTeacherEmail" type="email" required placeholder="teacher@school.edu" autocomplete="off">
+          </div>
+          <p class="notice" style="margin-top:0">Creates a staff invitation with the Teacher role and sends an onboarding link to their inbox.</p>
+          <div class="sf-modal-foot">
+            <button type="button" class="secondary" data-qa-close>Cancel</button>
+            <button type="submit">Send teacher invite</button>
+          </div>
+        </form>
+      </div>
+
+      <div id="qaPanelAttendance" class="sf-modal-panel hidden" role="tabpanel">
+        <form id="qaAttendanceForm">
+          <div class="grid">
+            <div class="field">
+              <label for="qaAttDate">Attendance date</label>
+              <input id="qaAttDate" type="date" required>
+            </div>
+            <div class="field">
+              <label for="qaAttClass">Class</label>
+              <select id="qaAttClass" required><option value="">Choose a class</option></select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="qaAttStudent">Student</label>
+            <select id="qaAttStudent" required><option value="">Choose a class first</option></select>
+          </div>
+          <div class="field">
+            <label>Attendance status</label>
+            <input id="qaAttStatus" type="hidden" value="present">
+            <div id="qaAttStatusChoices" class="choices qa-status-choices" role="radiogroup" aria-label="Attendance status">
+              <button type="button" data-qa-status="present" class="selected" aria-pressed="true">Present</button>
+              <button type="button" data-qa-status="late" aria-pressed="false">Late</button>
+              <button type="button" data-qa-status="absent" aria-pressed="false">Absent</button>
+            </div>
+          </div>
+          <div class="sf-modal-foot">
+            <button type="button" class="secondary" data-qa-close>Cancel</button>
+            <button type="submit">Save attendance</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="shell-footer-note">
+    <p class="notice" style="margin:0">Privacy: do not use real student records until your school has reviewed permissions, configured account recovery and email delivery, and tested its access controls. Never put a Supabase service-role key in this page.</p>
+  </div>
 </div>
 <script>
 /* Keep the login form from falling back to a full-page native submission if the module fails to load. */
@@ -347,4 +1242,5 @@ window.addEventListener('error', (event) => {
 }, true);
 </script>
 <script type="module" src="/assets/portal.js"></script>
-</body></html>
+</body>
+</html>

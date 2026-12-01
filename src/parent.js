@@ -1,7 +1,10 @@
 import { createClient } from "@supabase/supabase-js";
 import { attachMicDictationButton, mountGeminiAssistant } from "./ai-helpers.js";
+import { renderTermScoreTrendHtml } from "./score-trend-chart.js";
 import {
  installMapsQuotaDefense,
+ checkMapsAvailability,
+ buildExternalMapsUrl,
  createSchoolMap,
  createPinMarker,
  mountPlaceAutocomplete,
@@ -16,12 +19,134 @@ installMapsQuotaDefense();
 // Use production only on the canonical live domains. Vercel previews and local testing use isolated staging.
 const isProductionHost=['mento-schoolflow.vercel.app','mento-schoolflow-mento-solutions.vercel.app','mento-schoolflow-git-main-mento-solutions.vercel.app'].includes(window.location.hostname);
 const db=createClient(isProductionHost?'https://rkwcfkkckfitcgvstekr.supabase.co':'https://jzrxzbejnudzkhbjyxai.supabase.co',isProductionHost?'sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC':'sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o',{auth:{storageKey:'schoolflow-parent-auth-token'}});
-const $=id=>document.getElementById(id);let user=null,children=[],results=[],fees=[],attendance=[],schoolId=null,activeConversation=null,chatChannel=null,chatMode='parent_teacher',chatRecipients=[],pendingChatMessageId=null;
+const $=id=>document.getElementById(id);let user=null,children=[],results=[],fees=[],attendance=[],schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],pendingChatMessageId=null;
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=v=>'₦'+Number(v||0).toLocaleString('en-NG');
 function message(t,type=''){ $('message').textContent=t;$('message').className='message '+type;$('message').classList.remove('hidden');}
-function showApp(on){$('auth').classList.toggle('hidden',on);$('dashboard').classList.toggle('hidden',!on);$('signOut').classList.toggle('hidden',!on);}
+function setParentAuthTab(mode){
+ const isSignup=mode==='signup';
+ $('parentAuthTabLogin')?.classList.toggle('active',!isSignup);
+ $('parentAuthTabSignup')?.classList.toggle('active',isSignup);
+ $('parentAuthTabLogin')?.setAttribute('aria-selected',String(!isSignup));
+ $('parentAuthTabSignup')?.setAttribute('aria-selected',String(isSignup));
+ $('parentAuthPanelLogin')?.classList.toggle('hidden',isSignup);
+ $('parentAuthPanelSignup')?.classList.toggle('hidden',!isSignup);
+}
+$('parentAuthTabLogin')?.addEventListener('click',()=>setParentAuthTab('login'));
+$('parentAuthTabSignup')?.addEventListener('click',()=>setParentAuthTab('signup'));
+const PARENT_TAB_LABELS={children:'My Children',results:'Academic Results',attendance:'Attendance',fees:'School Fees',messages:'Messages',campus:'Campus & Directions'};
+const parentMobileMq=window.matchMedia('(max-width: 900px)');
+const isParentMobile=()=>parentMobileMq.matches;
+function closeParentMobileSidebar(){
+ $('parentSidebar')?.classList.remove('mobile-open');
+ $('parentSidebarBackdrop')?.classList.add('hidden');
+ document.body.classList.remove('mobile-drawer-open');
+ if(isParentMobile())$('parentMenuBtn')?.setAttribute('aria-expanded','false');
+}
+function openParentMobileSidebar(){
+ const sidebar=$('parentSidebar');if(!sidebar)return;
+ sidebar.classList.add('mobile-open');
+ $('parentSidebarBackdrop')?.classList.remove('hidden');
+ document.body.classList.add('mobile-drawer-open');
+ $('parentMenuBtn')?.setAttribute('aria-expanded','true');
+}
+function toggleParentSidebar(event){
+ event?.stopPropagation();
+ if(isParentMobile()){
+  const sidebar=$('parentSidebar');if(!sidebar)return;
+  if(sidebar.classList.contains('mobile-open'))closeParentMobileSidebar();
+  else openParentMobileSidebar();
+ }else{
+  const collapsed=document.body.classList.toggle('sidebar-collapsed');
+  try{localStorage.setItem('sf-sidebar-collapsed',collapsed?'1':'0')}catch(_e){}
+  $('parentMenuBtn')?.setAttribute('aria-expanded',String(!collapsed));
+ }
+}
+try{if(localStorage.getItem('sf-sidebar-collapsed')==='1')document.body.classList.add('sidebar-collapsed')}catch(_e){}
+$('parentMenuBtn')?.addEventListener('click',toggleParentSidebar);
+$('closeParentSidebarBtn')?.addEventListener('click',e=>{e.stopPropagation();closeParentMobileSidebar()});
+$('parentSidebarBackdrop')?.addEventListener('click',e=>{e.stopPropagation();closeParentMobileSidebar()});
+$('parentSidebar')?.addEventListener('click',e=>e.stopPropagation());
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('parentSidebar')?.classList.contains('mobile-open'))closeParentMobileSidebar()});
+parentMobileMq.addEventListener?.('change',e=>{if(!e.matches)closeParentMobileSidebar()});
+function setParentTab(tab){
+ closeParentMobileSidebar();
+ document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x.dataset.tab===tab));
+ ['children','results','attendance','fees','messages','campus'].forEach(id=>$(id).classList.toggle('hidden',id!==tab));
+ const crumb=$('parentActiveCrumb');
+ if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=PARENT_TAB_LABELS[tab]||'Parent Portal';}
+ if(tab==='campus')initParentCampusMap();
+}
+$('parentMessagesShortcut')?.addEventListener('click',()=>setParentTab('messages'));
+function closeParentUserMenu(){
+ $('parentUserMenu')?.classList.add('hidden');
+ $('parentUserMenuBtn')?.setAttribute('aria-expanded','false');
+}
+$('parentUserMenuBtn')?.addEventListener('click',e=>{
+ e.stopPropagation();
+ const menu=$('parentUserMenu');
+ if(!menu)return;
+ const open=menu.classList.contains('hidden');
+ menu.classList.toggle('hidden',!open);
+ $('parentUserMenuBtn')?.setAttribute('aria-expanded',String(open));
+});
+document.addEventListener('click',e=>{
+ if(!e.target?.closest?.('#parentUserProfile'))closeParentUserMenu();
+});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape')closeParentUserMenu();
+});
+function showApp(on){
+ document.body.classList.toggle('workspace-active',on);
+ $('auth').classList.toggle('hidden',on);
+ $('dashboard').classList.toggle('hidden',!on);
+ $('signOut').classList.toggle('hidden',!on);
+ $('parentMenuBtn')?.classList.toggle('hidden',!on);
+ $('parentActiveCrumb')?.classList.toggle('hidden',!on);
+ $('parentMessagesShortcut')?.classList.toggle('hidden',!on);
+ $('parentUserProfile')?.classList.toggle('hidden',!on);
+ closeParentUserMenu();
+ if(!on)closeParentMobileSidebar();
+}
+function closeParentAttendanceChannel(){
+ if(parentAttendanceChannel){db.removeChannel(parentAttendanceChannel);parentAttendanceChannel=null}
+}
+async function refreshParentAttendance(){
+ const ids=children.map(c=>c.id);
+ if(!ids.length){attendance=[];render();return}
+ const a=await db.from('attendance_records').select('id,student_id,status,marked_at,session_id').in('student_id',ids).order('marked_at',{ascending:false});
+ if(a.error)throw a.error;
+ let next=a.data||[];
+ const sessionIds=[...new Set(next.map(x=>x.session_id).filter(Boolean))];
+ if(sessionIds.length){
+  const ss=await db.from('attendance_sessions').select('id,attendance_date,class_id').in('id',sessionIds);
+  if(ss.error)throw ss.error;
+  const map=new Map((ss.data||[]).map(x=>[x.id,x]));
+  next=next.map(x=>({...x,session:map.get(x.session_id)}));
+ }
+ attendance=next;
+ render();
+}
+function subscribeParentAttendanceRealtime(){
+ closeParentAttendanceChannel();
+ const linkedIds=new Set(children.map(c=>c.id));
+ if(!linkedIds.size)return;
+ parentAttendanceChannel=db.channel('parent-attendance-'+(user?.id||'anon')).on(
+  'postgres_changes',
+  {event:'*',schema:'public',table:'attendance_records'},
+  payload=>{
+   const newSid=payload.new?.student_id;
+   const oldSid=payload.old?.student_id;
+   const oldId=payload.old?.id;
+   const matchesChild=(newSid&&linkedIds.has(newSid))||(oldSid&&linkedIds.has(oldSid))||(oldId&&attendance.some(r=>r.id===oldId));
+   if(matchesChild||payload.eventType==='DELETE'){
+    refreshParentAttendance().catch(()=>{});
+   }
+  }
+ ).subscribe();
+}
 async function load(){
+ closeParentAttendanceChannel();
  user=(await db.auth.getUser()).data.user;if(!user){showApp(false);return}showApp(false);
  // Staff accounts must use the staff portal, even if a guardian link exists.
  const staffProfile=await db.from('profiles').select('id,role').eq('id',user.id).maybeSingle();
@@ -44,6 +169,7 @@ async function load(){
  const sessionIds=[...new Set(attendance.map(x=>x.session_id).filter(Boolean))];
  if(sessionIds.length){const ss=await db.from('attendance_sessions').select('id,attendance_date,class_id').in('id',sessionIds);if(ss.error)throw ss.error;const map=new Map((ss.data||[]).map(x=>[x.id,x]));attendance=attendance.map(x=>({...x,session:map.get(x.session_id)}));}
  render();
+ subscribeParentAttendanceRealtime();
  await loadConversations();
 }
 
@@ -110,8 +236,12 @@ $('conversationList').addEventListener('click',e=>{const b=e.target.closest('[da
 
 function childName(id){return children.find(c=>c.id===id)?.full_name||'Student'}
 function render(){
- $('welcome').textContent='Welcome'+(user?.email?'':'')+', parent';$('childCount').textContent=children.length;$('resultCount').textContent=results.length;$('balance').textContent=money(fees.reduce((n,x)=>n+Math.max(0,Number(x.amount_due||0)-Number(x.amount_paid||0)),0));
- $('children').innerHTML='<div class="section-head"><h2>Your children</h2><p>School records linked to your parent account.</p></div>'+(children.length?children.map(c=>'<article class="student"><div class="student-mark" aria-hidden="true">'+esc(String(c.full_name||'S').trim().split(' ').filter(Boolean).slice(0,2).map(n=>n.charAt(0)).join('').toUpperCase())+'</div><div class="student-copy"><h3>'+esc(c.full_name)+'</h3><div class="muted">Student ID: '+esc(c.student_code||'Not assigned')+'</div></div></article>').join(''):'<p class="muted">No linked children found. Please contact your school office to complete account linking.</p>');
+ const label=user?.email?user.email.split('@')[0]:'Parent';
+ const initials=String(label).replace(/[^a-zA-Z0-9]/g,' ').trim().split(/\s+/).filter(Boolean).slice(0,2).map(n=>n.charAt(0)).join('').toUpperCase()||'PA';
+ if($('parentUserAvatar'))$('parentUserAvatar').textContent=initials;
+ if($('parentUserName'))$('parentUserName').textContent=user?.email||'Parent';
+ $('welcome').textContent='Welcome back'+(user?.email?', '+label:'');$('childCount').textContent=children.length;$('resultCount').textContent=results.length;$('balance').textContent=money(fees.reduce((n,x)=>n+Math.max(0,Number(x.amount_due||0)-Number(x.amount_paid||0)),0));
+ $('children').innerHTML='<div class="section-head"><h2>Your children</h2><p>School records and average score trends over the last three terms.</p></div>'+(children.length?children.map(c=>{const childResults=results.filter(r=>r.student_id===c.id);return '<article class="student student-detailed"><div class="student-head"><div class="student-mark" aria-hidden="true">'+esc(String(c.full_name||'S').trim().split(' ').filter(Boolean).slice(0,2).map(n=>n.charAt(0)).join('').toUpperCase())+'</div><div class="student-copy"><h3>'+esc(c.full_name)+'</h3><div class="muted">Student ID: '+esc(c.student_code||'Not assigned')+'</div></div></div>'+renderTermScoreTrendHtml(childResults,{studentName:c.full_name,compact:true})+'</article>'}).join(''):'<p class="muted">No linked children found. Please contact your school office to complete account linking.</p>');
  $('results').innerHTML='<h2>Academic results</h2>'+(results.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Subject</th><th>Score</th><th>Grade</th><th>Remarks</th></tr></thead><tbody>'+results.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td>'+esc(x.subject)+'</td><td>'+esc(x.total_score)+' / '+esc(x.total_max)+' ('+esc(x.percentage)+'%)</td><td>'+esc(x.grade)+'</td><td>'+esc(x.remarks||'—')+'</td></tr>').join('')+'</tbody></table></div>':'<p>No results have been published for your linked children yet.</p>');
  $('attendance').innerHTML='<h2>Attendance history</h2>'+(attendance.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Date</th><th>Status</th></tr></thead><tbody>'+attendance.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.session?.attendance_date||x.marked_at||'—')+'</td><td>'+esc(x.status)+'</td></tr>').join('')+'</tbody></table></div>':'<p>No attendance records available yet.</p>');
  $('fees').innerHTML='<h2>School fees</h2>'+(fees.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Amount due</th><th>Paid</th><th>Balance</th><th>Status</th></tr></thead><tbody>'+fees.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td>'+money(x.amount_due)+'</td><td>'+money(x.amount_paid)+'</td><td>'+money(Math.max(0,Number(x.amount_due||0)-Number(x.amount_paid||0)))+'</td><td><span class="fee-status fee-'+esc(x.payment_status||'unpaid')+'">'+esc((x.payment_status||'unpaid').replace('_',' '))+'</span></td></tr>').join('')+'</tbody></table></div>':'<p>No fee records available yet.</p>');
@@ -121,8 +251,8 @@ $('forgotPasswordBtn').addEventListener('click',async()=>{const email=$('email')
 $('recoveryForm').addEventListener('submit',async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button[type="submit"]');b.disabled=true;try{const password=$('recoveryPassword').value;if(password.length<8)throw new Error('Use at least 8 characters for your new password.');const {error}=await db.auth.updateUser({password});if(error)throw error;$('recoveryView').classList.add('hidden');$('recoveryForm').reset();message('Your password has been updated. You can now use it to sign in.','success');await load()}catch(e){message(e.message||'Could not update your password. Please reopen the reset link and try again.','error')}finally{b.disabled=false}});
 $('login').addEventListener('submit',async e=>{e.preventDefault();try{const {error}=await db.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});if(error)throw error;message('Signed in successfully.');await load()}catch(e){message(e.message||'Unable to sign in.','error')}});
 $('signup').addEventListener('submit',async e=>{e.preventDefault();try{const {data,error}=await db.auth.signUp({email:$('newEmail').value.trim(),password:$('newPassword').value});if(error)throw error;if(data.session){message('Account created. Loading your dashboard.','success');await load()}else message('Account created. Check your email for a confirmation link, then sign in.','success')}catch(e){message(e.message||'Unable to create account.','error')}});
-$('signOut').addEventListener('click',async()=>{await db.auth.signOut();showApp(false);message('You have signed out.')});
-document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b));['children','results','attendance','fees','messages','campus'].forEach(id=>$(id).classList.toggle('hidden',id!==b.dataset.tab));if(b.dataset.tab==='campus')initParentCampusMap()}));
+$('signOut').addEventListener('click',async()=>{closeParentUserMenu();closeChatChannel();closeParentAttendanceChannel();await db.auth.signOut();showApp(false);message('You have signed out.')});
+document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setParentTab(b.dataset.tab)));
 
 /* Gemini voice dictation for Parent Messages */
 attachMicDictationButton($('dictateParentChatBtn'),$('chatBody'),{context:'general',statusEl:$('chatStatus'),append:true});
@@ -169,7 +299,20 @@ function renderParentCampusInfo(){
  const campus=loadCampusLocation(schoolId||'default');
  if($('parentCampusName'))$('parentCampusName').textContent=campus?.name||'School campus';
  if($('parentCampusAddress')){
-  $('parentCampusAddress').textContent=campus?.formattedAddress||'No campus address set yet. Search below to set the school location or ask the school office to save it in the Staff Portal.';
+  $('parentCampusAddress').textContent=campus?.formattedAddress||'No campus address set yet. Enter your school address below or ask the school office to save it in the Staff Portal.';
+ }
+ if($('parentCampusFallbackInput')&&!$('parentCampusFallbackInput').value&&campus?.formattedAddress){
+  $('parentCampusFallbackInput').value=campus.formattedAddress;
+ }
+ const externalLink=$('parentCampusExternalLink');
+ const mapsUrl=buildExternalMapsUrl(campus);
+ if(externalLink){
+  if(mapsUrl){
+   externalLink.href=mapsUrl;
+   externalLink.classList.remove('hidden');
+  }else{
+   externalLink.classList.add('hidden');
+  }
  }
  const dropEl=$('parentCampusDropoff');
  if(dropEl){
@@ -200,7 +343,7 @@ async function renderParentMarkers(){
    position:{lat:campus.lat,lng:campus.lng},
    title:(campus.name||'School campus')+' · '+campus.formattedAddress,
    glyphText:'SCH',
-   background:'#167a55',
+   background:'#15803d',
    borderColor:'#0f573c',
    glyphColor:'#ffffff'
   });
@@ -216,7 +359,7 @@ async function renderParentMarkers(){
    position:{lat:parentOrigin.lat,lng:parentOrigin.lng},
    title:parentOrigin.label||'Your starting location',
    glyphText:'YOU',
-   background:'#292267',
+   background:'#241e5c',
    borderColor:'#191445',
    glyphColor:'#ffffff'
   });
@@ -226,7 +369,7 @@ async function renderParentMarkers(){
 
 async function calculateParentDirections(){
  const campus=loadCampusLocation(schoolId||'default');
- if(!campus){setParentMapStatus('Set the school campus address first using the search box on the right.');return}
+ if(!campus||typeof campus.lat!=='number'||typeof campus.lng!=='number'){setParentMapStatus('Search and select the school campus pin first, or tap "Open in Google Maps" above.');return}
  if(!parentOrigin){setParentMapStatus('Enter your starting location or tap "Use my current location" first.');return}
  clearParentRoute();
  setParentMapStatus('Calculating route to school campus…');
@@ -249,6 +392,28 @@ async function calculateParentDirections(){
  }
 }
 
+function enableParentCampusFallback(){
+ $('parentMapsInteractiveWrap')?.classList.add('hidden');
+ $('parentCampusFallbackBox')?.classList.remove('hidden');
+ setParentMapStatus('');
+}
+
+$('saveParentCampusFallbackBtn')?.addEventListener('click',()=>{
+ const addr=$('parentCampusFallbackInput')?.value.trim()||'';
+ if(!addr){message('Enter your school campus address first.','error');return}
+ const existing=loadCampusLocation(schoolId||'default');
+ saveCampusLocation(schoolId||'default',{
+  ...(existing||{}),
+  formattedAddress:addr,
+  name:existing?.name||'School campus',
+  lat:existing?.formattedAddress===addr?existing.lat:null,
+  lng:existing?.formattedAddress===addr?existing.lng:null,
+  updatedAt:new Date().toISOString()
+ });
+ renderParentCampusInfo();
+ message('School campus address saved. Tap "Open in Google Maps" for directions.','success');
+});
+
 async function initParentCampusMap(){
  const campus=renderParentCampusInfo();
  if(parentMapInit||!$('parentCampusMap')){
@@ -256,11 +421,19 @@ async function initParentCampusMap(){
   return;
  }
  parentMapInit=true;
+ const availability=await checkMapsAvailability();
+ if(!availability.enabled){
+  enableParentCampusFallback();
+  return;
+ }
+ $('parentMapsInteractiveWrap')?.classList.remove('hidden');
+ $('parentCampusFallbackBox')?.classList.add('hidden');
  setParentMapStatus('Loading Google Maps…');
  try{
+  const hasCampusCoords=campus&&typeof campus.lat==='number'&&typeof campus.lng==='number';
   parentMap=await createSchoolMap($('parentCampusMap'),{
-   center:campus?{lat:campus.lat,lng:campus.lng}:DEFAULT_NG_CENTER,
-   zoom:campus?14:11
+   center:hasCampusCoords?{lat:campus.lat,lng:campus.lng}:DEFAULT_NG_CENTER,
+   zoom:hasCampusCoords?14:11
   });
   await Promise.all([
    mountPlaceAutocomplete($('parentOriginAutocomplete'),{
@@ -292,8 +465,7 @@ async function initParentCampusMap(){
   await renderParentMarkers();
   setParentMapStatus(campus?'Enter your starting address or use your current location to get travel time.':'Search for your school campus above to pin it on the map.');
  }catch(err){
-  parentMapInit=false;
-  setParentMapStatus(err.message||'Google Maps could not be loaded.');
+  enableParentCampusFallback();
  }
 }
 
@@ -314,5 +486,5 @@ $('useMyLocationBtn')?.addEventListener('click',()=>{
 $('getDirectionsBtn')?.addEventListener('click',()=>calculateParentDirections());
 $('parentTravelMode')?.addEventListener('change',()=>{if(parentOrigin)calculateParentDirections()});
 
-db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else showApp(false)});
+db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else{closeParentAttendanceChannel();closeChatChannel();showApp(false)}});
 load().catch(e=>message(e.message||'Unable to load parent data. Database permissions may not be configured yet.','error'))

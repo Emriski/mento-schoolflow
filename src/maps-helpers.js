@@ -78,19 +78,55 @@ function checkQuotaError(err) {
   return false;
 }
 
+let mapsConfigPromise = null;
+
+/**
+ * Checks whether Google Maps is configured on the server without throwing
+ * or loading the Maps SDK. Safe on both Node server.mjs and static hosting.
+ */
+export async function checkMapsAvailability() {
+  if (!mapsConfigPromise) {
+    mapsConfigPromise = (async () => {
+      try {
+        const res = await fetch("/api/config/maps", { cache: "no-store" });
+        if (!res.ok) return { enabled: false, apiKey: "" };
+        const data = await res.json().catch(() => ({}));
+        const apiKey = typeof data?.apiKey === "string" ? data.apiKey.trim() : "";
+        return { enabled: Boolean(data?.enabled && apiKey), apiKey };
+      } catch {
+        return { enabled: false, apiKey: "" };
+      }
+    })();
+  }
+  return mapsConfigPromise;
+}
+
+/**
+ * Generates a free, zero-API-call Google Maps search/directions link
+ * so parents can open school directions even when Maps SDK is disabled.
+ */
+export function buildExternalMapsUrl(location) {
+  if (!location) return "";
+  if (typeof location.lat === "number" && typeof location.lng === "number") {
+    return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${location.lat},${location.lng}`)}`;
+  }
+  const query = String(location.formattedAddress || location.name || "").trim();
+  if (!query) return "";
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query)}`;
+}
+
 export async function ensureGoogleMapsLoaded() {
   installMapsQuotaDefense();
   if (!mapsBootstrapPromise) {
     mapsBootstrapPromise = (async () => {
-      const res = await fetch("/api/config/maps");
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.apiKey) {
+      const cfg = await checkMapsAvailability();
+      if (!cfg.enabled || !cfg.apiKey) {
         throw new Error(
-          "Google Maps API key is not available yet. Complete Google Maps setup or check Settings > Secrets."
+          "Interactive Google Maps is currently disabled (no API key configured). Plain-text address fields remain available."
         );
       }
       setOptions({
-        key: data.apiKey,
+        key: cfg.apiKey,
         v: "weekly",
         language: "en",
         region: "NG",

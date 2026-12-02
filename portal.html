@@ -61,6 +61,10 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             <span>Quick Add</span>
           </button>
+          <button id="sessionDebugBtn" class="top-user-menu-item hidden" type="button" role="menuitem" aria-haspopup="dialog" aria-controls="sessionDebugModal">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span>Session Diagnostics</span>
+          </button>
           <button id="signOutBtn" class="top-user-menu-item is-danger hidden" type="button" role="menuitem">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
             <span>Sign out</span>
@@ -641,6 +645,34 @@
         <p class="muted" style="grid-column:1/-1;margin:0;font-size:12.5px">Enter only the amount received in this transaction—not the student’s lifetime total. Every payment is saved to the fee ledger with its own date, method and receipt reference. Existing payments remain unchanged.</p>
       </form>
 
+      <details id="bulkFeeDetails" class="sf-tool-disclosure sub-section">
+        <summary class="sf-tool-summary">
+          <div>
+            <strong>Bulk assign class fees</strong>
+            <span class="muted">Apply one term fee amount to an entire class or all active students at once.</span>
+          </div>
+          <span class="status">Admin tool</span>
+        </summary>
+        <form id="bulkFeeForm" class="grid" style="margin-top:14px">
+          <div class="field"><label for="bulkFeeClass">Target class</label><select id="bulkFeeClass" required><option value="all">All active classes</option></select></div>
+          <div class="field"><label for="bulkFeeYear">Academic year</label><input id="bulkFeeYear" required maxlength="20" placeholder="2026/2027"></div>
+          <div class="field"><label for="bulkFeeTerm">Term</label><select id="bulkFeeTerm" required><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
+          <div class="field"><label for="bulkFeeAmountDue">Total school fees due (₦)</label><input id="bulkFeeAmountDue" type="number" min="1" step="0.01" required placeholder="e.g. 45000"></div>
+          <div class="field"><label for="bulkFeeNote">Fee description / note (optional)</label><input id="bulkFeeNote" maxlength="240" placeholder="e.g. Second Term Tuition"></div>
+          <div class="field" style="align-self:end">
+            <label class="sf-check-label" for="bulkFeeSkipExisting">
+              <input id="bulkFeeSkipExisting" type="checkbox" checked>
+              <span>Skip students who already have a fee record for this year &amp; term</span>
+            </label>
+          </div>
+          <div style="grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+            <p id="bulkFeePreviewText" class="muted" style="margin:0;font-size:13px">Choose a class, year, term, and fee amount to preview affected students.</p>
+            <button id="runBulkFeeBtn" type="submit">Assign fees to class</button>
+          </div>
+          <div id="bulkFeeStatus" class="message hidden" role="status" style="grid-column:1/-1;margin:0"></div>
+        </form>
+      </details>
+
       <div class="sub-section">
         <h3>Student fee ledger</h3>
         <div id="feeAutoFilterNotice" class="message hidden" role="status" style="margin-bottom:12px"></div>
@@ -771,6 +803,53 @@
           <button type="submit">Add student</button>
         </form>
       </div>
+
+      <details id="studentCsvImportSection" class="sf-tool-disclosure sub-section">
+        <summary class="sf-tool-summary">
+          <div>
+            <strong>Bulk import students &amp; guardians (CSV)</strong>
+            <span class="muted">Upload a spreadsheet CSV to register multiple students and their guardians with validation before saving.</span>
+          </div>
+          <span class="status">Admin tool</span>
+        </summary>
+        <div class="sf-csv-body">
+          <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+            <p class="muted" style="margin:0;font-size:13px">Columns: <code>full_name</code> (required), <code>class_name</code>, <code>student_code</code>, <code>guardian_name</code>, <code>guardian_phone</code>, <code>guardian_email</code>, <code>date_of_birth</code>.</p>
+            <button id="downloadStudentCsvTemplate" type="button" class="secondary btn-sm">Download CSV template</button>
+          </div>
+          <div class="grid">
+            <div class="field">
+              <label for="studentCsvFile">Choose CSV file</label>
+              <input id="studentCsvFile" type="file" accept=".csv,text/csv">
+            </div>
+            <div class="field">
+              <label for="studentCsvDefaultClass">Fallback class (if class_name is blank)</label>
+              <select id="studentCsvDefaultClass"><option value="">Require class_name in CSV</option></select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="studentCsvPaste">Or paste CSV rows directly</label>
+            <textarea id="studentCsvPaste" rows="4" placeholder="full_name,class_name,student_code,guardian_name,guardian_phone,guardian_email&#10;Adaeze Okafor,Primary 1,SF-2026-101,Ngozi Okafor,08031234567,ngozi@example.com"></textarea>
+          </div>
+          <div class="row-tight" style="flex-wrap:wrap;gap:16px;margin-bottom:12px">
+            <label class="sf-check-label" for="studentCsvAutoApprove">
+              <input id="studentCsvAutoApprove" type="checkbox" checked>
+              <span>Approve students with guardians immediately as Active</span>
+            </label>
+            <label class="sf-check-label" for="studentCsvSkipDuplicates">
+              <input id="studentCsvSkipDuplicates" type="checkbox" checked>
+              <span>Skip duplicates (matching Student ID or Name + Class)</span>
+            </label>
+          </div>
+          <div class="row-tight" style="flex-wrap:wrap;gap:8px;margin-bottom:12px">
+            <button id="previewStudentCsvBtn" type="button" class="secondary">Validate &amp; preview CSV</button>
+            <button id="runStudentCsvImport" type="button" disabled>Import valid rows</button>
+            <button id="clearStudentCsvBtn" type="button" class="secondary">Clear</button>
+          </div>
+          <div id="studentCsvStatus" class="message hidden" role="status" style="margin-bottom:12px"></div>
+          <div id="studentCsvPreview" class="hidden"></div>
+        </div>
+      </details>
 
       <div id="classesList" class="list sub-section"></div>
 
@@ -926,8 +1005,14 @@
       </div>
       <div class="sub-section">
         <div class="row-tight" style="justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px">
-          <h3 style="margin:0">Guardian directory</h3>
-          <span id="parentFilteredCount" class="muted" style="font-size:13px"></span>
+          <div>
+            <h3 style="margin:0">Guardian directory</h3>
+            <span id="parentFilteredCount" class="muted" style="font-size:13px"></span>
+          </div>
+          <div class="row-tight" style="flex-wrap:wrap;gap:8px">
+            <button id="copyParentWhatsappGuideBtn" type="button" class="secondary btn-sm">Copy WhatsApp parent guide</button>
+            <button id="exportGuardiansCsvBtn" type="button" class="secondary btn-sm">Export guardians CSV</button>
+          </div>
         </div>
         <div class="grid">
           <div class="field"><label for="parentSearch">Search guardians or students</label><input id="parentSearch" placeholder="Student name, guardian name, phone, or email"></div>
@@ -1021,19 +1106,109 @@
       </form>
 
       <div class="sub-section">
-        <h3>Class results</h3>
+        <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <h3 style="margin:0">Class results</h3>
+          <button id="exportClassResultsCsv" type="button" class="secondary btn-sm">Export class results CSV</button>
+        </div>
         <div id="resultList" class="list"></div>
       </div>
 
+      <details id="reportTemplateDetails" class="sf-tool-disclosure sub-section">
+        <summary class="sf-tool-summary">
+          <div>
+            <strong>Customize report card design &amp; school branding</strong>
+            <span class="muted">Upload your school logo, pick a layout style, set school colors, and choose which sections appear on exported report cards.</span>
+          </div>
+          <span class="status">Per-school template</span>
+        </summary>
+        <div class="sf-csv-body">
+          <div class="grid">
+            <div class="field">
+              <label for="rcLogoFile">School logo / crest (PNG, JPG, or WebP)</label>
+              <input id="rcLogoFile" type="file" accept="image/png,image/jpeg,image/webp">
+              <div class="sf-logo-preview-row">
+                <div id="rcLogoPreview" class="sf-logo-preview-box"><span class="muted">No logo</span></div>
+                <div class="row-tight" style="flex-wrap:wrap">
+                  <button id="rcRemoveLogoBtn" type="button" class="secondary btn-sm hidden">Remove logo</button>
+                  <small class="muted">Auto-resized for sharp PDF export.</small>
+                </div>
+              </div>
+            </div>
+            <div class="field">
+              <label for="rcLayout">Report card template style</label>
+              <select id="rcLayout">
+                <option value="classic">Classic Academic (Centered crest &amp; formal borders)</option>
+                <option value="modern">Modern Institutional (Colored banner &amp; summary cards)</option>
+                <option value="minimal">Executive Minimal (Clean left-aligned &amp; ink-saving)</option>
+                <option value="framed">Formal Framed Transcript (Double border &amp; stamp box)</option>
+              </select>
+              <div class="grid" style="margin-top:10px;gap:10px">
+                <div class="field" style="margin:0">
+                  <label for="rcPrimaryColor">Primary brand color</label>
+                  <div class="row-tight">
+                    <input id="rcPrimaryColor" type="color" value="#1e3a8a" class="sf-color-input">
+                    <div id="rcColorPresets" class="sf-color-swatches" role="group" aria-label="Preset brand colors">
+                      <button type="button" class="sf-swatch" data-rc-swatch="#1e3a8a" style="background:#1e3a8a" title="Navy Blue"></button>
+                      <button type="button" class="sf-swatch" data-rc-swatch="#14532d" style="background:#14532d" title="Forest Green"></button>
+                      <button type="button" class="sf-swatch" data-rc-swatch="#7f1d1d" style="background:#7f1d1d" title="Burgundy"></button>
+                      <button type="button" class="sf-swatch" data-rc-swatch="#3b1d6c" style="background:#3b1d6c" title="Royal Purple"></button>
+                      <button type="button" class="sf-swatch" data-rc-swatch="#115e59" style="background:#115e59" title="Deep Teal"></button>
+                      <button type="button" class="sf-swatch" data-rc-swatch="#0f172a" style="background:#0f172a" title="Executive Charcoal"></button>
+                    </div>
+                  </div>
+                </div>
+                <div class="field" style="margin:0">
+                  <label for="rcAccentColor">Accent color</label>
+                  <input id="rcAccentColor" type="color" value="#d97706" class="sf-color-input">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid three">
+            <div class="field"><label for="rcDocTitle">Document heading</label><input id="rcDocTitle" maxlength="80" placeholder="STUDENT REPORT CARD"></div>
+            <div class="field"><label for="rcMotto">School motto / tagline (optional)</label><input id="rcMotto" maxlength="120" placeholder="e.g. Knowledge, Character &amp; Service"></div>
+            <div class="field"><label for="rcNextTermDate">Next term begins (optional)</label><input id="rcNextTermDate" maxlength="60" placeholder="e.g. 12 January 2027"></div>
+          </div>
+
+          <div class="grid">
+            <div class="field"><label for="rcAddress">School address &amp; contact line (optional)</label><input id="rcAddress" maxlength="180" placeholder="e.g. 14 Admiralty Way, Lagos · info@school.edu · 0803 000 0000"></div>
+            <div class="field"><label for="rcGradingNote">Grading scale footer note</label><input id="rcGradingNote" maxlength="200" placeholder="Grading scale: A 70%+, B 60%+, C 50%+, D 45%+, E 40%+, F below 40%."></div>
+          </div>
+
+          <div class="grid">
+            <div class="field"><label for="rcSigLeft">Left signature label</label><input id="rcSigLeft" maxlength="60" placeholder="Class Teacher's Signature"></div>
+            <div class="field"><label for="rcSigRight">Right signature label</label><input id="rcSigRight" maxlength="60" placeholder="Headteacher / Principal's Signature"></div>
+          </div>
+
+          <div class="sf-rc-toggles">
+            <label class="sf-check-label" for="rcShowBreakdown"><input id="rcShowBreakdown" type="checkbox" checked><span>Show CA &amp; Exam breakdown</span></label>
+            <label class="sf-check-label" for="rcShowClassStats"><input id="rcShowClassStats" type="checkbox" checked><span>Show class position &amp; class average</span></label>
+            <label class="sf-check-label" for="rcShowAttendance"><input id="rcShowAttendance" type="checkbox" checked><span>Show attendance summary</span></label>
+            <label class="sf-check-label" for="rcShowRemarks"><input id="rcShowRemarks" type="checkbox" checked><span>Show teacher subject remarks</span></label>
+            <label class="sf-check-label" for="rcShowPrincipalBox"><input id="rcShowPrincipalBox" type="checkbox" checked><span>Show Principal comment &amp; stamp box</span></label>
+            <label class="sf-check-label" for="rcShowGradingKey"><input id="rcShowGradingKey" type="checkbox" checked><span>Show grading scale note</span></label>
+          </div>
+
+          <div class="row-tight" style="flex-wrap:wrap;gap:8px;margin-top:12px">
+            <button id="saveReportTemplateBtn" type="button">Save school template</button>
+            <button id="exportReportTemplateBtn" type="button" class="secondary btn-sm">Export settings JSON</button>
+            <label class="secondary btn-sm sf-file-btn" for="importReportTemplateFile">Import settings JSON<input id="importReportTemplateFile" type="file" accept="application/json,.json" class="hidden"></label>
+            <button id="resetReportTemplateBtn" type="button" class="secondary btn-sm">Reset defaults</button>
+          </div>
+          <div id="reportTemplateStatus" class="message hidden" role="status" style="margin-top:10px"></div>
+        </div>
+      </details>
+
       <div class="sub-section">
         <h3>Generate a report card</h3>
-        <p class="muted" style="font-size:13px">Select a student and term to preview their recorded subject results, then print or save as PDF from your device's print menu.</p>
+        <p class="muted" style="font-size:13px">Select a student and term to preview their branded report card, then print or save as PDF from your device's print menu.</p>
         <div class="grid three">
           <div class="field"><label for="cardStudent">Student</label><select id="cardStudent"><option value="">Choose a student</option></select></div>
           <div class="field"><label for="cardYear">Academic year</label><input id="cardYear" maxlength="20" placeholder="2026/2027"></div>
           <div class="field"><label for="cardTerm">Term</label><select id="cardTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
         </div>
-        <div class="row-tight">
+        <div class="row-tight" style="flex-wrap:wrap;gap:8px">
           <button id="generateCard" type="button">Generate report card</button>
           <button id="printReportCard" type="button" class="secondary hidden">Print / Save as PDF</button>
         </div>
@@ -1315,6 +1490,46 @@
             <button type="submit">Save attendance</button>
           </div>
         </form>
+      </div>
+    </div>
+  </div>
+
+  <div id="sessionDebugBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="sessionDebugModal" class="sf-modal sf-debug-modal" role="dialog" aria-modal="true" aria-labelledby="sessionDebugTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="sessionDebugTitle">Session Diagnostics</h2>
+          <p class="muted" id="sessionDebugSub">Admin-only read-only inspection of the active browser session and school scope. No tokens or secrets are displayed.</p>
+        </div>
+        <button id="closeSessionDebugBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close Session Diagnostics">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="sessionDebugStatus" class="message hidden" role="status"></div>
+      <div id="sessionDebugBody" class="sf-debug-body"></div>
+      <div class="sf-modal-foot sf-debug-foot">
+        <button id="refreshSessionDebugBtn" type="button" class="secondary">Refresh check</button>
+        <button id="copySessionDebugBtn" type="button" class="secondary">Copy summary</button>
+        <button type="button" data-debug-close>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="feeReceiptBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="feeReceiptModal" class="sf-modal sf-receipt-modal" role="dialog" aria-modal="true" aria-labelledby="feeReceiptTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="feeReceiptTitle">Fee Receipt &amp; Statement</h2>
+          <p class="muted" id="feeReceiptSub">Print or save as PDF directly from your browser.</p>
+        </div>
+        <button id="closeFeeReceiptBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close Fee Receipt">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="feeReceiptBody" class="sf-receipt-preview"></div>
+      <div class="sf-modal-foot sf-debug-foot">
+        <button id="printFeeReceiptBtn" type="button">Print / Save PDF</button>
+        <button type="button" class="secondary" data-receipt-close>Close</button>
       </div>
     </div>
   </div>

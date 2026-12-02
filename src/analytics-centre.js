@@ -249,6 +249,7 @@ export function createAnalyticsCentre(ctx) {
           .select("student_id,date_of_birth,guardian_name,guardian_email,guardian_phone,guardian_user_id")
           .eq("school_id", c.profile.school_id)
           .order("guardian_name")
+          .order("student_id")
       );
       return { guardians: res.rows, truncated: res.truncated };
     });

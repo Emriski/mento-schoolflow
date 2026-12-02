@@ -246,7 +246,7 @@ export function createAnalyticsCentre(ctx) {
       const res = await fetchAllRows(() =>
         c.db
           .from("student_guardians")
-          .select("id,student_id,date_of_birth,guardian_name,guardian_email,guardian_phone,guardian_user_id")
+          .select("student_id,date_of_birth,guardian_name,guardian_email,guardian_phone,guardian_user_id")
           .eq("school_id", c.profile.school_id)
           .order("guardian_name")
       );

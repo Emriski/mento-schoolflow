@@ -1094,7 +1094,7 @@ async function loadInvitations(){
   if(listEl)listEl.innerHTML='<p class="muted">Only school leadership can view invitations.</p>';
   return [];
  }
- const {rows}=await fetchAllRows(()=>db.from('school_invitations').select('*').eq('school_id',profile.school_id).order('created_at',{ascending:false}));
+ const {rows}=await fetchAllRows(()=>db.from('school_invites').select('*').eq('school_id',profile.school_id).order('created_at',{ascending:false}));
  invitations=rows||[];
  renderInvitations();
  return invitations;

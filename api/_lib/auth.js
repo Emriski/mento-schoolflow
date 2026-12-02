@@ -15,6 +15,22 @@ const DEFAULT_STAGING_SUPABASE_KEY = "sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TP
 
 const STAFF_ROLES = new Set(["admin", "head_teacher", "teacher"]);
 
+function isValidSupabaseUrl(value) {
+  if (!value || /\s/.test(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" && parsed.hostname.includes(".");
+  } catch {
+    return false;
+  }
+}
+
+function isValidPublicSupabaseKey(value) {
+  if (!value || /\s/.test(value) || value.length < 24) return false;
+  if (value.startsWith("sb_secret_")) return false;
+  return value.startsWith("sb_publishable_") || value.startsWith("eyJ");
+}
+
 export function getSupabaseServerConfig(req) {
   const envUrl = String(
     process.env.SUPABASE_URL ||
@@ -34,7 +50,7 @@ export function getSupabaseServerConfig(req) {
       ""
   ).trim();
 
-  if (envUrl && envKey) {
+  if (isValidSupabaseUrl(envUrl) && isValidPublicSupabaseKey(envKey)) {
     return { url: envUrl, anonKey: envKey };
   }
 

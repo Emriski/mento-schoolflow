@@ -44,7 +44,7 @@
       <button id="topMessagesBtn" class="icon-btn hidden" type="button" aria-label="Open school messages" title="School messages">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
       </button>
-      <button id="openStaffAssistant" class="icon-btn" type="button" aria-label="Open SchoolFlow Assistant" title="SchoolFlow Assistant">
+      <button id="openStaffAssistant" class="icon-btn hidden" type="button" aria-label="Open SchoolFlow Assistant" title="SchoolFlow Assistant">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 10h8"/><path d="M8 14h5"/></svg>
       </button>
       <div id="topUserProfile" class="top-user top-user-menu-wrap hidden">
@@ -504,8 +504,8 @@
             <p class="muted">Choose a conversation on the left to read or reply.</p>
           </div>
           <div class="chat-compose">
-            <textarea id="staffChatBody" rows="2" maxlength="5000" placeholder="Write or dictate a reply…" disabled></textarea>
-            <button id="dictateStaffChatBtn" type="button" class="secondary btn-sm" aria-pressed="false" disabled>Dictate</button>
+            <textarea id="staffChatBody" rows="2" maxlength="5000" placeholder="Write a reply…" disabled></textarea>
+            <button id="dictateStaffChatBtn" type="button" class="secondary btn-sm hidden" aria-pressed="false" disabled>Dictate</button>
             <button id="staffSendMessage" type="button" disabled>Send</button>
           </div>
           <p id="staffChatStatus" class="status-meta" style="margin:8px 0 0"></p>
@@ -585,10 +585,10 @@
             <div class="field">
               <label for="admissionStatusFilter">Status</label>
               <select id="admissionStatusFilter">
+                <option value="all">All applications</option>
                 <option value="pending">Pending review</option>
                 <option value="admitted">Admitted</option>
                 <option value="rejected">Rejected</option>
-                <option value="all">All applications</option>
               </select>
             </div>
           </div>
@@ -643,14 +643,21 @@
 
       <div class="sub-section">
         <h3>Student fee ledger</h3>
+        <div id="feeAutoFilterNotice" class="message hidden" role="status" style="margin-bottom:12px"></div>
         <div class="grid">
           <div class="field"><label for="feeSearch">Search student</label><input id="feeSearch" placeholder="Student name or ID"></div>
-          <div class="field"><label for="feeFilterYear">Academic year</label><input id="feeFilterYear" maxlength="20"></div>
-          <div class="field"><label for="feeFilterTerm">Term</label><select id="feeFilterTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
-          <div class="field"><label for="feeFilterStatus">Payment status</label><select id="feeFilterStatus"><option value="all">All students</option><option value="paid">Paid</option><option value="part_payment">Part payment</option><option value="unpaid">Unpaid</option></select></div>
+          <div class="field"><label for="feeFilterYear">Academic year</label><select id="feeFilterYear"><option value="all">All years</option></select></div>
+          <div class="field"><label for="feeFilterTerm">Term</label><select id="feeFilterTerm"><option value="all">All terms</option><option value="First Term">First Term</option><option value="Second Term">Second Term</option><option value="Third Term">Third Term</option></select></div>
+          <div class="field"><label for="feeFilterStatus">Payment status</label><select id="feeFilterStatus"><option value="all">All students</option><option value="has_record">With fee records</option><option value="paid">Paid</option><option value="part_payment">Part payment</option><option value="unpaid">Unpaid</option></select></div>
         </div>
         <div id="feeList" class="list"></div>
-        <div class="sub-section"><h3>Recent payment receipts</h3><div id="feePaymentHistory" class="list"><p class="muted">Payment receipts will appear here.</p></div></div>
+        <div class="sub-section">
+          <div class="row-tight" style="justify-content:space-between;margin-bottom:10px">
+            <h3 style="margin:0">Recent payment receipts</h3>
+            <span id="feePaymentCount" class="status">0 receipts</span>
+          </div>
+          <div id="feePaymentHistory" class="list"><p class="muted">Payment receipts will appear here.</p></div>
+        </div>
       </div>
     </section>
 
@@ -682,7 +689,7 @@
         </div>
       </div>
 
-      <div id="voiceAttendance" class="voice-box">
+      <div id="voiceAttendance" class="voice-box hidden">
         <div class="row-tight" style="justify-content:space-between;margin-bottom:8px">
           <div>
             <h3 style="margin:0">Voice attendance (optional dictation)</h3>
@@ -717,7 +724,20 @@
         </div>
       </div>
 
-      <div id="attendanceHistory" class="sub-section" style="margin-top:14px"><p class="muted">Choose a class to see recent attendance history.</p></div>
+      <div id="attendanceHistoryWrap" class="sub-section" style="margin-top:14px">
+        <div class="row-tight" style="justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+          <div>
+            <h3 style="margin:0">Previous attendance sessions</h3>
+            <small class="muted">All saved registers in your school appear here—even on earlier dates. Click Open register to view or update.</small>
+          </div>
+          <div class="row-tight" style="flex-wrap:wrap;gap:8px">
+            <select id="attendanceHistoryClass" aria-label="Filter attendance history by class" style="width:auto;min-height:34px;padding:4px 10px;font-size:13px"><option value="">All classes</option></select>
+            <input id="attendanceHistoryDate" type="date" aria-label="Filter attendance history by date" style="width:auto;min-height:34px;padding:4px 10px;font-size:13px">
+            <button id="attendanceHistoryReset" type="button" class="secondary btn-sm">Show all</button>
+          </div>
+        </div>
+        <div id="attendanceHistory" class="list"><p class="muted">Loading saved attendance sessions…</p></div>
+      </div>
       <div id="registerList" class="list"></div>
 
       <div class="row-tight" style="justify-content:space-between;margin-top:16px;padding-top:14px;border-top:1px solid var(--sf-border)">
@@ -764,10 +784,11 @@
         </div>
 
         <div class="grid three">
-          <div class="field"><label for="studentSearch">Search students</label><input id="studentSearch" placeholder="Name or admission number"></div>
+          <div class="field"><label for="studentSearch">Search students</label><input id="studentSearch" placeholder="Student name, ID, or guardian"></div>
           <div class="field"><label for="directoryClass">Filter by class</label><select id="directoryClass"><option value="">All classes</option></select></div>
-          <div class="field"><label for="directoryStatus">Enrollment status</label><select id="directoryStatus"><option value="active">Active students</option><option value="inactive">Archived students</option><option value="all">All students</option></select></div>
+          <div class="field"><label for="directoryStatus">Enrollment status</label><select id="directoryStatus"><option value="active">Active students</option><option value="pending">Pending admission</option><option value="inactive">Archived students</option><option value="all">All students</option></select></div>
         </div>
+        <div id="studentDirectoryNotice" class="notice hidden" style="margin-bottom:12px"></div>
 
         <div id="studentDirectory" class="list"></div>
 
@@ -781,6 +802,8 @@
           </div>
 
           <div id="studentProfileSummary" class="report-kpis"></div>
+
+          <div id="studentProfileGuardians" class="sub-section" style="margin-top:16px"></div>
 
           <div id="studentProfileScoreTrend" style="margin-top:16px"></div>
 
@@ -873,25 +896,45 @@
     <section id="tab-parents" class="panel hidden">
       <div class="section-bar">
         <div>
-          <h2>Parent account linking</h2>
-          <p class="muted">Link a confirmed parent login to the guardian email recorded for a student. Only administrators can do this.</p>
+          <h2>Parents &amp; guardians</h2>
+          <p class="muted">View all student-guardian records, add or update verified guardian emails, send parent invitations, and link confirmed parent accounts.</p>
         </div>
+        <span id="parentGuardianCount" class="status">0 guardians</span>
       </div>
       <div id="parentsMiniAnalytics"></div>
-      <div class="grid">
-        <div class="field"><label for="parentLinkStudent">Student</label><select id="parentLinkStudent"><option value="">Choose a student</option></select></div>
-        <div class="field"><label for="parentLinkEmail">Guardian email on the student record</label><input id="parentLinkEmail" type="email" placeholder="parent@example.com" required></div>
+      <div class="report-kpis" style="margin-bottom:16px">
+        <div class="report-kpi">Total guardians<strong id="parentKpiTotal">0</strong></div>
+        <div class="report-kpi">With phone<strong id="parentKpiPhone">0</strong></div>
+        <div class="report-kpi">With email<strong id="parentKpiEmail">0</strong></div>
+        <div class="report-kpi">Linked accounts<strong id="parentKpiLinked">0</strong></div>
       </div>
-      <div class="row-tight">
-        <button id="saveGuardianEmail" type="button" class="secondary">Save guardian email</button>
-        <button id="linkParentAccount" type="button">Verify and link parent</button>
-        <button id="refreshParentLinks" class="secondary" type="button">Refresh linked parents</button>
+      <div class="sub-section" style="margin-top:0">
+        <h3>Update guardian email, invite, or verify &amp; link</h3>
+        <input id="parentLinkGuardianId" type="hidden" value="">
+        <div class="grid">
+          <div class="field"><label for="parentLinkStudent">Student</label><select id="parentLinkStudent"><option value="">Choose a student</option></select></div>
+          <div class="field"><label for="parentLinkEmail">Verified guardian email</label><input id="parentLinkEmail" type="email" placeholder="parent@example.com" required></div>
+        </div>
+        <p id="parentLinkGuardianMeta" class="muted" style="margin:0 0 10px;font-size:13px">Select a guardian from the list below or choose a student to update their guardian email.</p>
+        <div class="row-tight" style="flex-wrap:wrap;gap:8px">
+          <button id="saveGuardianEmail" type="button">Save guardian email</button>
+          <button id="sendParentInviteFromTab" type="button" class="secondary">Send parent invitation</button>
+          <button id="linkParentAccount" type="button" class="secondary">Verify &amp; link confirmed account</button>
+          <button id="refreshParentLinks" class="secondary" type="button">Refresh list</button>
+        </div>
+        <div id="parentLinkMessage" class="message hidden" role="status" style="margin-top:12px"></div>
       </div>
-      <div id="parentLinkMessage" class="message hidden" role="status" style="margin-top:12px"></div>
       <div class="sub-section">
-        <h3>Parent links in this school</h3>
-        <div id="parentLinksList" class="list"><p class="muted">Choose refresh to load parent links.</p></div>
-        <p class="notice">Before linking, confirm the parent's identity and email with the school. The parent must have created an account and confirmed that email. Linking grants read-only access to that student's SchoolFlow information.</p>
+        <div class="row-tight" style="justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+          <h3 style="margin:0">Guardian directory</h3>
+          <span id="parentFilteredCount" class="muted" style="font-size:13px"></span>
+        </div>
+        <div class="grid">
+          <div class="field"><label for="parentSearch">Search guardians or students</label><input id="parentSearch" placeholder="Student name, guardian name, phone, or email"></div>
+          <div class="field"><label for="parentLinkFilter">Onboarding status</label><select id="parentLinkFilter"><option value="all">All guardian records</option><option value="no_email">Missing email address</option><option value="ready">Email saved · not linked yet</option><option value="linked">Parent account linked</option></select></div>
+        </div>
+        <div id="parentLinksList" class="list"><p class="muted">Loading guardian records…</p></div>
+        <p class="notice">Parent access is never linked automatically by name or phone number alone. First save the guardian's verified email, then send a parent invitation or verify and link after the parent confirms their email in the Parent Portal.</p>
       </div>
     </section>
 
@@ -923,7 +966,17 @@
         </div>
       </form>
       <div id="inviteStatus" class="message hidden" role="status" style="margin-top:12px"></div>
-      <div id="staffList" class="list sub-section"></div>
+      <div class="sub-section">
+        <div class="row-tight" style="justify-content:space-between;margin-bottom:10px">
+          <h3 style="margin:0">School invitations</h3>
+          <span id="invitationsCount" class="status">0 invitations</span>
+        </div>
+        <div id="invitationsList" class="list"><p class="muted">Loading invitations…</p></div>
+      </div>
+      <div class="sub-section">
+        <h3>Active staff</h3>
+        <div id="staffList" class="list"></div>
+      </div>
       <p class="notice">Parent invitations are available to administrators. After the parent accepts, their account is linked to every matching guardian record in this school. Existing parent accounts are linked without creating a duplicate account.</p>
     </section>
 
@@ -956,9 +1009,9 @@
           <label for="resultRemarks">Teacher's remark (optional)</label>
           <div class="input-with-mic">
             <input id="resultRemarks" maxlength="240" placeholder="Good effort">
-            <button id="dictateRemarkBtn" type="button" class="secondary btn-sm" aria-pressed="false">Dictate</button>
+            <button id="dictateRemarkBtn" type="button" class="secondary btn-sm hidden" aria-pressed="false">Dictate</button>
           </div>
-          <small id="dictateRemarkStatus" class="muted"></small>
+          <small id="dictateRemarkStatus" class="muted hidden"></small>
         </div>
         <div class="row-tight" style="grid-column:1/-1">
           <button type="submit">Save subject result</button>
@@ -1021,7 +1074,7 @@
         </div>
         <div class="row-tight">
           <span id="financeCurrencyBadge" class="status">NGN · ₦</span>
-          <button type="button" id="financeSearchAssistantBtn" class="secondary btn-sm">Policy &amp; budget search</button>
+          <button type="button" id="financeSearchAssistantBtn" class="secondary btn-sm hidden">Policy &amp; budget search</button>
         </div>
       </div>
 

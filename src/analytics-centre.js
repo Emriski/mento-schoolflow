@@ -130,16 +130,24 @@ export function createAnalyticsCentre(ctx) {
     const classSel = $("acClassSelect");
 
     if (!state.academicYear) {
-      state.academicYear = $("overviewYearSelect")?.value || defaultAcademicYear();
+      state.academicYear = $("overviewYearSelect")?.value || c.feeRecords?.[0]?.academic_year || defaultAcademicYear();
+    }
+    if ($("overviewTermSelect")?.value && !state.termSynced) {
+      state.term = $("overviewTermSelect").value;
+      state.termSynced = true;
     }
     if (yearSel) {
       const curStart = new Date().getFullYear();
-      const years = [
+      const yearSet = new Set([
         `${curStart - 1}/${curStart}`,
         `${curStart}/${curStart + 1}`,
         `${curStart + 1}/${curStart + 2}`,
-      ];
-      if (state.academicYear && !years.includes(state.academicYear)) years.unshift(state.academicYear);
+      ]);
+      for (const f of c.feeRecords || []) {
+        if (f?.academic_year) yearSet.add(String(f.academic_year).trim());
+      }
+      if (state.academicYear) yearSet.add(state.academicYear);
+      const years = [...yearSet].filter(Boolean).sort((a, b) => a.localeCompare(b));
       const opts = years.map((y) => `<option value="${esc(y)}">${esc(y)}</option>`).join("");
       if (yearSel.innerHTML !== opts) yearSel.innerHTML = opts;
       yearSel.value = state.academicYear;
@@ -192,6 +200,7 @@ export function createAnalyticsCentre(ctx) {
         c.db
           .from("attendance_sessions")
           .select("id,attendance_date,class_id,marked_by,status,submitted_at")
+          .eq("school_id", c.profile.school_id)
           .gte("attendance_date", fetchStart)
           .lte("attendance_date", endIso)
           .order("attendance_date", { ascending: false })
@@ -223,6 +232,7 @@ export function createAnalyticsCentre(ctx) {
           .select(
             "id,student_id,class_id,subject,academic_year,term,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,entered_by,created_at,updated_at"
           )
+          .eq("school_id", c.profile.school_id)
           .order("updated_at", { ascending: false })
       );
       return { results: res.rows, truncated: res.truncated };
@@ -237,22 +247,23 @@ export function createAnalyticsCentre(ctx) {
         c.db
           .from("student_guardians")
           .select("id,student_id,date_of_birth,guardian_name,guardian_email,guardian_phone,guardian_user_id")
+          .eq("school_id", c.profile.school_id)
           .order("guardian_name")
       );
       return { guardians: res.rows, truncated: res.truncated };
     });
   }
 
-  async function loadFeeRecordsDomain(c, academicYear) {
+  async function loadFeeRecordsDomain(c) {
     if (!c.perms.canFeeRecords) return { feeRecords: [], truncated: false };
-    const key = `${c.profile.school_id}|${academicYear}`;
+    const key = `${c.profile.school_id}|all`;
     return store.getOrLoad("fees", key, async () => {
       const res = await fetchAllRows(() =>
         c.db
           .from("school_fee_records")
           .select("id,student_id,academic_year,term,amount_due,amount_paid,payment_status,updated_at")
           .eq("school_id", c.profile.school_id)
-          .eq("academic_year", academicYear)
+          .order("updated_at", { ascending: false })
       );
       return { feeRecords: res.rows, truncated: res.truncated };
     });
@@ -348,6 +359,7 @@ export function createAnalyticsCentre(ctx) {
         c.db
           .from("school_conversations")
           .select("id,subject,conversation_type,student_id,updated_at")
+          .eq("school_id", c.profile.school_id)
           .order("updated_at", { ascending: false })
       , { maxRows: 2000 });
       const convIds = convRes.rows.map((x) => x.id);
@@ -1772,6 +1784,8 @@ export function createAnalyticsCentre(ctx) {
     store.clear();
     state.activeSection = "overview";
     state.classId = "";
+    state.academicYear = "";
+    state.termSynced = false;
     state.lastExport = null;
   }
 

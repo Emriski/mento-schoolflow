@@ -12,7 +12,12 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "dist");
-const PORT = Number(process.env.PORT) || 3000;
+const requestedPort = Number(process.env.PORT);
+const nginxPort = Number(process.env.NGINX_PORT);
+const PORT =
+  Number.isFinite(requestedPort) && requestedPort > 0 && requestedPort !== nginxPort
+    ? requestedPort
+    : Number(process.env.DEFAULT_APP_PORT) || 3000;
 const HOST = "0.0.0.0";
 
 const MIME_TYPES = {
@@ -47,8 +52,37 @@ function resolveFilePath(urlPathname) {
   return fullPath;
 }
 
-const server = http.createServer(async (req, res) => {
-  const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+const server = http.createServer((req, res) => {
+  handleRequest(req, res).catch((err) => {
+    console.error("[SchoolFlow server] Unhandled request error:", err?.message || err);
+    if (!res.headersSent) {
+      try {
+        sendJson(res, 500, { error: "Internal server error." });
+      } catch {
+        res.destroy();
+      }
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
+});
+
+async function handleRequest(req, res) {
+  let reqUrl;
+  try {
+    const rawHost = String(req.headers.host || "localhost").split(",")[0].trim() || "localhost";
+    reqUrl = new URL(req.url || "/", `http://${rawHost}`);
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Bad Request");
+    return;
+  }
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, { "Cache-Control": "no-store" });
+    res.end();
+    return;
+  }
 
   if (reqUrl.pathname.startsWith("/api/")) {
     if (reqUrl.pathname === "/api/config/features") {
@@ -107,8 +141,39 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Not Found");
   }
+}
+
+server.on("clientError", (err, socket) => {
+  if (err?.code === "ECONNRESET" || !socket.writable) return;
+  socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
+});
+
+let listenRetries = 0;
+server.on("error", (err) => {
+  if (err?.code === "EADDRINUSE" && listenRetries < 8) {
+    listenRetries += 1;
+    setTimeout(() => {
+      server.listen(PORT, HOST);
+    }, 300);
+    return;
+  }
+  console.error("[SchoolFlow server] Server error:", err?.message || err);
+  process.exit(1);
 });
 
 server.listen(PORT, HOST, () => {
   console.log(`SchoolFlow server listening on http://${HOST}:${PORT}`);
 });
+
+function shutdown() {
+  if (typeof server.closeIdleConnections === "function") {
+    server.closeIdleConnections();
+  }
+  if (typeof server.closeAllConnections === "function") {
+    server.closeAllConnections();
+  }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 500).unref();
+}
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);

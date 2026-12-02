@@ -133,7 +133,7 @@ function renderGlobalSearch(query){
  if(['admin','head_teacher'].includes(profile?.role)){
   guardians.filter(g=>(g.guardian_name||'').toLowerCase().includes(q)||(g.guardian_phone||'').toLowerCase().includes(q)||(g.guardian_email||'').toLowerCase().includes(q)).slice(0,4).forEach(g=>{
    const st=students.find(s=>s.id===g.student_id);
-   items.push({type:'Guardian'+(st?' · '+st.full_name:''),label:(g.guardian_name||'Guardian')+(g.guardian_phone?' · '+g.guardian_phone:''),action:'guardian',id:g.id||g.student_id});
+   items.push({type:'Guardian'+(st?' · '+st.full_name:''),label:(g.guardian_name||'Guardian')+(g.guardian_phone?' · '+g.guardian_phone:''),action:'guardian',id:g.student_id});
   });
  }
  classes.filter(c=>c.name?.toLowerCase().includes(q)).slice(0,4).forEach(c=>{
@@ -154,7 +154,7 @@ $('globalSearchResults')?.addEventListener('click',async e=>{
  if($('globalSearchInput'))$('globalSearchInput').value='';
  if(action==='tab'){setTab(id);return}
  if(action==='student'){setTab('classes');if(typeof openStudentProfile==='function')await openStudentProfile(id);return}
- if(action==='guardian'){setTab('parents');const g=guardians.find(x=>x.id===id||x.student_id===id);if(g&&typeof selectGuardianForEditing==='function'){selectGuardianForEditing(g);$('parentLinkEmail')?.focus();}return}
+ if(action==='guardian'){setTab('parents');const g=guardians.find(x=>x.student_id===id);if(g&&typeof selectGuardianForEditing==='function'){selectGuardianForEditing(g);$('parentLinkEmail')?.focus();}return}
  if(action==='class'){setTab('classes');if($('directoryClass')){$('directoryClass').value=id;renderStudentDirectory()}return}
  if(action==='staff'){setTab('staff');return}
 });
@@ -443,7 +443,7 @@ async function loadOverviewAnalytics(){
  const [sessRes,convRes,guardRes,resultsRes,feesRes]=await Promise.allSettled([
   db.from('attendance_sessions').select('id,attendance_date,class_id,status,submitted_at,classes(name)').eq('school_id',activeSchoolId).gte('attendance_date',fromIso).order('attendance_date',{ascending:false}).limit(300),
   db.from('school_conversations').select('id,subject,conversation_type,updated_at').eq('school_id',activeSchoolId).order('updated_at',{ascending:false}).limit(6),
-  canViewGuardians?fetchAllRows(()=>db.from('student_guardians').select('id,student_id,guardian_user_id,guardian_email').eq('school_id',activeSchoolId).order('id')):Promise.resolve({rows:null}),
+  canViewGuardians?fetchAllRows(()=>db.from('student_guardians').select('student_id,guardian_user_id,guardian_email').eq('school_id',activeSchoolId).order('student_id')):Promise.resolve({rows:null}),
   db.from('student_results').select('id,student_id,class_id,subject,academic_year,term,total_score,total_max,percentage,grade,updated_at').eq('school_id',activeSchoolId).order('updated_at',{ascending:false}).limit(1500),
   isAdmin?fetchAllRows(()=>db.from('school_fee_records').select('id,student_id,academic_year,term,amount_due,amount_paid,payment_status,note,updated_at').eq('school_id',activeSchoolId).order('id')):Promise.resolve({rows:null})
  ]);
@@ -1081,7 +1081,7 @@ async function loadStaff(){
 
 async function loadGuardians(){
  if(!['admin','head_teacher'].includes(profile?.role)){guardians=[];return []}
- const {rows}=await fetchAllRows(()=>db.from('student_guardians').select('id,school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id,created_at').eq('school_id',profile.school_id).order('guardian_name').order('id'));
+ const {rows}=await fetchAllRows(()=>db.from('student_guardians').select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id,created_at').eq('school_id',profile.school_id).order('guardian_name').order('student_id'));
  guardians=rows||[];
  return guardians;
 }
@@ -1134,7 +1134,7 @@ function parentLinkMessage(t,type=''){
 
 function selectGuardianForEditing(guardian){
  if(!guardian)return;
- if($('parentLinkGuardianId'))$('parentLinkGuardianId').value=guardian.id||'';
+ if($('parentLinkGuardianId'))$('parentLinkGuardianId').value=guardian.student_id||'';
  if($('parentLinkStudent'))$('parentLinkStudent').value=guardian.student_id||'';
  if($('parentLinkEmail'))$('parentLinkEmail').value=guardian.guardian_email||'';
  const st=students.find(s=>s.id===guardian.student_id);
@@ -1158,7 +1158,7 @@ function syncGuardianSelectionFromStudent(studentId){
  if(matches.length===1){
   selectGuardianForEditing(matches[0]);
  }else if(matches.length>1){
-  const existing=hiddenId?.value?matches.find(g=>g.id===hiddenId.value):null;
+  const existing=hiddenId?.value?matches.find(g=>g.student_id===hiddenId.value):null;
   if(existing){
    selectGuardianForEditing(existing);
   }else{
@@ -1176,7 +1176,7 @@ function syncGuardianSelectionFromStudent(studentId){
 function resolveSelectedGuardianRecord(studentId){
  const selectedId=$('parentLinkGuardianId')?.value||'';
  if(selectedId){
-  const byId=guardians.find(g=>g.id===selectedId&&g.student_id===studentId);
+  const byId=guardians.find(g=>g.student_id===selectedId&&g.student_id===studentId);
   if(byId)return byId;
  }
  const matches=guardians.filter(g=>g.student_id===studentId);
@@ -1240,7 +1240,7 @@ function renderParentLinks(){
   const isLinked=Boolean(g.guardian_user_id);
   const badge=isLinked?'Parent account linked':hasEmail?'Email saved · ready to invite':'Email needed';
   const studentLine=(st?.full_name||'Student record')+(st?.student_code?' · '+st.student_code:'')+(cl?' · '+cl.name:'');
-  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong> <small class="muted">· Guardian of '+esc(studentLine)+'</small><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+'</small><br><span class="status">'+esc(badge)+'</span></div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(isAdmin?'<button type="button" class="secondary btn-sm" data-parent-select="'+esc(g.id)+'">'+(hasEmail?'Edit email':'Add email')+'</button>':'')+(isAdmin&&hasEmail&&!isLinked?'<button type="button" class="btn-sm" data-parent-invite="'+esc(g.id)+'">Invite parent</button>':'')+(st?'<button type="button" class="secondary btn-sm" data-parent-view-student="'+esc(st.id)+'">View student</button>':'')+'</div></div>';
+  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong> <small class="muted">· Guardian of '+esc(studentLine)+'</small><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+'</small><br><span class="status">'+esc(badge)+'</span></div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(isAdmin?'<button type="button" class="secondary btn-sm" data-parent-select="'+esc(g.student_id)+'">'+(hasEmail?'Edit email':'Add email')+'</button>':'')+(isAdmin&&hasEmail&&!isLinked?'<button type="button" class="btn-sm" data-parent-invite="'+esc(g.student_id)+'">Invite parent</button>':'')+(st?'<button type="button" class="secondary btn-sm" data-parent-view-student="'+esc(st.id)+'">View student</button>':'')+'</div></div>';
  }).join('')||'<p class="muted">'+(total?'No guardian records match your current search or filter.':'No guardian records found for this school.')+'</p>';
  analyticsCentre.renderModuleStrips('parents',{guardianRows:guardians});
 }
@@ -1268,9 +1268,9 @@ async function sendParentInviteFlow({studentId,email,guardianRecord}){
  }
  const storedEmail=String(target.guardian_email||'').trim().toLowerCase();
  if(storedEmail!==cleanEmail){
-  const {data:updated,error:updErr}=await db.from('student_guardians').update({guardian_email:cleanEmail}).eq('id',target.id).eq('school_id',profile.school_id).select('id,school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id,created_at').single();
+  const {data:updated,error:updErr}=await db.from('student_guardians').update({guardian_email:cleanEmail}).eq('student_id',target.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id,created_at').single();
   if(updErr)throw updErr;
-  guardians=guardians.map(g=>g.id===updated.id?updated:g);
+  guardians=guardians.map(g=>g.student_id===updated.student_id?updated:g);
  }
  const {data:emailData,error:emailError}=await db.functions.invoke('schoolflow-send-invite-email',{body:{email:cleanEmail,role:'parent',student_id:studentId}});
  if(emailError)throw new Error(emailError.message||'The parent invitation could not be sent.');
@@ -1284,7 +1284,7 @@ async function sendParentInviteFlow({studentId,email,guardianRecord}){
 $('parentLinksList')?.addEventListener('click',async e=>{
  const selectBtn=e.target.closest('[data-parent-select]');
  if(selectBtn){
-  const g=guardians.find(x=>x.id===selectBtn.dataset.parentSelect);
+  const g=guardians.find(x=>x.student_id===selectBtn.dataset.parentSelect);
   if(g){
    selectGuardianForEditing(g);
    parentLinkMessage('');
@@ -1295,7 +1295,7 @@ $('parentLinksList')?.addEventListener('click',async e=>{
  }
  const inviteBtn=e.target.closest('[data-parent-invite]');
  if(inviteBtn){
-  const g=guardians.find(x=>x.id===inviteBtn.dataset.parentInvite);
+  const g=guardians.find(x=>x.student_id===inviteBtn.dataset.parentInvite);
   if(!g)return;
   selectGuardianForEditing(g);
   inviteBtn.disabled=true;
@@ -1328,9 +1328,9 @@ $('saveGuardianEmail')?.addEventListener('click',async()=>{
   if(target.guardian_user_id&&prevEmail&&prevEmail!==email){
    if(!confirm('This guardian already has a linked parent account ('+prevEmail+'). Update the stored guardian email to '+email+'? The existing linked user ID will remain unchanged until re-linked.'))return;
   }
-  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('id',target.id).eq('school_id',profile.school_id).select('id,school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id,created_at').single();
+  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('student_id',target.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id,created_at').single();
   if(error)throw error;
-  guardians=guardians.map(g=>g.id===data.id?data:g);
+  guardians=guardians.map(g=>g.student_id===data.student_id?data:g);
   selectGuardianForEditing(data);
   parentLinkMessage('Guardian email saved for '+(data.guardian_name||'guardian')+'. You can now send a parent invitation using this email.','success');
   renderParentLinks();
@@ -2387,14 +2387,14 @@ function renderStudentProfileGuardians(studentId){
  box.innerHTML='<div class="row-tight" style="justify-content:space-between;margin-bottom:8px"><h4 style="margin:0">Parents &amp; guardians</h4><span class="status">'+gs.length+(gs.length===1?' guardian':' guardians')+'</span></div>'+(gs.length
   ?gs.map(g=>{
    const badge=g.guardian_user_id?'Parent account linked':g.guardian_email?'Email saved · ready to invite':'Email needed';
-   return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+'</small>'+(g.date_of_birth?'<br><small>Student DOB: '+esc(g.date_of_birth)+'</small>':'')+'<br><span class="status">'+esc(badge)+'</span></div><button type="button" class="secondary btn-sm" data-profile-manage-guardian="'+esc(g.id)+'">Manage in Parents &amp; guardians</button></div>';
+   return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+'</small>'+(g.date_of_birth?'<br><small>Student DOB: '+esc(g.date_of_birth)+'</small>':'')+'<br><span class="status">'+esc(badge)+'</span></div><button type="button" class="secondary btn-sm" data-profile-manage-guardian="'+esc(g.student_id)+'">Manage in Parents &amp; guardians</button></div>';
   }).join('')
   :'<p class="muted">No guardian record is attached to this student yet.</p>');
 }
 $('studentProfileGuardians')?.addEventListener('click',e=>{
  const btn=e.target.closest('[data-profile-manage-guardian]');
  if(!btn)return;
- const g=guardians.find(x=>x.id===btn.dataset.profileManageGuardian);
+ const g=guardians.find(x=>x.student_id===btn.dataset.profileManageGuardian);
  setTab('parents');
  if(g){
   selectGuardianForEditing(g);

@@ -47,8 +47,46 @@ setAiAuthTokenProvider(getStaffAccessToken);
 setMapsAuthTokenProvider(getStaffAccessToken);
 const $=id=>document.getElementById(id);
 let user=null,profile=null,classes=[],students=[],staff=[],guardians=[],invitations=[],marks={},reportRows=[],activeTab='overview',recoveryMode=false;
-let attendanceHistorySessions=[],attendanceHistoryCounts=new Map();
+let attendanceHistorySessions=[],attendanceHistoryCounts=new Map(),attendanceHistoryRecordsBySession=new Map(),studentPreviousAttendance=new Map(),expandedHistorySessions=new Set(),attendanceHistoryError='',lastWorkspaceError=null;
+let attendanceViewMode='register',histAttendanceLens='classes',histAttendanceRange='all',expandedHistoricalStudents=new Set();
 const staffPortalRedirectUrl=()=>new URL('portal.html',window.location.origin).href;
+function hasDebugQueryFlag(){try{const p=new URLSearchParams(window.location.search);return p.get('debug')==='1'||p.get('debug')==='true'}catch(_e){return false}}
+function getSupabaseProjectRef(){try{return new URL(SUPABASE_URL).hostname.split('.')[0]||''}catch(_e){return ''}}
+function logAuthSessionMetadata(stage,{session=null,authUser=null,profileRecord=null,profileError=null}={}){
+ try{
+  const activeUser=authUser||session?.user||user||null;
+  const activeProfile=profileRecord!==undefined?profileRecord:profile;
+  const appMetaSchoolId=activeUser?.app_metadata?.school_id??null;
+  const userMetaSchoolId=activeUser?.user_metadata?.school_id??null;
+  const profileSchoolId=activeProfile?.school_id??null;
+  const payload={
+   stage,
+   timestamp:new Date().toISOString(),
+   user_id:activeUser?.id||null,
+   email:activeUser?.email||null,
+   email_confirmed:Boolean(activeUser?.email_confirmed_at||activeUser?.confirmed_at),
+   profile_role:activeProfile?.role||null,
+   profile_school_id:profileSchoolId,
+   app_metadata_school_id:appMetaSchoolId,
+   user_metadata_school_id:userMetaSchoolId,
+   supabase_project_ref:getSupabaseProjectRef(),
+   session_expires_at:session?.expires_at?new Date(session.expires_at*1000).toISOString():null,
+   ...(profileError?{profile_error:profileError}:{})
+  };
+  console.info('[SchoolFlow Auth]',stage,payload);
+  if(stage==='profile_loaded'){
+   if(profileError){
+    console.warn('[SchoolFlow Auth] Profile lookup error:',profileError);
+   }else if(!activeProfile){
+    console.warn('[SchoolFlow Auth] No staff profile found for authenticated user:',payload.user_id);
+   }else if(!profileSchoolId){
+    console.warn('[SchoolFlow Auth] Authenticated staff profile has no school_id assigned!',payload);
+   }else if((appMetaSchoolId&&appMetaSchoolId!==profileSchoolId)||(userMetaSchoolId&&userMetaSchoolId!==profileSchoolId)){
+    console.warn('[SchoolFlow Auth] school_id mismatch between profile and JWT/user metadata:',payload);
+   }
+  }
+ }catch(_e){}
+}
 async function applyStaffFeatureFlags(){
  const flags=await fetchFeatureFlags();
  const inApp=Boolean(user&&profile&&!$('appView')?.classList.contains('hidden'));
@@ -66,11 +104,11 @@ async function applyStaffFeatureFlags(){
 const today=()=>{const d=new Date();return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')};
 $('registerDate').value=today();const monthAgo=new Date();monthAgo.setDate(monthAgo.getDate()-29);$('reportFrom').value=[monthAgo.getFullYear(),String(monthAgo.getMonth()+1).padStart(2,'0'),String(monthAgo.getDate()).padStart(2,'0')].join('-');$('reportTo').value=today();
 function msg(text,type=''){const el=$('message');el.textContent=text;el.className='message'+(type?' '+type:'');el.classList.remove('hidden');}
-function workspaceLoadFailed(error){show('authView');msg('Your sign-in is still active, but SchoolFlow could not finish loading your workspace. '+(error?.message||String(error))+' You can retry without signing in again.','error');$('retryWorkspaceBtn').classList.remove('hidden')}
-$('retryWorkspaceBtn').addEventListener('click',async()=>{const b=$('retryWorkspaceBtn');b.disabled=true;b.textContent='Retrying…';try{if(!user){const {data:{session},error}=await db.auth.getSession();if(error)throw error;if(!session)throw new Error('Your session has expired. Please sign in again.');user=session.user;}await loadProfile();b.classList.add('hidden');b.textContent='Retry loading workspace';}catch(error){workspaceLoadFailed(error)}finally{b.disabled=false}});
+function workspaceLoadFailed(error){lastWorkspaceError=error?.message||String(error);show('authView');msg('Your sign-in is still active, but SchoolFlow could not finish loading your workspace. '+lastWorkspaceError+' You can retry without signing in again.','error');$('retryWorkspaceBtn').classList.remove('hidden');$('sessionDebugBtn')?.classList.toggle('hidden',!(user&&(profile?.role==='admin'||hasDebugQueryFlag())))}
+$('retryWorkspaceBtn').addEventListener('click',async()=>{const b=$('retryWorkspaceBtn');b.disabled=true;b.textContent='Retrying…';try{let activeSession=null;const {data:{session},error}=await db.auth.getSession();if(error)throw error;if(!session)throw new Error('Your session has expired. Please sign in again.');activeSession=session;user=session.user;await loadProfile(activeSession);b.classList.add('hidden');b.textContent='Retry loading workspace';}catch(error){workspaceLoadFailed(error)}finally{b.disabled=false}});
 function clearMsg(){$('message').classList.add('hidden')}
 function busy(form,on){form.querySelectorAll('button').forEach(b=>b.disabled=on)}
-const TAB_LABELS={overview:'Dashboard',analytics:'Analytics Centre',attendance:'Attendance',admissions:'Admissions',intake:'My Class Intake',classes:'Classes & Students',results:'Results & Report Cards',fees:'Fees & Payments',staff:'Staff & Invitations',parents:'Parent Accounts',messages:'Messages',reports:'Reports',finance:'Finance Ledger'};
+const TAB_LABELS={overview:'Dashboard',analytics:'Analytics Centre',attendance:'Attendance',admissions:'Admissions',intake:'My Class Intake',classes:'Classes & Students',results:'Results & Report Cards',fees:'Fees & Payments',staff:'Staff & Invitations',parents:'Parent Accounts',messages:'Messages',reports:'Reports',finance:'Finance Ledger',billing:'Subscription & Billing'};
 const mobileMq=window.matchMedia('(max-width: 900px)');
 const isMobileViewport=()=>mobileMq.matches;
 function closeMobileSidebar(){
@@ -108,15 +146,79 @@ mobileMq.addEventListener?.('change',e=>{if(!e.matches)closeMobileSidebar()});
 $('topMessagesBtn')?.addEventListener('click',()=>setTab('messages'));
 $('topNotificationsBtn')?.addEventListener('click',()=>setTab(['admin','head_teacher'].includes(profile?.role)?'admissions':'reports'));
 
+function getTeacherAssignedClasses(){
+ if(profile?.role!=='teacher')return classes;
+ return classes.filter(c=>c.teacher_id===user?.id);
+}
+function getSearchableStudents(){
+ if(profile?.role==='teacher'){
+  const assignedIds=new Set(getTeacherAssignedClasses().map(c=>c.id));
+  return students.filter(s=>assignedIds.has(s.class_id));
+ }
+ return students;
+}
+function syncStudentSearchScopeUi(){
+ const globalInput=$('globalSearchInput');
+ const dirInput=$('studentSearch');
+ const isTeacher=profile?.role==='teacher';
+ const assigned=getTeacherAssignedClasses();
+ const classLabel=assigned.length?assigned.map(c=>c.name).join(', '):'your assigned class';
+ if(globalInput){
+  globalInput.placeholder=isTeacher
+   ?('Search students in '+classLabel+'… (Ctrl+K)')
+   :'Search any student in the school… (Ctrl+K)';
+ }
+ if(dirInput){
+  dirInput.placeholder=isTeacher
+   ?('Search student name or ID in '+classLabel)
+   :'Search any student name, admission ID, class, or guardian';
+ }
+}
+let globalSearchFocusIdx=-1;
 function closeGlobalSearch(){
+ globalSearchFocusIdx=-1;
  $('globalSearchResults')?.classList.add('hidden');
 }
 function renderGlobalSearch(query){
  const box=$('globalSearchResults');
  if(!box)return;
  const q=String(query||'').trim().toLowerCase();
- if(!q){box.classList.add('hidden');box.innerHTML='';return}
+ if(!q){globalSearchFocusIdx=-1;box.classList.add('hidden');box.innerHTML='';return}
+ const isTeacher=profile?.role==='teacher';
+ const searchableStudents=getSearchableStudents();
+ const assignedClasses=getTeacherAssignedClasses();
+ const guardiansByStudent=new Map();
+ if(!isTeacher){
+  for(const g of guardians){
+   if(!guardiansByStudent.has(g.student_id))guardiansByStudent.set(g.student_id,[]);
+   guardiansByStudent.get(g.student_id).push(g);
+  }
+ }
  const items=[];
+ searchableStudents.filter(s=>{
+  const cl=classes.find(c=>c.id===s.class_id);
+  const gs=guardiansByStudent.get(s.id)||[];
+  const hay=[s.full_name,s.student_code,cl?.name,...gs.flatMap(g=>[g.guardian_name,g.guardian_phone,g.guardian_email])].filter(Boolean).join(' ').toLowerCase();
+  return hay.includes(q);
+ }).slice(0,8).forEach(s=>{
+  const cl=classes.find(c=>c.id===s.class_id);
+  const stateTag=s.active===false?' · Archived':((s.admission_status||'admitted')==='pending'?' · Pending':'');
+  items.push({type:'Student'+(cl?' · '+cl.name:'')+stateTag,label:s.full_name+(s.student_code?' ('+s.student_code+')':''),action:'student',id:s.id});
+ });
+ if(['admin','head_teacher'].includes(profile?.role)){
+  guardians.filter(g=>(g.guardian_name||'').toLowerCase().includes(q)||(g.guardian_phone||'').toLowerCase().includes(q)||(g.guardian_email||'').toLowerCase().includes(q)).slice(0,4).forEach(g=>{
+   const st=students.find(s=>s.id===g.student_id);
+   items.push({type:'Guardian'+(st?' · '+st.full_name:''),label:(g.guardian_name||'Guardian')+(g.guardian_phone?' · '+g.guardian_phone:''),action:'guardian',id:g.student_id});
+  });
+ }
+ assignedClasses.filter(c=>c.name?.toLowerCase().includes(q)).slice(0,4).forEach(c=>{
+  items.push({type:'Class',label:c.name,action:'class',id:c.id});
+ });
+ if(!isTeacher){
+  staff.filter(p=>p.full_name?.toLowerCase().includes(q)).slice(0,4).forEach(p=>{
+   items.push({type:(p.role||'staff').replace('_',' '),label:p.full_name,action:'staff',id:p.id});
+  });
+ }
  const visibleTabs=Object.keys(TAB_LABELS).filter(t=>{
   const btn=document.querySelector('#staffSidebar [data-tab="'+t+'"]');
   return btn&&!btn.classList.contains('hidden');
@@ -126,27 +228,47 @@ function renderGlobalSearch(query){
    items.push({type:'Section',label:TAB_LABELS[t],action:'tab',id:t});
   }
  });
- students.filter(s=>s.full_name?.toLowerCase().includes(q)||(s.student_code||'').toLowerCase().includes(q)).slice(0,5).forEach(s=>{
-  const cl=classes.find(c=>c.id===s.class_id);
-  items.push({type:'Student'+(cl?' · '+cl.name:''),label:s.full_name+(s.student_code?' ('+s.student_code+')':''),action:'student',id:s.id});
- });
- if(['admin','head_teacher'].includes(profile?.role)){
-  guardians.filter(g=>(g.guardian_name||'').toLowerCase().includes(q)||(g.guardian_phone||'').toLowerCase().includes(q)||(g.guardian_email||'').toLowerCase().includes(q)).slice(0,4).forEach(g=>{
-   const st=students.find(s=>s.id===g.student_id);
-   items.push({type:'Guardian'+(st?' · '+st.full_name:''),label:(g.guardian_name||'Guardian')+(g.guardian_phone?' · '+g.guardian_phone:''),action:'guardian',id:g.student_id});
-  });
- }
- classes.filter(c=>c.name?.toLowerCase().includes(q)).slice(0,4).forEach(c=>{
-  items.push({type:'Class',label:c.name,action:'class',id:c.id});
- });
- staff.filter(p=>p.full_name?.toLowerCase().includes(q)).slice(0,4).forEach(p=>{
-  items.push({type:(p.role||'staff').replace('_',' '),label:p.full_name,action:'staff',id:p.id});
- });
- box.innerHTML=items.length?items.slice(0,10).map(item=>'<button type="button" class="search-result-item" role="option" data-search-action="'+esc(item.action)+'" data-search-id="'+esc(item.id)+'"><span>'+esc(item.label)+'</span><span class="search-result-type">'+esc(item.type)+'</span></button>').join(''):'<div class="search-empty">No matching students, guardians, classes, staff, or sections.</div>';
+ const scopeCaption=isTeacher
+  ?('Class scope · '+(assignedClasses.length?assignedClasses.map(c=>c.name).join(', '):'Assigned class')+' ('+searchableStudents.length+' students)')
+  :('School-wide search · '+searchableStudents.length+' students');
+ globalSearchFocusIdx=-1;
+ box.innerHTML='<div class="sf-search-scope-head"><span>'+esc(scopeCaption)+'</span><span>Esc to close</span></div>'
+  +(items.length
+   ?items.slice(0,12).map(item=>'<button type="button" class="search-result-item" role="option" data-search-action="'+esc(item.action)+'" data-search-id="'+esc(item.id)+'"><span>'+esc(item.label)+'</span><span class="search-result-type">'+esc(item.type)+'</span></button>').join('')
+   :'<div class="search-empty">No matching '+(isTeacher?'students in your class':'students, guardians, classes, or staff')+' for "'+esc(query.trim())+'".</div>');
  box.classList.remove('hidden');
 }
 $('globalSearchInput')?.addEventListener('input',e=>renderGlobalSearch(e.target.value));
 $('globalSearchInput')?.addEventListener('focus',e=>{if(e.target.value.trim())renderGlobalSearch(e.target.value)});
+$('globalSearchInput')?.addEventListener('keydown',e=>{
+ const box=$('globalSearchResults');
+ if(!box||box.classList.contains('hidden'))return;
+ const opts=Array.from(box.querySelectorAll('.search-result-item'));
+ if(e.key==='Escape'){closeGlobalSearch();return}
+ if(!opts.length)return;
+ if(e.key==='ArrowDown'){
+  e.preventDefault();
+  globalSearchFocusIdx=(globalSearchFocusIdx+1)%opts.length;
+  opts.forEach((el,i)=>el.classList.toggle('is-focused',i===globalSearchFocusIdx));
+ }else if(e.key==='ArrowUp'){
+  e.preventDefault();
+  globalSearchFocusIdx=(globalSearchFocusIdx-1+opts.length)%opts.length;
+  opts.forEach((el,i)=>el.classList.toggle('is-focused',i===globalSearchFocusIdx));
+ }else if(e.key==='Enter'&&globalSearchFocusIdx>=0&&opts[globalSearchFocusIdx]){
+  e.preventDefault();
+  opts[globalSearchFocusIdx].click();
+ }
+});
+document.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&String(e.key||'').toLowerCase()==='k'){
+  const inp=$('globalSearchInput');
+  if(inp&&!$('topSearchWrap')?.classList.contains('hidden')){
+   e.preventDefault();
+   inp.focus();
+   inp.select();
+  }
+ }
+});
 $('globalSearchResults')?.addEventListener('click',async e=>{
  const btn=e.target.closest('[data-search-action]');if(!btn)return;
  const action=btn.dataset.searchAction,id=btn.dataset.searchId;
@@ -193,12 +315,13 @@ function show(view){
  const inApp=view==='appView';
  const signedIn=view!=='authView';
  document.body.classList.toggle('workspace-active',inApp);
- ['authView','setupView','appView'].forEach(id=>$(id).classList.toggle('hidden',id!==view));
+ ['authView','setupView','appView','subscriptionLockoutView'].forEach(id=>$(id)?.classList.toggle('hidden',id!==view));
  $('signOutBtn').classList.toggle('hidden',!signedIn);
  $('mobileMenuBtn')?.classList.toggle('hidden',!inApp);
  $('activeSectionCrumb')?.classList.toggle('hidden',!inApp||activeTab==='overview');
  $('topSearchWrap')?.classList.toggle('hidden',!inApp);
  $('quickAddBtn')?.classList.toggle('hidden',!inApp);
+ $('sessionDebugBtn')?.classList.toggle('hidden',!(signedIn&&(profile?.role==='admin'||hasDebugQueryFlag())));
  $('topNotificationsBtn')?.classList.toggle('hidden',!inApp);
  $('topMessagesBtn')?.classList.toggle('hidden',!inApp);
  $('topUserProfile')?.classList.toggle('hidden',!signedIn);
@@ -213,12 +336,13 @@ function show(view){
    $('voiceAttendance')?.classList.add('hidden');
    closeMobileSidebar();
    if(typeof closeQuickAddModal==='function')closeQuickAddModal(true);
+   if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();
   }else{
    applyStaffFeatureFlags().catch(()=>{});
   }
 }
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function setTab(tab){activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','classes','staff','parents','reports','messages','finance'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'&&['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'))}
+function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','classes','staff','parents','reports','messages','finance','billing'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'&&['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'))}
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
 
 let staffActiveConversation=null,staffChatChannel=null,staffPendingMessageId=null;
@@ -314,6 +438,16 @@ function resetWorkspaceState(){
  invitations=[];
  attendanceHistorySessions=[];
  attendanceHistoryCounts=new Map();
+ attendanceHistoryRecordsBySession=new Map();
+ studentPreviousAttendance=new Map();
+ expandedHistorySessions=new Set();
+ expandedHistoricalStudents=new Set();
+ attendanceHistoryError='';
+ if(typeof billingState!=='undefined')billingState=null;
+ if($('subscriptionBanner'))$('subscriptionBanner').classList.add('hidden');
+ if($('registerStudentSearch'))$('registerStudentSearch').value='';
+ if(typeof setAttendanceViewMode==='function')setAttendanceViewMode('register',{skipLoad:true});
+ if(typeof closeAttStatusOverlay==='function')closeAttStatusOverlay();
  resultRecords=[];
  activeResultId=null;
  overviewState.sessions=[];
@@ -970,7 +1104,7 @@ async function loadFinanceAudit(){
 $('financeGrantForm').addEventListener('submit',async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button[type=submit]');b.disabled=true;try{const {error}=await db.from('school_finance_permissions').insert({school_id:profile.school_id,user_id:$('financeGrantStaff').value,permission_key:$('financeGrantPermission').value,granted_by:user.id});if(error)throw error;financeMsg('Finance permission granted.','success');await refreshFinanceAccess();await loadFinanceAudit()}catch(err){financeMsg(err.message||'Could not grant permission.','error')}finally{b.disabled=false}});
 $('financeGrantRows').addEventListener('click',async e=>{const b=e.target.closest('[data-revoke-finance]');if(!b)return;const reason=prompt('Reason for revoking this finance permission:');if(reason===null)return;b.disabled=true;try{const {error}=await db.rpc('schoolflow_revoke_finance_permission',{p_permission_id:b.dataset.revokeFinance,p_reason:reason||null});if(error)throw error;financeMsg('Finance permission revoked.','success');await refreshFinanceAccess();await loadFinanceAudit()}catch(err){financeMsg(err.message||'Could not revoke access.','error')}finally{b.disabled=false}});
 
-async function loadProfile(){msg('Credentials accepted. Checking your account role…');const {data,error}=await db.from('profiles').select('id,school_id,full_name,role').eq('id',user.id).maybeSingle();if(error)throw new Error('Profile lookup failed: '+error.message);profile=data;if(!profile){const guardian=await db.from('student_guardians').select('student_id').eq('guardian_user_id',user.id).limit(1);if(guardian.error)throw new Error('Account role lookup failed: '+guardian.error.message);if(guardian.data?.length){await db.auth.signOut();user=null;show('authView');msg('This account is registered as a parent. Please sign in through the Parents Portal.','error');return}show('setupView');$('setupFullName').value=user.user_metadata?.full_name||'';clearMsg();return}if(!['admin','head_teacher','teacher'].includes(profile.role)){await db.auth.signOut();user=null;profile=null;show('authView');msg('This account does not have a staff role. Please use the portal assigned to your account.','error');return}await loadWorkspace();await refreshFinanceAccess()}
+async function loadProfile(authSession=null){msg('Credentials accepted. Checking your account role…');const {data,error}=await db.from('profiles').select('id,school_id,full_name,role').eq('id',user.id).maybeSingle();if(error){logAuthSessionMetadata('profile_loaded',{session:authSession,authUser:user,profileRecord:null,profileError:error.message});throw new Error('Profile lookup failed: '+error.message)}profile=data;logAuthSessionMetadata('profile_loaded',{session:authSession,authUser:user,profileRecord:profile});if(!profile){const guardian=await db.from('student_guardians').select('student_id').eq('guardian_user_id',user.id).limit(1);if(guardian.error)throw new Error('Account role lookup failed: '+guardian.error.message);if(guardian.data?.length){await db.auth.signOut();user=null;show('authView');msg('This account is registered as a parent. Please sign in through the Parents Portal.','error');return}show('setupView');$('setupFullName').value=user.user_metadata?.full_name||'';clearMsg();return}if(!['admin','head_teacher','teacher'].includes(profile.role)){await db.auth.signOut();user=null;profile=null;show('authView');msg('This account does not have a staff role. Please use the portal assigned to your account.','error');return}await loadWorkspace();await refreshFinanceAccess()}
 async function workspaceStep(label,task){msg('Signed in. '+label+'…');try{return await task()}catch(error){throw new Error(label+' failed: '+(error?.message||String(error)))}}
 async function loadWorkspace(){
  if(!user||!profile){show('authView');throw new Error('Your staff profile could not be loaded. Please sign in again.')}
@@ -992,6 +1126,8 @@ async function loadWorkspace(){
  document.querySelector('[data-tab="parents"]').classList.toggle('hidden',!canManageLeadership);
  $('classCreateArea').classList.toggle('hidden',!canManageLeadership);
  $('studentForm').classList.toggle('hidden',profile.role!=='admin');
+ $('studentCsvImportSection')?.classList.toggle('hidden',profile.role!=='admin');
+ $('bulkFeeDetails')?.classList.toggle('hidden',profile.role!=='admin');
  $('inviteForm').classList.toggle('hidden',!canManageLeadership);
  $('inviteRole').querySelector('option[value="admin"]').disabled=profile.role!=='admin';
  $('inviteRole').querySelector('option[value="parent"]').disabled=profile.role!=='admin';
@@ -1016,8 +1152,18 @@ async function loadWorkspace(){
  }
  if(profile.role==='admin')await workspaceStep('Loading fee records',loadFeeRecords);
  if(typeof staffAssistant!=='undefined')staffAssistant.refreshPrompts();
- setTab('overview');
- msg('You are signed in. Your school workspace is ready.','success');
+ if(typeof syncReportTemplateUi==='function')syncReportTemplateUi();
+ syncStudentSearchScopeUi();
+ lastWorkspaceError=null;
+ $('sessionDebugBtn')?.classList.toggle('hidden',!(profile?.role==='admin'||hasDebugQueryFlag()));
+ await loadBillingStatus({checkReturnRef:true}).catch(()=>{});
+ if(!billingState?.subscription?.isLocked){
+  setTab('overview');
+  msg('You are signed in. Your school workspace is ready.','success');
+ }
+ if(hasDebugQueryFlag()&&typeof openSessionDebugModal==='function'){
+  openSessionDebugModal().catch(()=>{});
+ }
 }
 
 async function loadClasses(){
@@ -1052,7 +1198,29 @@ async function loadClasses(){
   $('attendanceHistoryClass').innerHTML='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
   if(prevHistClass&&classes.some(c=>c.id===prevHistClass))$('attendanceHistoryClass').value=prevHistClass;
  }
+ if($('histAttClass')){
+  const prevHistCls=$('histAttClass').value;
+  $('histAttClass').innerHTML='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+  if(activeProfile.role==='teacher'){
+   $('histAttClass').value=classes.find(c=>c.teacher_id===user.id)?.id||'';
+   $('histAttClass').disabled=true;
+  }else{
+   $('histAttClass').disabled=false;
+   if(prevHistCls&&classes.some(c=>c.id===prevHistCls))$('histAttClass').value=prevHistCls;
+  }
+ }
  if($('mapClassFilter'))$('mapClassFilter').innerHTML='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+ if($('studentCsvDefaultClass')){
+  const prevCsvClass=$('studentCsvDefaultClass').value;
+  $('studentCsvDefaultClass').innerHTML='<option value="">Require class_name in CSV</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+  if(prevCsvClass&&classes.some(c=>c.id===prevCsvClass))$('studentCsvDefaultClass').value=prevCsvClass;
+ }
+ if($('bulkFeeClass')){
+  const prevBulkClass=$('bulkFeeClass').value;
+  $('bulkFeeClass').innerHTML='<option value="all">All active classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+  if(prevBulkClass&&(prevBulkClass==='all'||classes.some(c=>c.id===prevBulkClass)))$('bulkFeeClass').value=prevBulkClass;
+  if(typeof updateBulkFeePreview==='function')updateBulkFeePreview();
+ }
  if(activeProfile.role==='teacher'){
   $('registerClass').value=classes.find(c=>c.teacher_id===user.id)?.id||'';
   $('registerClass').disabled=true;
@@ -1066,9 +1234,21 @@ async function loadStudents(){
  const {rows}=await fetchAllRows(()=>db.from('students').select('id,full_name,student_code,class_id,active,created_at,admission_date,admission_status').eq('school_id',profile.school_id).order('full_name').order('id'));
  students=rows||[];
  const prevDirClass=$('directoryClass').value;
- $('directoryClass').innerHTML='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
- if(prevDirClass&&classes.some(c=>c.id===prevDirClass))$('directoryClass').value=prevDirClass;
- if($('mapPinStudent'))$('mapPinStudent').innerHTML='<option value="">Choose a student to pin</option>'+students.filter(s=>s.active!==false).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.full_name)+(s.student_code?' · '+esc(s.student_code):'')+'</option>').join('');
+ const isTeacher=profile?.role==='teacher';
+ const assignedClasses=getTeacherAssignedClasses();
+ if(isTeacher){
+  $('directoryClass').innerHTML=assignedClasses.length
+   ?assignedClasses.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('')
+   :'<option value="">No class assigned yet</option>';
+  $('directoryClass').value=assignedClasses[0]?.id||'';
+  $('directoryClass').disabled=assignedClasses.length<=1;
+ }else{
+  $('directoryClass').disabled=false;
+  $('directoryClass').innerHTML='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+  if(prevDirClass&&classes.some(c=>c.id===prevDirClass))$('directoryClass').value=prevDirClass;
+ }
+ if($('mapPinStudent'))$('mapPinStudent').innerHTML='<option value="">Choose a student to pin</option>'+getSearchableStudents().filter(s=>s.active!==false).map(s=>'<option value="'+esc(s.id)+'">'+esc(s.full_name)+(s.student_code?' · '+esc(s.student_code):'')+'</option>').join('');
+ syncStudentSearchScopeUi();
  renderStudentDirectory();
  if(typeof syncCatchmentMapData==='function')syncCatchmentMapData();
 }
@@ -1081,7 +1261,7 @@ async function loadStaff(){
 
 async function loadGuardians(){
  if(!['admin','head_teacher'].includes(profile?.role)){guardians=[];return []}
- const {rows}=await fetchAllRows(()=>db.from('student_guardians').select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id,created_at').eq('school_id',profile.school_id).order('guardian_name').order('student_id'));
+ const {rows}=await fetchAllRows(()=>db.from('student_guardians').select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').eq('school_id',profile.school_id).order('guardian_name').order('student_id'));
  guardians=rows||[];
  return guardians;
 }
@@ -1240,7 +1420,10 @@ function renderParentLinks(){
   const isLinked=Boolean(g.guardian_user_id);
   const badge=isLinked?'Parent account linked':hasEmail?'Email saved · ready to invite':'Email needed';
   const studentLine=(st?.full_name||'Student record')+(st?.student_code?' · '+st.student_code:'')+(cl?' · '+cl.name:'');
-  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong> <small class="muted">· Guardian of '+esc(studentLine)+'</small><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+'</small><br><span class="status">'+esc(badge)+'</span></div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(isAdmin?'<button type="button" class="secondary btn-sm" data-parent-select="'+esc(g.student_id)+'">'+(hasEmail?'Edit email':'Add email')+'</button>':'')+(isAdmin&&hasEmail&&!isLinked?'<button type="button" class="btn-sm" data-parent-invite="'+esc(g.student_id)+'">Invite parent</button>':'')+(st?'<button type="button" class="secondary btn-sm" data-parent-view-student="'+esc(st.id)+'">View student</button>':'')+'</div></div>';
+  const inlineEmailForm=isAdmin&&!hasEmail
+   ?'<form class="sf-inline-email-form" data-quick-email-form="'+esc(g.student_id)+'"><input type="email" name="email" required placeholder="Enter parent email…" aria-label="Guardian email for '+esc(g.guardian_name||'guardian')+'"><button type="submit" class="btn-sm">Save email</button></form>'
+   :'';
+  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong> <small class="muted">· Guardian of '+esc(studentLine)+'</small><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+'</small><br><span class="status">'+esc(badge)+'</span>'+inlineEmailForm+'</div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(isAdmin?'<button type="button" class="secondary btn-sm" data-parent-select="'+esc(g.student_id)+'">'+(hasEmail?'Edit email':'Select')+'</button>':'')+(isAdmin&&hasEmail&&!isLinked?'<button type="button" class="btn-sm" data-parent-invite="'+esc(g.student_id)+'">Invite parent</button>':'')+'<button type="button" class="secondary btn-sm" data-parent-whatsapp="'+esc(g.student_id)+'">Copy WhatsApp msg</button>'+(st?'<button type="button" class="secondary btn-sm" data-parent-view-student="'+esc(st.id)+'">View student</button>':'')+'</div></div>';
  }).join('')||'<p class="muted">'+(total?'No guardian records match your current search or filter.':'No guardian records found for this school.')+'</p>';
  analyticsCentre.renderModuleStrips('parents',{guardianRows:guardians});
 }
@@ -1268,7 +1451,7 @@ async function sendParentInviteFlow({studentId,email,guardianRecord}){
  }
  const storedEmail=String(target.guardian_email||'').trim().toLowerCase();
  if(storedEmail!==cleanEmail){
-  const {data:updated,error:updErr}=await db.from('student_guardians').update({guardian_email:cleanEmail}).eq('student_id',target.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id,created_at').single();
+  const {data:updated,error:updErr}=await db.from('student_guardians').update({guardian_email:cleanEmail}).eq('student_id',target.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
   if(updErr)throw updErr;
   guardians=guardians.map(g=>g.student_id===updated.student_id?updated:g);
  }
@@ -1313,6 +1496,40 @@ $('parentLinksList')?.addEventListener('click',async e=>{
  if(viewBtn){
   setTab('classes');
   await openStudentProfile(viewBtn.dataset.parentViewStudent);
+  return;
+ }
+ const waBtn=e.target.closest('[data-parent-whatsapp]');
+ if(waBtn){
+  const g=guardians.find(x=>x.student_id===waBtn.dataset.parentWhatsapp);
+  if(g&&typeof copyParentWhatsappMessage==='function')await copyParentWhatsappMessage(g);
+ }
+});
+
+$('parentLinksList')?.addEventListener('submit',async e=>{
+ const form=e.target.closest('form[data-quick-email-form]');
+ if(!form)return;
+ e.preventDefault();
+ if(profile?.role!=='admin'){parentLinkMessage('Only the school administrator can update guardian contact details.','error');return}
+ const g=guardians.find(x=>x.student_id===form.dataset.quickEmailForm);
+ if(!g)return;
+ const input=form.querySelector('input[name="email"]');
+ const btn=form.querySelector('button[type="submit"]');
+ const email=String(input?.value||'').trim().toLowerCase();
+ if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){parentLinkMessage('Enter a valid guardian email address.','error');input?.focus();return}
+ if(btn)btn.disabled=true;
+ try{
+  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('student_id',g.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
+  if(error)throw error;
+  guardians=guardians.map(item=>item.student_id===data.student_id?data:item);
+  selectGuardianForEditing(data);
+  parentLinkMessage('Saved email '+email+' for '+(data.guardian_name||'guardian')+'. Click "Invite parent" whenever you are ready to send their Parent Portal invitation.','success');
+  renderParentLinks();
+  renderStudentDirectory();
+  refreshParentInviteStudents();
+ }catch(err){
+  parentLinkMessage(err.message||'Could not save guardian email.','error');
+ }finally{
+  if(btn)btn.disabled=false;
  }
 });
 
@@ -1328,7 +1545,7 @@ $('saveGuardianEmail')?.addEventListener('click',async()=>{
   if(target.guardian_user_id&&prevEmail&&prevEmail!==email){
    if(!confirm('This guardian already has a linked parent account ('+prevEmail+'). Update the stored guardian email to '+email+'? The existing linked user ID will remain unchanged until re-linked.'))return;
   }
-  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('student_id',target.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id,created_at').single();
+  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('student_id',target.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
   if(error)throw error;
   guardians=guardians.map(g=>g.student_id===data.student_id?data:g);
   selectGuardianForEditing(data);
@@ -1460,12 +1677,12 @@ function renderFeePaymentHistory(){
  }
  const feeById=new Map(feeRecords.map(r=>[r.id,r]));
  const studentById=new Map(students.map(s=>[s.id,s]));
- box.innerHTML='<div class="table-wrap"><table class="report-table"><thead><tr><th>Date</th><th>Student</th><th>Year / term</th><th>Amount</th><th>Method</th><th>Reference</th><th>Note</th><th>Status</th></tr></thead><tbody>'+feePayments.map(p=>{
+ box.innerHTML='<div class="table-wrap"><table class="report-table"><thead><tr><th>Date</th><th>Student</th><th>Year / term</th><th>Amount</th><th>Method</th><th>Reference</th><th>Note</th><th>Status</th><th>Receipt</th></tr></thead><tbody>'+feePayments.map(p=>{
   const fee=feeById.get(p.fee_record_id)||{};
   const student=studentById.get(fee.student_id);
   const when=p.paid_at?new Date(p.paid_at).toLocaleString('en-GB'):'—';
   const noteText=p.reversal_reason?('Reversed: '+p.reversal_reason):(p.note||'—');
-  return '<tr><td>'+esc(when)+'</td><td>'+esc(student?.full_name||'Student')+'</td><td>'+esc((fee.academic_year||'—')+' · '+(fee.term||'—'))+'</td><td>'+esc(money(p.amount))+'</td><td>'+esc(String(p.payment_method||'other').replaceAll('_',' '))+'</td><td>'+esc(p.reference||'—')+'</td><td>'+esc(noteText)+'</td><td><span class="status">'+esc(p.status||'posted')+'</span></td></tr>';
+  return '<tr><td>'+esc(when)+'</td><td>'+esc(student?.full_name||'Student')+'</td><td>'+esc((fee.academic_year||'—')+' · '+(fee.term||'—'))+'</td><td>'+esc(money(p.amount))+'</td><td>'+esc(String(p.payment_method||'other').replaceAll('_',' '))+'</td><td>'+esc(p.reference||'—')+'</td><td>'+esc(noteText)+'</td><td><span class="status">'+esc(p.status||'posted')+'</span></td><td><button type="button" class="secondary btn-sm" data-print-payment="'+esc(p.id)+'">Receipt</button></td></tr>';
  }).join('')+'</tbody></table></div>';
 }
 
@@ -1548,8 +1765,9 @@ function renderFees(){
   const editYear=x.record?.academic_year||fallbackYear;
   const editTerm=x.record?.term||fallbackTerm;
   const statusLabel=x.status==='part_payment'?'Part payment':x.status==='paid'?'Paid':'Unpaid';
-  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(x.student.full_name)+'</strong> <small class="muted">· '+esc(periodTag)+'</small><br><small>'+esc(x.student.student_code||'No student ID')+' · '+esc(clsName)+'</small><br><small>Due: '+(x.record?esc(money(x.due)):'Not set')+' · Paid: '+esc(money(x.paid))+' · Balance: '+(x.record?esc(money(x.balance)):'Not set')+'</small><br><span class="status">'+esc(statusLabel)+'</span>'+(x.record?.note?'<br><small>Note: '+esc(x.record.note)+'</small>':'')+'</div><button type="button" class="secondary" data-fee-edit="'+esc(x.student.id)+'" data-fee-year="'+esc(editYear)+'" data-fee-term="'+esc(editTerm)+'" data-fee-due="'+(x.record?esc(String(x.due)):'')+'" data-fee-paid="'+esc(String(x.paid))+'" data-fee-note="'+esc(x.record?.note||'')+'">Record / update</button></div>';
+  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(x.student.full_name)+'</strong> <small class="muted">· '+esc(periodTag)+'</small><br><small>'+esc(x.student.student_code||'No student ID')+' · '+esc(clsName)+'</small><br><small>Due: '+(x.record?esc(money(x.due)):'Not set')+' · Paid: '+esc(money(x.paid))+' · Balance: '+(x.record?esc(money(x.balance)):'Not set')+'</small><br><span class="status">'+esc(statusLabel)+'</span>'+(x.record?.note?'<br><small>Note: '+esc(x.record.note)+'</small>':'')+'</div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(x.record?'<button type="button" class="secondary btn-sm" data-print-statement="'+esc(x.record.id)+'">Statement</button>':'')+'<button type="button" class="secondary" data-fee-edit="'+esc(x.student.id)+'" data-fee-year="'+esc(editYear)+'" data-fee-term="'+esc(editTerm)+'" data-fee-due="'+(x.record?esc(String(x.due)):'')+'" data-fee-paid="'+esc(String(x.paid))+'" data-fee-note="'+esc(x.record?.note||'')+'">Record / update</button></div></div>';
  }).join('')||'<p class="muted">No students or fee records match this filter.</p>';
+ if(typeof updateBulkFeePreview==='function')updateBulkFeePreview();
  analyticsCentre.renderModuleStrips('fees',{filteredRows:matchingRecords});
 }
 
@@ -1563,7 +1781,13 @@ $('feeAutoFilterNotice')?.addEventListener('click',e=>{
 $('feeFilterYear')?.addEventListener('change',renderFees);
 ['feeFilterTerm','feeFilterStatus'].forEach(id=>$(id)?.addEventListener('change',renderFees));
 $('feeSearch')?.addEventListener('input',renderFees);
+$('feePaymentHistory')?.addEventListener('click',e=>{
+ const pBtn=e.target.closest('button[data-print-payment]');
+ if(pBtn&&typeof openFeeReceiptModal==='function')openFeeReceiptModal({paymentId:pBtn.dataset.printPayment});
+});
 $('feeList')?.addEventListener('click',e=>{
+ const stBtn=e.target.closest('button[data-print-statement]');
+ if(stBtn&&typeof openFeeReceiptModal==='function'){openFeeReceiptModal({feeRecordId:stBtn.dataset.printStatement});return}
  const b=e.target.closest('button[data-fee-edit]');if(!b)return;
  $('feeStudent').value=b.dataset.feeEdit;
  $('feeAcademicYear').value=b.dataset.feeYear||currentAcademicYear();
@@ -1658,10 +1882,12 @@ function renderStudentDirectory(){
  const q=$('studentSearch').value.trim().toLowerCase(),classId=$('directoryClass').value;
  const statusEl=$('directoryStatus');
  let status=statusEl.value;
- const activeCount=students.filter(s=>s.active!==false&&(s.admission_status||'admitted')==='admitted').length;
- const pendingCount=students.filter(s=>(s.admission_status||'admitted')==='pending').length;
- const archivedCount=students.filter(s=>(s.admission_status||'admitted')!=='pending'&&(s.active===false||(s.admission_status||'admitted')==='rejected')).length;
- if(status==='active'&&!q&&!classId&&activeCount===0&&students.length>0){
+ const scopedStudents=getSearchableStudents();
+ const isTeacher=profile?.role==='teacher';
+ const activeCount=scopedStudents.filter(s=>s.active!==false&&(s.admission_status||'admitted')==='admitted').length;
+ const pendingCount=scopedStudents.filter(s=>(s.admission_status||'admitted')==='pending').length;
+ const archivedCount=scopedStudents.filter(s=>(s.admission_status||'admitted')!=='pending'&&(s.active===false||(s.admission_status||'admitted')==='rejected')).length;
+ if(status==='active'&&!q&&!classId&&activeCount===0&&scopedStudents.length>0){
   status='all';
   statusEl.value='all';
  }
@@ -1670,28 +1896,30 @@ function renderStudentDirectory(){
   if(!guardiansByStudent.has(g.student_id))guardiansByStudent.set(g.student_id,[]);
   guardiansByStudent.get(g.student_id).push(g);
  }
- const rows=students.filter(s=>{
+ const rows=scopedStudents.filter(s=>{
   const adm=s.admission_status||'admitted';
   if(classId&&s.class_id!==classId)return false;
   if(status==='active'&&!(s.active!==false&&adm==='admitted'))return false;
   if(status==='pending'&&adm!=='pending')return false;
   if(status==='inactive'&&!(adm!=='pending'&&(s.active===false||adm==='rejected')))return false;
   if(q){
+   const cl=classes.find(c=>c.id===s.class_id);
    const gs=guardiansByStudent.get(s.id)||[];
-   const hay=[s.full_name,s.student_code,...gs.flatMap(g=>[g.guardian_name,g.guardian_phone,g.guardian_email])].filter(Boolean).join(' ').toLowerCase();
+   const hay=[s.full_name,s.student_code,cl?.name,...gs.flatMap(g=>[g.guardian_name,g.guardian_phone,g.guardian_email])].filter(Boolean).join(' ').toLowerCase();
    if(!hay.includes(q))return false;
   }
   return true;
  });
- $('studentCount').textContent=rows.length===students.length?(rows.length+' students'):(rows.length+' of '+students.length+' students');
+ const scopeWord=isTeacher?'in your class':'in school';
+ $('studentCount').textContent=rows.length===scopedStudents.length?(rows.length+' students '+scopeWord):(rows.length+' of '+scopedStudents.length+' students '+scopeWord);
  const notice=$('studentDirectoryNotice');
  if(notice){
-  if(students.length>0&&(pendingCount>0||archivedCount>0||rows.length<students.length)){
+  if(scopedStudents.length>0&&(pendingCount>0||archivedCount>0||rows.length<scopedStudents.length)){
    const parts=[];
    if(activeCount)parts.push(activeCount+' active');
    if(pendingCount)parts.push(pendingCount+' pending admission');
    if(archivedCount)parts.push(archivedCount+' archived/rejected');
-   notice.textContent='School total: '+students.length+' students ('+parts.join(' · ')+').'+(status!=='all'&&rows.length<students.length?' Switch Enrollment status to "All students" to view every record.':'');
+   notice.textContent=(isTeacher?'Class total: ':'School total: ')+scopedStudents.length+' students ('+parts.join(' · ')+').'+(status!=='all'&&rows.length<scopedStudents.length?' Switch Enrollment status to "All students" to view every record.':'');
    notice.classList.remove('hidden');
   }else{
    notice.classList.add('hidden');
@@ -1767,7 +1995,24 @@ $('resultForm').addEventListener('submit',async e=>{
   clearResultForm();msg('Subject result saved successfully.','success');
  }catch(err){msg(err.message||'Could not save the result.','error')}finally{busy(form,false)}
 });
+let activeReportCardContext=null;
+$('exportClassResultsCsv')?.addEventListener('click',()=>{
+ if(!resultRecords.length){msg('No subject results are loaded for this class, year, and term yet.','error');return}
+ const classId=$('resultClass')?.value||'';
+ const clsName=classes.find(c=>c.id===classId)?.name||'Class';
+ const year=$('resultYear')?.value.trim()||'';
+ const term=$('resultTerm')?.value||'';
+ const studentMap=new Map(students.map(s=>[s.id,s]));
+ const rows=resultRecords.map(r=>{
+  const st=studentMap.get(r.student_id);
+  return [st?.full_name||'Student',st?.student_code||'',clsName,year,term,r.subject||'',r.ca_score??'',r.ca_max??'',r.exam_score??'',r.exam_max??'',r.total_score??'',r.total_max??'',r.percentage??'',r.grade||'',r.remarks||''];
+ });
+ downloadCsv('results-'+slugifyFilename(clsName+'-'+year+'-'+term)+'.csv',['Student Name','Student ID','Class','Academic Year','Term','Subject','CA Score','CA Max','Exam Score','Exam Max','Total Score','Total Max','Percentage','Grade','Remarks'],rows);
+ msg('Exported '+rows.length+' class result records to CSV.','success');
+});
 $('generateCard').addEventListener('click',async()=>{
+ const btn=$('generateCard');
+ btn.disabled=true;
  try{
   const studentId=$('cardStudent').value,year=$('cardYear').value.trim(),term=$('cardTerm').value;
   if(!studentId||!year)throw new Error('Choose a student and academic year first.');
@@ -1775,16 +2020,52 @@ $('generateCard').addEventListener('click',async()=>{
   const {data,error}=await db.from('student_results').select('subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks').eq('school_id',profile.school_id).eq('student_id',studentId).eq('academic_year',year).eq('term',term).order('subject');
   if(error)throw error;if(!data?.length)throw new Error('No results found for this student, academic year and term.');
   const {data:school}=await db.from('schools').select('name').eq('id',profile.school_id).maybeSingle();schoolDisplayName=school?.name||'SchoolFlow';
-  const sum=data.reduce((a,r)=>a+Number(r.percentage||0),0),average=sum/data.length,overall=average>=70?'A':average>=60?'B':average>=50?'C':average>=45?'D':average>=40?'E':'F';
+  let classStats=null;
+  if(s.class_id){
+   const {data:classResults}=await db.from('student_results').select('student_id,percentage').eq('school_id',profile.school_id).eq('class_id',s.class_id).eq('academic_year',year).eq('term',term);
+   if(Array.isArray(classResults)&&classResults.length){
+    const byStudent=new Map();
+    for(const row of classResults){
+     const bucket=byStudent.get(row.student_id)||{sum:0,count:0};
+     bucket.sum+=Number(row.percentage||0);
+     bucket.count++;
+     byStudent.set(row.student_id,bucket);
+    }
+    const ranked=[...byStudent.entries()].map(([id,b])=>({id,avg:b.count?b.sum/b.count:0})).sort((a,b)=>b.avg-a.avg);
+    const rankIdx=ranked.findIndex(x=>x.id===studentId);
+    const classAvg=ranked.reduce((acc,x)=>acc+x.avg,0)/ranked.length;
+    classStats={position:rankIdx>=0?rankIdx+1:null,totalStudents:ranked.length,classAverage:classAvg};
+   }
+  }
+  let attendanceSummary=null;
+  try{
+   const {data:attRows}=await db.from('attendance_records').select('status,attendance_sessions!inner(school_id)').eq('student_id',studentId).eq('attendance_sessions.school_id',profile.school_id);
+   if(Array.isArray(attRows)&&attRows.length){
+    const summary={total:attRows.length,present:0,late:0,absent:0};
+    for(const r of attRows){
+     if(r.status==='present')summary.present++;
+     else if(r.status==='late')summary.late++;
+     else if(r.status==='absent')summary.absent++;
+    }
+    attendanceSummary=summary;
+   }
+  }catch(_e){}
   const cls=classes.find(c=>c.id===s.class_id)?.name||'Class';
-  const html='<div class="report-card"><div style="text-align:center;border-bottom:2px solid #292267;padding-bottom:14px;margin-bottom:18px"><h1 style="margin:0;color:#292267">'+esc(schoolDisplayName)+'</h1><h2 style="margin:8px 0 0">STUDENT REPORT CARD</h2><p style="margin:6px 0 0">'+esc(year)+' · '+esc(term)+'</p></div><div class="grid" style="margin-bottom:18px"><div><strong>Student:</strong> '+esc(s.full_name)+'</div><div><strong>Class:</strong> '+esc(cls)+'</div><div><strong>Student ID:</strong> '+esc(s.student_code||'Not assigned')+'</div><div><strong>Subjects recorded:</strong> '+data.length+'</div></div><table class="report-table" style="width:100%;border-collapse:collapse"><thead><tr><th>Subject</th><th>CA</th><th>Exam</th><th>Total</th><th>%</th><th>Grade</th></tr></thead><tbody>'+data.map(r=>'<tr><td>'+esc(r.subject)+'</td><td>'+esc(r.ca_score)+'/'+esc(r.ca_max)+'</td><td>'+esc(r.exam_score)+'/'+esc(r.exam_max)+'</td><td>'+esc(r.total_score)+'/'+esc(r.total_max)+'</td><td>'+esc(r.percentage)+'%</td><td>'+esc(r.grade)+'</td></tr>').join('')+'</tbody></table><div class="report-kpis" style="margin-top:18px"><div class="report-kpi">Average<strong>'+average.toFixed(1)+'%</strong></div><div class="report-kpi">Overall grade<strong>'+overall+'</strong></div></div><h3 style="margin-top:22px">Teacher&#39;s remarks</h3>'+data.filter(r=>r.remarks).map(r=>'<p><strong>'+esc(r.subject)+':</strong> '+esc(r.remarks)+'</p>').join('')+'<div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:48px"><div style="border-top:1px solid #777;padding-top:8px">Class teacher signature</div><div style="border-top:1px solid #777;padding-top:8px">Headteacher signature</div></div><p style="font-size:11px;color:#777;margin-top:22px">Grading scale used: A 70%+, B 60%+, C 50%+, D 45%+, E 40%+, F below 40%.</p></div>';
-  $('reportCardPreview').innerHTML=html;$('printReportCard').classList.remove('hidden');$('printReportCard').dataset.html=html;$('reportCardPreview').scrollIntoView({behavior:'smooth',block:'start'});
+  activeReportCardContext={student:s,className:cls,year,term,rows:data,schoolName:schoolDisplayName,classStats,attendanceSummary};
+  if(typeof renderActiveReportCard==='function'){
+   renderActiveReportCard({scroll:true});
+  }
  }catch(err){msg(err.message||'Could not generate report card.','error')}
+ finally{btn.disabled=false}
 });
 $('printReportCard').addEventListener('click',()=>{
- const html=$('printReportCard').dataset.html;if(!html){msg('Generate a report card first.','error');return}
- const w=window.open('','_blank');if(!w){msg('Allow pop-ups to print the report card.','error');return}
- w.document.write('<!doctype html><html><head><title>Student Report Card</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font-family:Arial,sans-serif;color:#222;padding:24px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.report-table th,.report-table td{border:1px solid #ddd;padding:8px;text-align:left;font-size:12px}.report-kpis{display:flex;gap:14px}.report-kpi{border:1px solid #ddd;padding:12px;flex:1}.report-kpi strong{display:block;font-size:22px;margin-top:5px}@media print{body{padding:0}}</style></head><body>'+html+'</body></html>');w.document.close();w.focus();setTimeout(()=>w.print(),300);
+ const html=$('printReportCard').dataset.html;
+ if(!html){msg('Generate a report card first.','error');return}
+ const css=typeof getReportCardPrintCss==='function'?getReportCardPrintCss():'';
+ const title=(activeReportCardContext?.student?.full_name||'Student')+' — Report Card';
+ if(typeof printHtmlViaHiddenFrame==='function'){
+  printHtmlViaHiddenFrame(title,html,css);
+ }
 });
 
 function renderStaff(){
@@ -1812,24 +2093,204 @@ function teardownAllAttendanceRealtime(){
  teardownStaffAttendanceRealtime();
  teardownProfileAttendanceRealtime();
 }
+function getRegisterDisplayStudents(classId=$('registerClass')?.value||''){
+ const base=getRegisterStudents(classId);
+ const seen=new Set(base.map(s=>s.id));
+ const extra=[];
+ for(const sid of Object.keys(marks)){
+  if(seen.has(sid))continue;
+  seen.add(sid);
+  const found=students.find(s=>s.id===sid);
+  if(found)extra.push({...found,_outsideActiveClass:true});
+  else extra.push({id:sid,full_name:'Student record ('+sid.slice(0,8)+')',student_code:'',class_id:classId,active:false,_outsideActiveClass:true});
+ }
+ return [...base,...extra];
+}
+
+function formatAttStatusLabel(status){
+ if(status==='present')return 'Present';
+ if(status==='late')return 'Late';
+ if(status==='absent')return 'Absent';
+ return 'Unmarked';
+}
+
+function buildAttStatusControlsHtml({studentId,status,isSaving,sessionId=''}){
+ const safeStatus=['present','late','absent'].includes(status)?status:'unmarked';
+ const label=isSaving?'Saving…':formatAttStatusLabel(safeStatus);
+ const sessAttr=sessionId?(' data-att-session="'+esc(sessionId)+'"'):'';
+ return '<div class="sf-att-status-cell">'
+  +'<div class="sf-att-dropdown-wrap">'
+  +'<button type="button" class="sf-att-status-trigger is-'+safeStatus+'" data-att-overlay-trigger="'+esc(studentId)+'"'+sessAttr+' data-att-current="'+safeStatus+'" aria-haspopup="menu" aria-expanded="false"'+(isSaving?' disabled':'')+'>'
+  +'<span style="display:inline-flex;align-items:center;gap:7px"><span class="sf-att-dot is-'+safeStatus+'" aria-hidden="true"></span><span>'+esc(label)+'</span></span>'
+  +'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
+  +'</button>'
+  +'</div>'
+  +'<div class="sf-att-quick-bar" role="group" aria-label="Quick attendance status">'
+  +[['present','P'],['late','L'],['absent','A']].map(([v,short])=>'<button type="button" class="sf-att-quick-btn is-'+v+(safeStatus===v?' selected':'')+'" data-student="'+esc(studentId)+'"'+sessAttr+' data-status="'+v+'" title="Mark '+formatAttStatusLabel(v)+'"'+(isSaving?' disabled':'')+'>'+short+'</button>').join('')
+  +'</div>'
+  +'</div>';
+}
+
+let activeAttOverlayCtx=null;
+function ensureAttStatusOverlay(){
+ let el=document.getElementById('sf-att-status-overlay');
+ if(el)return el;
+ el=document.createElement('div');
+ el.id='sf-att-status-overlay';
+ el.className='sf-att-overlay hidden';
+ el.setAttribute('role','menu');
+ el.setAttribute('aria-label','Update student attendance status');
+ document.body.appendChild(el);
+ el.addEventListener('click',async e=>{
+  const opt=e.target.closest('[data-att-pick]');
+  if(!opt||!activeAttOverlayCtx)return;
+  const pick=opt.dataset.attPick;
+  const {studentId,sessionId}=activeAttOverlayCtx;
+  closeAttStatusOverlay();
+  if(sessionId){
+   if(pick==='clear')await clearHistoricalAttendanceMark(sessionId,studentId);
+   else await saveHistoricalAttendanceMark(sessionId,studentId,pick);
+  }else{
+   if(pick==='clear')await clearSingleAttendanceMark(studentId);
+   else await saveSingleAttendanceMark(studentId,pick);
+  }
+ });
+ return el;
+}
+
+function closeAttStatusOverlay(){
+ const el=document.getElementById('sf-att-status-overlay');
+ if(el)el.classList.add('hidden');
+ if(activeAttOverlayCtx?.trigger){
+  activeAttOverlayCtx.trigger.setAttribute('aria-expanded','false');
+ }
+ activeAttOverlayCtx=null;
+}
+
+function openAttStatusOverlay(trigger){
+ const studentId=trigger.dataset.attOverlayTrigger;
+ const sessionId=trigger.dataset.attSession||'';
+ const current=trigger.dataset.attCurrent||'unmarked';
+ if(activeAttOverlayCtx&&activeAttOverlayCtx.trigger===trigger){
+  closeAttStatusOverlay();
+  return;
+ }
+ closeAttStatusOverlay();
+ const el=ensureAttStatusOverlay();
+ activeAttOverlayCtx={trigger,studentId,sessionId,current};
+ trigger.setAttribute('aria-expanded','true');
+ el.innerHTML=[
+  ['present','Present'],
+  ['late','Late'],
+  ['absent','Absent']
+ ].map(([v,lbl])=>'<button type="button" class="sf-att-overlay-option'+(current===v?' is-active':'')+'" role="menuitemradio" aria-checked="'+String(current===v)+'" data-att-pick="'+v+'"><span style="display:inline-flex;align-items:center;gap:8px"><span class="sf-att-dot is-'+v+'" aria-hidden="true"></span><span>'+lbl+'</span></span>'+(current===v?'<span aria-hidden="true">✓</span>':'')+'</button>').join('')
+  +(current!=='unmarked'?'<button type="button" class="sf-att-overlay-option is-clear" role="menuitem" data-att-pick="clear"><span>Clear mark</span></button>':'');
+ el.classList.remove('hidden');
+ const rect=trigger.getBoundingClientRect();
+ const menuHeight=el.offsetHeight||164;
+ const menuWidth=el.offsetWidth||180;
+ const spaceBelow=window.innerHeight-rect.bottom;
+ const top=spaceBelow<menuHeight+12&&rect.top>menuHeight+12?(rect.top-menuHeight-6):(rect.bottom+6);
+ const left=Math.max(8,Math.min(rect.left,window.innerWidth-menuWidth-8));
+ el.style.top=Math.round(top)+'px';
+ el.style.left=Math.round(left)+'px';
+}
+
+document.addEventListener('click',e=>{
+ if(!activeAttOverlayCtx)return;
+ if(e.target.closest('#sf-att-status-overlay')||e.target.closest('[data-att-overlay-trigger]'))return;
+ closeAttStatusOverlay();
+});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&activeAttOverlayCtx){e.preventDefault();closeAttStatusOverlay()}
+});
+window.addEventListener('scroll',()=>{if(activeAttOverlayCtx)closeAttStatusOverlay()},true);
+window.addEventListener('resize',()=>{if(activeAttOverlayCtx)closeAttStatusOverlay()});
+
+function renderAttendanceLastSessionBanner(){
+ const banner=$('attendanceLastSessionBanner');
+ if(!banner)return;
+ const classId=$('registerClass')?.value||'';
+ const date=$('registerDate')?.value||'';
+ const markedNow=Object.keys(marks).length;
+ const classById=new Map(classes.map(c=>[c.id,c.name]));
+ const matchingLatest=classId
+  ?(attendanceHistorySessions.find(s=>s.class_id===classId&&String(s.attendance_date||'').slice(0,10)!==date)||attendanceHistorySessions[0])
+  :attendanceHistorySessions[0];
+ if(markedNow===0&&matchingLatest){
+  const latestDate=String(matchingLatest.attendance_date||'').slice(0,10);
+  const latestCls=classById.get(matchingLatest.class_id)||'Class';
+  const c=attendanceHistoryCounts.get(matchingLatest.id)||{total:0};
+  banner.className='message';
+  banner.innerHTML=(classId
+   ?('No attendance has been marked yet for <strong>'+esc(classById.get(classId)||'this class')+'</strong> on <strong>'+esc(date)+'</strong>. ')
+   :('Select a class above to mark today\'s register, or jump straight to a previous saved session. '))
+   +'Most recent saved register: <strong>'+esc(latestCls)+' · '+esc(latestDate)+'</strong> ('+c.total+' marked). '
+   +'<button type="button" class="secondary btn-sm" data-open-latest-att="'+esc(matchingLatest.class_id)+'" data-open-latest-date="'+esc(latestDate)+'" style="margin-left:8px">Open last saved register</button>';
+  banner.classList.remove('hidden');
+ }else{
+  banner.classList.add('hidden');
+  banner.textContent='';
+ }
+}
+
+$('attendanceLastSessionBanner')?.addEventListener('click',async e=>{
+ const btn=e.target.closest('[data-open-latest-att]');
+ if(!btn)return;
+ const targetClass=btn.dataset.openLatestAtt||'';
+ const targetDate=btn.dataset.openLatestDate||'';
+ if(targetClass&&!$('registerClass').disabled)$('registerClass').value=targetClass;
+ if(targetDate)$('registerDate').value=targetDate;
+ marks={};currentRegisterSession=null;
+ try{
+  await loadRegister({refreshHistory:false});
+  renderRegister();
+  renderAttendanceHistory();
+ }catch(err){msg(err.message||'Could not open that saved register.','error')}
+});
+
 function renderRegister(){
- $('registerList').innerHTML='';
+ closeAttStatusOverlay();
+ const host=$('registerList');
+ if(!host)return;
  const classId=$('registerClass').value;
- const list=getRegisterStudents(classId);
+ const list=getRegisterDisplayStudents(classId);
+ const regQuery=String($('registerStudentSearch')?.value||'').trim().toLowerCase();
+ const visibleList=regQuery?list.filter(s=>(s.full_name||'').toLowerCase().includes(regQuery)||(s.student_code||'').toLowerCase().includes(regQuery)):list;
  let presentCount=0,lateCount=0,absentCount=0,markedCount=0;
  list.forEach(s=>{
-  const status=marks[s.id]||'unmarked';
-  if(status==='present'){presentCount++;markedCount++;}
-  else if(status==='late'){lateCount++;markedCount++;}
-  else if(status==='absent'){absentCount++;markedCount++;}
-  const isSaving=pendingStudentMarks.has(s.id);
-  const row=document.createElement('div');
-  row.className='attendance';
-  row.innerHTML='<div><strong>'+esc(s.full_name)+'</strong><br><small>'+esc(s.student_code||'Student record')+'</small></div><div class="choices">'+['present','late','absent'].map(v=>'<button type="button" data-student="'+esc(s.id)+'" data-status="'+v+'" class="'+(status===v?'selected':'')+'"'+(isSaving?' disabled':'')+'>'+v[0].toUpperCase()+v.slice(1)+'</button>').join('')+(status!=='unmarked'?'<button type="button" class="choice-clear" data-clear-student="'+esc(s.id)+'" title="Clear attendance mark"'+(isSaving?' disabled':'')+'>Clear</button>':'')+'</div>';
-  $('registerList').appendChild(row);
+  const st=marks[s.id]||'unmarked';
+  if(st==='present'){presentCount++;markedCount++;}
+  else if(st==='late'){lateCount++;markedCount++;}
+  else if(st==='absent'){absentCount++;markedCount++;}
  });
+ if(!classId){
+  host.innerHTML='<p class="muted" style="padding:14px 4px">Choose a class above to mark attendance, or select any saved session in <strong>Previous attendance sessions</strong> below.</p>';
+ }else if(!list.length){
+  host.innerHTML='<p class="muted" style="padding:14px 4px">No active students are assigned to this class yet.</p>';
+ }else if(!visibleList.length){
+  host.innerHTML='<p class="muted" style="padding:14px 4px">No students in this class match "'+esc($('registerStudentSearch')?.value?.trim()||'')+'".</p>';
+ }else{
+  const rowsHtml=visibleList.map(s=>{
+   const status=marks[s.id]||'unmarked';
+   const isSaving=pendingStudentMarks.has(s.id);
+   const prev=studentPreviousAttendance.get(s.id);
+   const prevHtml=prev
+    ?('<span>Last: <strong>'+esc(formatAttStatusLabel(prev.lastStatus))+'</strong> · '+esc(prev.lastDate)+'</span><span class="sf-att-prev-counts">'+prev.present+'P · '+prev.late+'L · '+prev.absent+'A ('+prev.total+' total)</span><button type="button" class="sf-att-link-btn" data-open-student-history="'+esc(s.id)+'">View full log</button>')
+    :'<span class="muted">No saved history yet</span>';
+   return '<tr>'
+    +'<td><span class="sf-att-student-name">'+esc(s.full_name)+(s._outsideActiveClass?' <small class="muted">(archived / moved)</small>':'')+'</span><span class="sf-att-student-meta">'+esc(s.student_code||'No admission number')+'</span></td>'
+    +'<td class="sf-att-prev-cell">'+prevHtml+'</td>'
+    +'<td>'+buildAttStatusControlsHtml({studentId:s.id,status,isSaving})+'</td>'
+    +'</tr>';
+  }).join('');
+  host.innerHTML='<div class="sf-att-table-wrap"><table class="sf-att-table"><thead><tr><th>Student</th><th>Previous Attendance</th><th>Status (Click to update)</th></tr></thead><tbody>'+rowsHtml+'</tbody></table></div>';
+ }
+ renderAttendanceLastSessionBanner();
+ if(typeof renderSavedDateJumpOptions==='function')renderSavedDateJumpOptions();
  const sessionTag=currentRegisterSession?.status?' · Register '+currentRegisterSession.status:'';
- $('registerSummary').textContent=list.length?(list.length+' students · '+presentCount+' present · '+lateCount+' late · '+absentCount+' absent'+sessionTag):'No students in this class yet.';
+ const filterTag=regQuery?(' · Showing '+visibleList.length+' matching'):'';
+ $('registerSummary').textContent=list.length?(list.length+' students · '+presentCount+' present · '+lateCount+' late · '+absentCount+' absent'+sessionTag+filterTag):'No students in this class yet.';
  $('submitRegister').disabled=!classId||!list.length;
  $('exportRegisterCsv').disabled=!classId||!list.length;
  if($('clearRegisterBtn'))$('clearRegisterBtn').disabled=!classId||(!currentRegisterSession?.id&&markedCount===0);
@@ -2004,8 +2465,46 @@ function subscribeStaffAttendanceRealtime(){
  staffAttendanceChannel=ch.subscribe();
 }
 
+function buildExpandedHistorySessionTableHtml(session){
+ const recMap=attendanceHistoryRecordsBySession.get(session.id)||new Map();
+ const activeInClass=getRegisterStudents(session.class_id);
+ const seen=new Set(activeInClass.map(s=>s.id));
+ const extra=[];
+ for(const [sid] of recMap.entries()){
+  if(seen.has(sid))continue;
+  seen.add(sid);
+  const found=students.find(s=>s.id===sid);
+  if(found)extra.push({...found,_outsideActiveClass:true});
+  else extra.push({id:sid,full_name:'Student record ('+sid.slice(0,8)+')',student_code:'',class_id:session.class_id,active:false,_outsideActiveClass:true});
+ }
+ const list=[...activeInClass,...extra];
+ if(!list.length){
+  return '<p class="muted" style="margin:0">No students found for this class session.</p>';
+ }
+ return '<div class="sf-att-table-wrap"><table class="sf-att-table"><thead><tr><th>Student</th><th>Status (Instant update)</th></tr></thead><tbody>'
+  +list.map(s=>{
+   const rec=recMap.get(s.id);
+   const status=rec?.status||'unmarked';
+   const isSaving=pendingStudentMarks.has(session.id+':'+s.id);
+   return '<tr>'
+    +'<td><span class="sf-att-student-name">'+esc(s.full_name)+(s._outsideActiveClass?' <small class="muted">(archived / moved)</small>':'')+'</span><span class="sf-att-student-meta">'+esc(s.student_code||'No admission number')+'</span></td>'
+    +'<td>'+buildAttStatusControlsHtml({studentId:s.id,status,isSaving,sessionId:session.id})+'</td>'
+    +'</tr>';
+  }).join('')
+  +'</tbody></table></div>';
+}
+
 function renderAttendanceHistory(){
  const box=$('attendanceHistory');if(!box)return;
+ const countBadge=$('attendanceHistoryCount');
+ const totalMarks=[...attendanceHistoryCounts.values()].reduce((acc,c)=>acc+(c.total||0),0);
+ if(countBadge){
+  countBadge.textContent=attendanceHistorySessions.length+' saved '+(attendanceHistorySessions.length===1?'register':'registers')+' · '+totalMarks+' '+(totalMarks===1?'mark':'marks');
+ }
+ if(attendanceHistoryError){
+  box.innerHTML='<div class="message error">Could not load previous attendance sessions: '+esc(attendanceHistoryError)+'</div>';
+  return;
+ }
  const classFilter=$('attendanceHistoryClass')?.value||'';
  const dateFilter=$('attendanceHistoryDate')?.value||'';
  const classById=new Map(classes.map(c=>[c.id,c.name]));
@@ -2019,7 +2518,7 @@ function renderAttendanceHistory(){
  if(!rows.length){
   box.innerHTML=attendanceHistorySessions.length
    ?'<p class="muted">No attendance sessions match this class or date filter. Click <strong>Show all</strong> to see all '+attendanceHistorySessions.length+' saved registers.</p>'
-   :'<p class="muted">No previous attendance sessions have been recorded in this school yet.</p>';
+   :'<p class="muted">No saved attendance sessions were returned for your school yet. Once any student is marked in a class register, the session is saved here automatically across all dates.</p>';
   return;
  }
  box.innerHTML=rows.map(s=>{
@@ -2027,39 +2526,136 @@ function renderAttendanceHistory(){
   const dateStr=String(s.attendance_date||'').slice(0,10);
   const counts=attendanceHistoryCounts.get(s.id)||{total:0,present:0,late:0,absent:0};
   const isOpen=openClass===s.class_id&&openDate===dateStr;
+  const isExpanded=expandedHistorySessions.has(s.id);
   const statusLabel=s.status==='submitted'?'Submitted':'Draft';
   const countLine=counts.total
    ?(counts.total+' marked · '+counts.present+' present · '+counts.late+' late · '+counts.absent+' absent')
    :'0 students marked yet';
-  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(dateStr)+' · '+esc(clsName)+'</strong>'+(isOpen?' <small class="muted">(currently open)</small>':'')+'<br><small>'+esc(countLine)+'</small><br><span class="status">'+esc(statusLabel)+'</span></div><button type="button" class="'+(isOpen?'':'secondary ')+'btn-sm" data-att-history-class="'+esc(s.class_id)+'" data-att-history-date="'+esc(dateStr)+'">'+(isOpen?'Reload register':'Open register')+'</button></div>';
+  return '<div class="sf-att-history-item">'
+   +'<div class="sf-att-history-head">'
+   +'<div style="flex:1;min-width:0"><strong>'+esc(dateStr)+' · '+esc(clsName)+'</strong>'+(isOpen?' <small class="muted">(open above)</small>':'')+'<br><small>'+esc(countLine)+'</small><br><span class="status">'+esc(statusLabel)+'</span></div>'
+   +'<div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'
+   +'<button type="button" class="secondary btn-sm" data-att-history-expand="'+esc(s.id)+'">'+(isExpanded?'Hide students':'View / Edit students')+'</button>'
+   +'<button type="button" class="'+(isOpen?'':'secondary ')+'btn-sm" data-att-history-class="'+esc(s.class_id)+'" data-att-history-date="'+esc(dateStr)+'">'+(isOpen?'Reload above':'Open in register')+'</button>'
+   +'</div></div>'
+   +(isExpanded?'<div class="sf-att-history-drawer">'+buildExpandedHistorySessionTableHtml(s)+'</div>':'')
+   +'</div>';
  }).join('');
+}
+
+async function saveHistoricalAttendanceMark(sessionId,studentId,status){
+ const lockKey=sessionId+':'+studentId;
+ pendingStudentMarks.add(lockKey);
+ renderAttendanceHistory();
+ if(typeof renderHistoricalAttendanceView==='function')renderHistoricalAttendanceView();
+ try{
+  const {data,error}=await db.from('attendance_records').upsert(
+   {session_id:sessionId,student_id:studentId,status,marked_by:user.id,marked_at:new Date().toISOString()},
+   {onConflict:'session_id,student_id'}
+  ).select('id,session_id,student_id,status,marked_at').single();
+  if(error)throw error;
+  if(currentRegisterSession?.id===sessionId){
+   marks[studentId]=status;
+   if(data?.id)markRecordIds.set(data.id,studentId);
+  }
+  analyticsCentre.invalidate(['attendance']);
+  await loadAttendanceHistory();
+  renderRegister();
+  if(activeTab==='overview')loadOverviewAnalytics().catch(()=>{});
+  if(activeProfileStudentId===studentId&&!$('studentProfilePanel').classList.contains('hidden')){
+   loadStudentProfileAttendance(studentId).catch(()=>{});
+  }
+ }catch(err){
+  msg(err.message||'Could not update attendance status.','error');
+ }finally{
+  pendingStudentMarks.delete(lockKey);
+  renderAttendanceHistory();
+  if(typeof renderHistoricalAttendanceView==='function')renderHistoricalAttendanceView();
+ }
+}
+
+async function clearHistoricalAttendanceMark(sessionId,studentId){
+ const lockKey=sessionId+':'+studentId;
+ pendingStudentMarks.add(lockKey);
+ renderAttendanceHistory();
+ if(typeof renderHistoricalAttendanceView==='function')renderHistoricalAttendanceView();
+ try{
+  const {error}=await db.from('attendance_records').delete().eq('session_id',sessionId).eq('student_id',studentId);
+  if(error)throw error;
+  if(currentRegisterSession?.id===sessionId){
+   delete marks[studentId];
+   for(const [recId,sid] of markRecordIds.entries()){if(sid===studentId)markRecordIds.delete(recId);}
+  }
+  analyticsCentre.invalidate(['attendance']);
+  await loadAttendanceHistory();
+  renderRegister();
+  if(activeTab==='overview')loadOverviewAnalytics().catch(()=>{});
+  if(activeProfileStudentId===studentId&&!$('studentProfilePanel').classList.contains('hidden')){
+   loadStudentProfileAttendance(studentId).catch(()=>{});
+  }
+ }catch(err){
+  msg(err.message||'Could not clear attendance mark.','error');
+ }finally{
+  pendingStudentMarks.delete(lockKey);
+  renderAttendanceHistory();
+  if(typeof renderHistoricalAttendanceView==='function')renderHistoricalAttendanceView();
+ }
 }
 
 async function loadAttendanceHistory(){
  const box=$('attendanceHistory');if(!box||!profile?.school_id)return;
- const isTeacher=profile.role==='teacher';
- const teacherClassId=isTeacher?(classes.find(c=>c.teacher_id===user?.id)?.id||''):'';
- const {rows}=await fetchAllRows(()=>{
-  let q=db.from('attendance_sessions').select('id,class_id,attendance_date,status,submitted_at,created_at').eq('school_id',profile.school_id).order('attendance_date',{ascending:false}).order('id',{ascending:false});
-  if(isTeacher&&teacherClassId)q=q.eq('class_id',teacherClassId);
-  return q;
- });
- attendanceHistorySessions=rows||[];
- const nextCounts=new Map();
- const ids=attendanceHistorySessions.map(s=>s.id);
- if(ids.length){
-  const recRes=await fetchByChunkedIn(db,'attendance_records','session_id,status','session_id',ids);
-  for(const r of (recRes.rows||[])){
-   let bucket=nextCounts.get(r.session_id);
-   if(!bucket){bucket={total:0,present:0,late:0,absent:0};nextCounts.set(r.session_id,bucket);}
-   bucket.total++;
-   if(r.status==='present')bucket.present++;
-   else if(r.status==='late')bucket.late++;
-   else if(r.status==='absent')bucket.absent++;
+ attendanceHistoryError='';
+ try{
+  const isTeacher=profile.role==='teacher';
+  const teacherClassId=isTeacher?(classes.find(c=>c.teacher_id===user?.id)?.id||''):'';
+  const {rows}=await fetchAllRows(()=>{
+   let q=db.from('attendance_sessions').select('id,class_id,attendance_date,status,submitted_at').eq('school_id',profile.school_id).order('attendance_date',{ascending:false}).order('id',{ascending:false});
+   if(isTeacher&&teacherClassId)q=q.eq('class_id',teacherClassId);
+   return q;
+  });
+  attendanceHistorySessions=rows||[];
+  const sessionDateById=new Map(attendanceHistorySessions.map(s=>[s.id,String(s.attendance_date||'').slice(0,10)]));
+  const nextCounts=new Map();
+  const nextBySession=new Map();
+  const nextStudentHist=new Map();
+  const ids=attendanceHistorySessions.map(s=>s.id);
+  if(ids.length){
+   const recRes=await fetchByChunkedIn(db,'attendance_records','id,session_id,student_id,status,marked_at','session_id',ids);
+   for(const r of (recRes.rows||[])){
+    let bucket=nextCounts.get(r.session_id);
+    if(!bucket){bucket={total:0,present:0,late:0,absent:0};nextCounts.set(r.session_id,bucket);}
+    bucket.total++;
+    if(r.status==='present')bucket.present++;
+    else if(r.status==='late')bucket.late++;
+    else if(r.status==='absent')bucket.absent++;
+
+    let sessMap=nextBySession.get(r.session_id);
+    if(!sessMap){sessMap=new Map();nextBySession.set(r.session_id,sessMap);}
+    sessMap.set(r.student_id,r);
+
+    const sDate=sessionDateById.get(r.session_id)||'';
+    let stAgg=nextStudentHist.get(r.student_id);
+    if(!stAgg){stAgg={lastDate:'',lastStatus:'',total:0,present:0,late:0,absent:0};nextStudentHist.set(r.student_id,stAgg);}
+    stAgg.total++;
+    if(r.status==='present')stAgg.present++;
+    else if(r.status==='late')stAgg.late++;
+    else if(r.status==='absent')stAgg.absent++;
+    if(sDate&&(!stAgg.lastDate||sDate>=stAgg.lastDate)){
+     stAgg.lastDate=sDate;
+     stAgg.lastStatus=r.status;
+    }
+   }
   }
+  attendanceHistoryCounts=nextCounts;
+  attendanceHistoryRecordsBySession=nextBySession;
+  studentPreviousAttendance=nextStudentHist;
+ }catch(err){
+  attendanceHistoryError=err?.message||String(err);
  }
- attendanceHistoryCounts=nextCounts;
  renderAttendanceHistory();
+ renderAttendanceLastSessionBanner();
+ if(typeof renderSavedDateJumpOptions==='function')renderSavedDateJumpOptions();
+ if(typeof renderHistoricalAttendanceView==='function')renderHistoricalAttendanceView();
 }
 
 $('attendanceHistoryClass')?.addEventListener('change',renderAttendanceHistory);
@@ -2070,6 +2666,21 @@ $('attendanceHistoryReset')?.addEventListener('click',()=>{
  renderAttendanceHistory();
 });
 $('attendanceHistory')?.addEventListener('click',async e=>{
+ const trig=e.target.closest('[data-att-overlay-trigger]');
+ if(trig){e.stopPropagation();openAttStatusOverlay(trig);return}
+ const quickBtn=e.target.closest('button[data-student][data-att-session]');
+ if(quickBtn){
+  await saveHistoricalAttendanceMark(quickBtn.dataset.attSession,quickBtn.dataset.student,quickBtn.dataset.status);
+  return;
+ }
+ const expBtn=e.target.closest('[data-att-history-expand]');
+ if(expBtn){
+  const sid=expBtn.dataset.attHistoryExpand;
+  if(expandedHistorySessions.has(sid))expandedHistorySessions.delete(sid);
+  else expandedHistorySessions.add(sid);
+  renderAttendanceHistory();
+  return;
+ }
  const b=e.target.closest('[data-att-history-date]');if(!b)return;
  const targetClass=b.dataset.attHistoryClass||'';
  const targetDate=b.dataset.attHistoryDate||'';
@@ -2197,6 +2808,10 @@ async function saveBulkAttendanceMarks(updatesMap,{submit=false}={}){
 }
 
 $('registerList').addEventListener('click',e=>{
+ const histLink=e.target.closest('[data-open-student-history]');
+ if(histLink){openStudentInHistoricalView(histLink.dataset.openStudentHistory);return}
+ const trig=e.target.closest('[data-att-overlay-trigger]');
+ if(trig){e.stopPropagation();openAttStatusOverlay(trig);return}
  const clearBtn=e.target.closest('button[data-clear-student]');
  if(clearBtn){clearSingleAttendanceMark(clearBtn.dataset.clearStudent);return}
  const b=e.target.closest('button[data-student]');
@@ -2205,6 +2820,417 @@ $('registerList').addEventListener('click',e=>{
 });
 $('registerClass').addEventListener('change',async()=>{try{marks={};currentRegisterSession=null;await loadRegister({refreshHistory:false});renderRegister()}catch(e){msg(e.message||'Unable to load register.','error')}});
 $('registerDate').addEventListener('change',async()=>{try{marks={};currentRegisterSession=null;await loadRegister({refreshHistory:false});renderRegister()}catch(e){msg(e.message||'Unable to load register.','error')}});
+
+function shiftIsoDate(iso,deltaDays){
+ const base=iso&&/^\d{4}-\d{2}-\d{2}$/.test(iso)?new Date(iso+'T12:00:00'):new Date();
+ base.setDate(base.getDate()+deltaDays);
+ return [base.getFullYear(),String(base.getMonth()+1).padStart(2,'0'),String(base.getDate()).padStart(2,'0')].join('-');
+}
+
+async function openRegisterForClassAndDate(classId,dateStr){
+ if(classId&&$('registerClass')&&!$('registerClass').disabled)$('registerClass').value=classId;
+ if(dateStr&&$('registerDate'))$('registerDate').value=dateStr;
+ marks={};currentRegisterSession=null;
+ setAttendanceViewMode('register',{skipLoad:true});
+ try{
+  await loadRegister({refreshHistory:false});
+  renderRegister();
+  renderAttendanceHistory();
+ }catch(e){msg(e.message||'Unable to load register.','error')}
+}
+
+$('registerDatePrev')?.addEventListener('click',()=>{
+ const next=shiftIsoDate($('registerDate')?.value||today(),-1);
+ openRegisterForClassAndDate($('registerClass')?.value||'',next);
+});
+$('registerDateNext')?.addEventListener('click',()=>{
+ const next=shiftIsoDate($('registerDate')?.value||today(),1);
+ openRegisterForClassAndDate($('registerClass')?.value||'',next);
+});
+$('registerDateToday')?.addEventListener('click',()=>{
+ openRegisterForClassAndDate($('registerClass')?.value||'',today());
+});
+
+function renderSavedDateJumpOptions(){
+ const sel=$('registerSavedDateJump');
+ if(!sel)return;
+ const activeClassId=$('registerClass')?.value||'';
+ const activeDate=$('registerDate')?.value||'';
+ const classById=new Map(classes.map(c=>[c.id,c.name]));
+ const scoped=activeClassId
+  ?attendanceHistorySessions.filter(s=>s.class_id===activeClassId)
+  :attendanceHistorySessions;
+ const list=scoped.length?scoped:attendanceHistorySessions;
+ if(!list.length){
+  sel.innerHTML='<option value="">No saved register dates yet</option>';
+  sel.disabled=true;
+  return;
+ }
+ sel.disabled=false;
+ const placeholder=activeClassId&&scoped.length
+  ?('Jump to saved date ('+scoped.length+' saved)…')
+  :('Jump to any saved register ('+list.length+' saved)…');
+ sel.innerHTML='<option value="">'+esc(placeholder)+'</option>'+list.map(s=>{
+  const d=String(s.attendance_date||'').slice(0,10);
+  const cName=classById.get(s.class_id)||'Class';
+  const cnt=attendanceHistoryCounts.get(s.id)||{total:0,present:0,late:0,absent:0};
+  const label=(activeClassId&&scoped.length?d:(d+' · '+cName))+' ('+cnt.present+'P/'+cnt.late+'L/'+cnt.absent+'A)';
+  const val=s.class_id+'|'+d;
+  const selected=(s.class_id===activeClassId&&d===activeDate)?' selected':'';
+  return '<option value="'+esc(val)+'"'+selected+'>'+esc(label)+'</option>';
+ }).join('');
+}
+
+$('registerSavedDateJump')?.addEventListener('change',e=>{
+ const raw=String(e.target.value||'');
+ if(!raw||!raw.includes('|'))return;
+ const [clsId,d]=raw.split('|');
+ openRegisterForClassAndDate(clsId,d);
+});
+
+function setAttendanceViewMode(mode,{skipLoad=false}={}){
+ attendanceViewMode=mode==='history'?'history':'register';
+ const isHistory=attendanceViewMode==='history';
+ $('attendanceRegisterPanel')?.classList.toggle('hidden',isHistory);
+ $('attendanceHistoricalPanel')?.classList.toggle('hidden',!isHistory);
+ $('attDateStepperWrap')?.classList.toggle('hidden',isHistory);
+ $('attModeRegisterBtn')?.classList.toggle('is-active',!isHistory);
+ $('attModeRegisterBtn')?.setAttribute('aria-selected',String(!isHistory));
+ $('attModeHistoryBtn')?.classList.toggle('is-active',isHistory);
+ $('attModeHistoryBtn')?.setAttribute('aria-selected',String(isHistory));
+ closeAttStatusOverlay();
+ if(isHistory){
+  if(!skipLoad&&!attendanceHistorySessions.length&&profile?.school_id){
+   loadAttendanceHistory().catch(()=>{});
+  }else{
+   renderHistoricalAttendanceView();
+  }
+ }
+}
+
+function setHistoricalLens(lens){
+ histAttendanceLens=lens==='students'?'students':'classes';
+ const isStudents=histAttendanceLens==='students';
+ $('histAttClassesPane')?.classList.toggle('hidden',isStudents);
+ $('histAttStudentsPane')?.classList.toggle('hidden',!isStudents);
+ $('histLensClassesBtn')?.classList.toggle('is-active',!isStudents);
+ $('histLensClassesBtn')?.setAttribute('aria-selected',String(!isStudents));
+ $('histLensStudentsBtn')?.classList.toggle('is-active',isStudents);
+ $('histLensStudentsBtn')?.setAttribute('aria-selected',String(isStudents));
+ closeAttStatusOverlay();
+ renderHistoricalAttendanceView();
+}
+
+function applyHistoricalDatePreset(rangeKey){
+ histAttendanceRange=rangeKey||'all';
+ document.querySelectorAll('[data-hist-range]').forEach(btn=>{
+  btn.classList.toggle('is-active',btn.dataset.histRange===histAttendanceRange);
+ });
+ const fromInput=$('histAttFrom');
+ const toInput=$('histAttTo');
+ if(histAttendanceRange==='all'){
+  if(fromInput)fromInput.value='';
+  if(toInput)toInput.value='';
+ }else{
+  const days=Number(histAttendanceRange)||30;
+  const end=today();
+  const start=shiftIsoDate(end,-(days-1));
+  if(fromInput)fromInput.value=start;
+  if(toInput)toInput.value=end;
+ }
+ renderHistoricalAttendanceView();
+}
+
+function openStudentInHistoricalView(studentId){
+ if(!studentId)return;
+ const st=students.find(s=>s.id===studentId);
+ if($('histAttClass')&&!$('histAttClass').disabled){
+  $('histAttClass').value=st?.class_id||'';
+ }
+ if($('histAttSearch'))$('histAttSearch').value=st?.full_name||'';
+ expandedHistoricalStudents.clear();
+ expandedHistoricalStudents.add(studentId);
+ applyHistoricalDatePreset('all');
+ setHistoricalLens('students');
+ setAttendanceViewMode('history',{skipLoad:false});
+ $('attendanceHistoricalPanel')?.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+function getFilteredHistoricalData(){
+ const fromVal=$('histAttFrom')?.value||'';
+ const toVal=$('histAttTo')?.value||'';
+ const classFilter=$('histAttClass')?.value||'';
+ const searchQuery=String($('histAttSearch')?.value||'').trim().toLowerCase();
+ const classById=new Map(classes.map(c=>[c.id,c.name]));
+ const filteredSessions=attendanceHistorySessions.filter(s=>{
+  const d=String(s.attendance_date||'').slice(0,10);
+  if(classFilter&&s.class_id!==classFilter)return false;
+  if(fromVal&&d&&d<fromVal)return false;
+  if(toVal&&d&&d>toVal)return false;
+  return true;
+ });
+ const classTotalsMap=new Map();
+ const studentStatsMap=new Map();
+ let totalPresent=0,totalLate=0,totalAbsent=0,totalMarks=0;
+
+ const ensureClassAgg=cid=>{
+  let agg=classTotalsMap.get(cid);
+  if(!agg){
+   agg={classId:cid,className:classById.get(cid)||'Class unavailable',sessions:0,present:0,late:0,absent:0,total:0,lastDate:''};
+   classTotalsMap.set(cid,agg);
+  }
+  return agg;
+ };
+
+ const ensureStudentAgg=(sid,fallbackClassId)=>{
+  let agg=studentStatsMap.get(sid);
+  if(!agg){
+   const found=students.find(x=>x.id===sid);
+   const cid=found?.class_id||fallbackClassId||'';
+   agg={
+    studentId:sid,
+    fullName:found?.full_name||('Student ('+sid.slice(0,8)+')'),
+    studentCode:found?.student_code||'',
+    classId:cid,
+    className:classById.get(cid)||'Unassigned',
+    archived:Boolean(!found||found.active===false),
+    present:0,late:0,absent:0,total:0,lastDate:'',lastStatus:'',
+    records:[]
+   };
+   studentStatsMap.set(sid,agg);
+  }
+  return agg;
+ };
+
+ for(const s of filteredSessions){
+  const d=String(s.attendance_date||'').slice(0,10);
+  const cAgg=ensureClassAgg(s.class_id);
+  cAgg.sessions++;
+  if(d&&(!cAgg.lastDate||d>cAgg.lastDate))cAgg.lastDate=d;
+  const recMap=attendanceHistoryRecordsBySession.get(s.id)||new Map();
+  for(const [sid,rec] of recMap.entries()){
+   const st=rec?.status||'';
+   if(st==='present'){cAgg.present++;totalPresent++;}
+   else if(st==='late'){cAgg.late++;totalLate++;}
+   else if(st==='absent'){cAgg.absent++;totalAbsent++;}
+   else continue;
+   cAgg.total++;totalMarks++;
+   const stAgg=ensureStudentAgg(sid,s.class_id);
+   if(st==='present')stAgg.present++;
+   else if(st==='late')stAgg.late++;
+   else if(st==='absent')stAgg.absent++;
+   stAgg.total++;
+   if(d&&(!stAgg.lastDate||d>=stAgg.lastDate)){stAgg.lastDate=d;stAgg.lastStatus=st;}
+   stAgg.records.push({sessionId:s.id,date:d,classId:s.class_id,className:classById.get(s.class_id)||'Class',status:st});
+  }
+ }
+
+ const rosterStudents=students.filter(s=>{
+  if(s.active===false)return false;
+  if(classFilter&&s.class_id!==classFilter)return false;
+  return true;
+ });
+ for(const st of rosterStudents){
+  ensureStudentAgg(st.id,st.class_id);
+ }
+
+ const classRows=Array.from(classTotalsMap.values()).sort((a,b)=>a.className.localeCompare(b.className));
+ let studentRows=Array.from(studentStatsMap.values());
+ if(classFilter){
+  studentRows=studentRows.filter(r=>r.classId===classFilter||r.records.some(rec=>rec.classId===classFilter));
+ }
+ if(searchQuery){
+  studentRows=studentRows.filter(r=>r.fullName.toLowerCase().includes(searchQuery)||r.studentCode.toLowerCase().includes(searchQuery)||r.className.toLowerCase().includes(searchQuery));
+ }
+ studentRows.forEach(r=>r.records.sort((a,b)=>b.date.localeCompare(a.date)));
+ studentRows.sort((a,b)=>b.total-a.total||a.fullName.localeCompare(b.fullName));
+
+ return {
+  filteredSessions,
+  classRows,
+  studentRows,
+  totals:{sessions:filteredSessions.length,totalMarks,present:totalPresent,late:totalLate,absent:totalAbsent}
+ };
+}
+
+function formatAttRateCell(present,late,total){
+ if(!total)return '<span class="muted">—</span>';
+ const pct=Math.round(((present+late)/total)*100);
+ const fillCls=pct>=85?'':(pct>=65?' is-warn':' is-low');
+ return '<span class="sf-att-rate-wrap"><span class="sf-att-rate-track" aria-hidden="true"><span class="sf-att-rate-fill'+fillCls+'" style="width:'+pct+'%"></span></span><span>'+pct+'%</span></span>';
+}
+
+function renderHistoricalAttendanceView(){
+ const strip=$('histAttSummaryStrip');
+ const clsHost=$('histAttClassTableHost');
+ const stHost=$('histAttStudentTableHost');
+ if(!strip||!clsHost||!stHost)return;
+ if(attendanceHistoryError){
+  strip.innerHTML='';
+  const errHtml='<div class="message error">Could not load historical attendance records: '+esc(attendanceHistoryError)+'</div>';
+  clsHost.innerHTML=errHtml;
+  stHost.innerHTML=errHtml;
+  return;
+ }
+ const {classRows,studentRows,totals}=getFilteredHistoricalData();
+ const overallPct=totals.totalMarks?Math.round(((totals.present+totals.late)/totals.totalMarks)*100)+'%':'—';
+ strip.innerHTML=''
+  +'<div class="sf-att-kpi-item"><span class="sf-att-kpi-label">Saved registers</span><span class="sf-att-kpi-val">'+totals.sessions+'</span></div>'
+  +'<div class="sf-att-kpi-item"><span class="sf-att-kpi-label">Total marks</span><span class="sf-att-kpi-val">'+totals.totalMarks+'</span></div>'
+  +'<div class="sf-att-kpi-item"><span class="sf-att-kpi-label">Attendance rate</span><span class="sf-att-kpi-val">'+overallPct+'</span></div>'
+  +'<div class="sf-att-kpi-item"><span class="sf-att-kpi-label">Present</span><span class="sf-att-kpi-val is-present">'+totals.present+'</span></div>'
+  +'<div class="sf-att-kpi-item"><span class="sf-att-kpi-label">Late</span><span class="sf-att-kpi-val is-late">'+totals.late+'</span></div>'
+  +'<div class="sf-att-kpi-item"><span class="sf-att-kpi-label">Absent</span><span class="sf-att-kpi-val is-absent">'+totals.absent+'</span></div>';
+
+ if(!classRows.length){
+  clsHost.innerHTML='<p class="muted" style="padding:12px 4px">'+(attendanceHistorySessions.length?'No class attendance registers fall within this date range or class filter. Click <strong>All dates</strong> to view every saved register.':'No saved attendance registers exist for your school yet. Mark attendance in the Daily register view and class totals will appear here automatically.')+'</p>';
+ }else{
+  clsHost.innerHTML='<div class="sf-att-table-wrap"><table class="sf-att-table sf-att-ledger"><thead><tr>'
+   +'<th>Class</th><th class="sf-att-num">Registers</th><th class="sf-att-num">Present</th><th class="sf-att-num">Late</th><th class="sf-att-num">Absent</th><th class="sf-att-num">Total</th><th class="sf-att-num">Rate</th><th>Last saved</th><th>Actions</th>'
+   +'</tr></thead><tbody>'
+   +classRows.map(r=>'<tr>'
+    +'<td><strong>'+esc(r.className)+'</strong></td>'
+    +'<td class="sf-att-num">'+r.sessions+'</td>'
+    +'<td class="sf-att-num sf-att-status-text is-present">'+r.present+'</td>'
+    +'<td class="sf-att-num sf-att-status-text is-late">'+r.late+'</td>'
+    +'<td class="sf-att-num sf-att-status-text is-absent">'+r.absent+'</td>'
+    +'<td class="sf-att-num">'+r.total+'</td>'
+    +'<td class="sf-att-num">'+formatAttRateCell(r.present,r.late,r.total)+'</td>'
+    +'<td style="font-variant-numeric:tabular-nums">'+esc(r.lastDate||'—')+'</td>'
+    +'<td><div class="row-tight" style="gap:6px;flex-wrap:wrap">'
+     +'<button type="button" class="secondary btn-sm" data-hist-class-students="'+esc(r.classId)+'">Students</button>'
+     +(r.lastDate?'<button type="button" class="secondary btn-sm" data-hist-open-class="'+esc(r.classId)+'" data-hist-open-date="'+esc(r.lastDate)+'">Open latest</button>':'')
+    +'</div></td>'
+    +'</tr>').join('')
+   +'</tbody><tfoot><tr>'
+    +'<td>School total ('+classRows.length+' '+(classRows.length===1?'class':'classes')+')</td>'
+    +'<td class="sf-att-num">'+totals.sessions+'</td>'
+    +'<td class="sf-att-num">'+totals.present+'</td>'
+    +'<td class="sf-att-num">'+totals.late+'</td>'
+    +'<td class="sf-att-num">'+totals.absent+'</td>'
+    +'<td class="sf-att-num">'+totals.totalMarks+'</td>'
+    +'<td class="sf-att-num">'+formatAttRateCell(totals.present,totals.late,totals.totalMarks)+'</td>'
+    +'<td colspan="2">Present + Late / Total marks</td>'
+   +'</tr></tfoot></table></div>';
+ }
+
+ if(!studentRows.length){
+  stHost.innerHTML='<p class="muted" style="padding:12px 4px">No students match this filter. Clear the search box or select <strong>All classes</strong> to view individual student records.</p>';
+ }else{
+  stHost.innerHTML='<div class="sf-att-table-wrap"><table class="sf-att-table sf-att-ledger"><thead><tr>'
+   +'<th>Student</th><th>Class</th><th class="sf-att-num">Present</th><th class="sf-att-num">Late</th><th class="sf-att-num">Absent</th><th class="sf-att-num">Total</th><th class="sf-att-num">Rate</th><th>Last record</th><th>History</th>'
+   +'</tr></thead><tbody>'
+   +studentRows.map(r=>{
+    const isExp=expandedHistoricalStudents.has(r.studentId);
+    const lastHtml=r.lastDate
+     ?('<span class="sf-att-status-text is-'+esc(r.lastStatus)+'">'+esc(formatAttStatusLabel(r.lastStatus))+'</span> · <span style="font-variant-numeric:tabular-nums">'+esc(r.lastDate)+'</span>')
+     :'<span class="muted">Not marked in range</span>';
+    const mainRow='<tr>'
+     +'<td><span class="sf-att-student-name">'+esc(r.fullName)+(r.archived?' <small class="muted">(archived)</small>':'')+'</span><span class="sf-att-student-meta">'+esc(r.studentCode||'No admission number')+'</span></td>'
+     +'<td>'+esc(r.className)+'</td>'
+     +'<td class="sf-att-num sf-att-status-text is-present">'+r.present+'</td>'
+     +'<td class="sf-att-num sf-att-status-text is-late">'+r.late+'</td>'
+     +'<td class="sf-att-num sf-att-status-text is-absent">'+r.absent+'</td>'
+     +'<td class="sf-att-num">'+r.total+'</td>'
+     +'<td class="sf-att-num">'+formatAttRateCell(r.present,r.late,r.total)+'</td>'
+     +'<td>'+lastHtml+'</td>'
+     +'<td><button type="button" class="secondary btn-sm" data-hist-student-expand="'+esc(r.studentId)+'">'+(isExp?'Hide dates':'View dates ('+r.records.length+')')+'</button></td>'
+     +'</tr>';
+    if(!isExp)return mainRow;
+    const drillInner=r.records.length
+     ?('<div class="sf-att-table-wrap"><table class="sf-att-table"><thead><tr><th>Date</th><th>Class</th><th>Status (Instant update)</th><th>Register</th></tr></thead><tbody>'
+      +r.records.map(rec=>{
+       const isSaving=pendingStudentMarks.has(rec.sessionId+':'+r.studentId);
+       return '<tr>'
+        +'<td style="font-variant-numeric:tabular-nums"><strong>'+esc(rec.date)+'</strong></td>'
+        +'<td>'+esc(rec.className)+'</td>'
+        +'<td>'+buildAttStatusControlsHtml({studentId:r.studentId,status:rec.status,isSaving,sessionId:rec.sessionId})+'</td>'
+        +'<td><button type="button" class="secondary btn-sm" data-hist-open-class="'+esc(rec.classId)+'" data-hist-open-date="'+esc(rec.date)+'">Open register</button></td>'
+        +'</tr>';
+      }).join('')
+      +'</tbody></table></div>')
+     :'<p class="muted" style="margin:0">No attendance marks recorded for '+esc(r.fullName)+' in the selected date range.</p>';
+    return mainRow+'<tr class="sf-att-drill-row"><td colspan="9">'
+     +'<div class="sf-att-drill-head"><strong>'+esc(r.fullName)+' · '+r.records.length+' recorded '+(r.records.length===1?'date':'dates')+'</strong>'
+     +'<span class="sf-att-meta-text">'+r.present+' present · '+r.late+' late · '+r.absent+' absent</span></div>'
+     +drillInner
+     +'</td></tr>';
+   }).join('')
+   +'</tbody></table></div>';
+ }
+}
+
+document.querySelectorAll('[data-att-mode]').forEach(btn=>{
+ btn.addEventListener('click',()=>setAttendanceViewMode(btn.dataset.attMode));
+});
+document.querySelectorAll('[data-hist-lens]').forEach(btn=>{
+ btn.addEventListener('click',()=>setHistoricalLens(btn.dataset.histLens));
+});
+document.querySelectorAll('[data-hist-range]').forEach(btn=>{
+ btn.addEventListener('click',()=>applyHistoricalDatePreset(btn.dataset.histRange));
+});
+const onHistCustomDateChange=()=>{
+ histAttendanceRange='custom';
+ document.querySelectorAll('[data-hist-range]').forEach(b=>b.classList.remove('is-active'));
+ renderHistoricalAttendanceView();
+};
+$('histAttFrom')?.addEventListener('change',onHistCustomDateChange);
+$('histAttTo')?.addEventListener('change',onHistCustomDateChange);
+$('histAttClass')?.addEventListener('change',renderHistoricalAttendanceView);
+$('histAttSearch')?.addEventListener('input',renderHistoricalAttendanceView);
+
+$('histAttClassTableHost')?.addEventListener('click',e=>{
+ const stuBtn=e.target.closest('[data-hist-class-students]');
+ if(stuBtn){
+  const cid=stuBtn.dataset.histClassStudents||'';
+  if($('histAttClass')&&!$('histAttClass').disabled)$('histAttClass').value=cid;
+  setHistoricalLens('students');
+  return;
+ }
+ const openBtn=e.target.closest('[data-hist-open-date]');
+ if(openBtn){
+  openRegisterForClassAndDate(openBtn.dataset.histOpenClass||'',openBtn.dataset.histOpenDate||'');
+ }
+});
+
+$('histAttStudentTableHost')?.addEventListener('click',async e=>{
+ const trig=e.target.closest('[data-att-overlay-trigger]');
+ if(trig){e.stopPropagation();openAttStatusOverlay(trig);return}
+ const quickBtn=e.target.closest('button[data-student][data-att-session]');
+ if(quickBtn){
+  await saveHistoricalAttendanceMark(quickBtn.dataset.attSession,quickBtn.dataset.student,quickBtn.dataset.status);
+  return;
+ }
+ const openBtn=e.target.closest('[data-hist-open-date]');
+ if(openBtn){
+  openRegisterForClassAndDate(openBtn.dataset.histOpenClass||'',openBtn.dataset.histOpenDate||'');
+  return;
+ }
+ const expBtn=e.target.closest('[data-hist-student-expand]');
+ if(expBtn){
+  const sid=expBtn.dataset.histStudentExpand;
+  if(expandedHistoricalStudents.has(sid))expandedHistoricalStudents.delete(sid);
+  else expandedHistoricalStudents.add(sid);
+  renderHistoricalAttendanceView();
+ }
+});
+
+$('histAttExportCsv')?.addEventListener('click',()=>{
+ const {classRows,studentRows}=getFilteredHistoricalData();
+ const fromVal=$('histAttFrom')?.value||'all-dates';
+ const toVal=$('histAttTo')?.value||today();
+ if(histAttendanceLens==='classes'){
+  if(!classRows.length){msg('No class attendance totals available to export for this filter.','error');return}
+  const rows=classRows.map(r=>[r.className,r.sessions,r.present,r.late,r.absent,r.total,r.total?Math.round(((r.present+r.late)/r.total)*100)+'%':'0%',r.lastDate||'']);
+  downloadCsv('attendance-class-totals-'+fromVal+'-to-'+toVal+'.csv',['Class','Registers','Present','Late','Absent','Total Marks','Attendance Rate','Last Saved Date'],rows);
+  msg('Class attendance totals CSV exported.','success');
+ }else{
+  if(!studentRows.length){msg('No student attendance records available to export for this filter.','error');return}
+  const rows=studentRows.map(r=>[r.fullName,r.studentCode||'',r.className,r.present,r.late,r.absent,r.total,r.total?Math.round(((r.present+r.late)/r.total)*100)+'%':'0%',r.lastDate||'',r.lastStatus?formatAttStatusLabel(r.lastStatus):'']);
+  downloadCsv('attendance-student-history-'+fromVal+'-to-'+toVal+'.csv',['Student Name','Admission Number','Class','Present','Late','Absent','Total Marked','Attendance Rate','Last Date','Last Status'],rows);
+  msg('Student attendance history CSV exported.','success');
+ }
+});
 $('allPresent').addEventListener('click',async()=>{
  const list=getRegisterStudents();if(!list.length)return;
  const b=$('allPresent');b.disabled=true;
@@ -2276,9 +3302,20 @@ async function loadReports(){
  records.forEach(r=>{counts[r.status]=(counts[r.status]||0)+1;recordCounts[r.session_id]=(recordCounts[r.session_id]||0)+1});
  $('reportKpis').innerHTML='<div class="report-kpi">Registers<strong>'+sessions.length+'</strong></div><div class="report-kpi">Students marked<strong>'+records.length+'</strong></div><div class="report-kpi">Present<strong>'+counts.present+'</strong></div><div class="report-kpi">Absent<strong>'+counts.absent+'</strong></div>';
  $('reportSummary').textContent=records.length?('Showing '+sessions.length+' register(s) from '+from+' to '+to+'. Late: '+counts.late+'.'):'No saved attendance records found for this date range.';
- reportRows=(sessions||[]).map(s=>({date:s.attendance_date,className:s.classes?.name||'Class',status:s.status||'submitted',marked:recordCounts[s.id]||0}));
- $('reportTable').innerHTML=reportRows.length?'<table class="report-table"><thead><tr><th>Date</th><th>Class</th><th>Register status</th><th>Students marked</th></tr></thead><tbody>'+reportRows.map(r=>'<tr><td>'+esc(r.date)+'</td><td>'+esc(r.className)+'</td><td><span class="status">'+esc(r.status)+'</span></td><td>'+r.marked+'</td></tr>').join('')+'</tbody></table>':'<p class="muted">No registers match these filters yet.</p>';
+ reportRows=(sessions||[]).map(s=>({id:s.id,classId:s.class_id,date:String(s.attendance_date||'').slice(0,10),className:s.classes?.name||'Class',status:s.status||'submitted',marked:recordCounts[s.id]||0}));
+ $('reportTable').innerHTML=reportRows.length?'<table class="report-table"><thead><tr><th>Date</th><th>Class</th><th>Register status</th><th>Students marked</th><th>Action</th></tr></thead><tbody>'+reportRows.map(r=>'<tr><td>'+esc(r.date)+'</td><td>'+esc(r.className)+'</td><td><span class="status">'+esc(r.status)+'</span></td><td>'+r.marked+'</td><td><button type="button" class="secondary btn-sm" data-report-open-class="'+esc(r.classId)+'" data-report-open-date="'+esc(r.date)+'">Open register</button></td></tr>').join('')+'</tbody></table>':'<p class="muted">No registers match these filters yet.</p>';
 }
+$('reportTable')?.addEventListener('click',e=>{
+ const btn=e.target.closest('[data-report-open-date]');
+ if(!btn)return;
+ const targetClass=btn.dataset.reportOpenClass||'';
+ const targetDate=btn.dataset.reportOpenDate||'';
+ if(targetClass&&!$('registerClass').disabled)$('registerClass').value=targetClass;
+ if(targetDate)$('registerDate').value=targetDate;
+ marks={};currentRegisterSession=null;
+ setTab('attendance');
+ $('registerList')?.scrollIntoView({behavior:'smooth',block:'nearest'});
+});
 $('applyReport').addEventListener('click',()=>loadReports().catch(e=>msg(e.message||'Unable to load reports.','error')));
 $('exportReport').addEventListener('click',()=>{if(!reportRows.length){msg('There are no report rows to export. Apply filters first.','error');return}const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"';const csv=['Date,Class,Register status,Students marked',...reportRows.map(r=>[r.date,r.className,r.status,r.marked].map(quote).join(','))].join('\r\n');const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='schoolflow-attendance-report.csv';a.click();URL.revokeObjectURL(url);msg('CSV report exported.','success')});
 $('classForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);try{const name=$('className').value.trim(),teacherId=$('classTeacher').value||null;if(classes.some(c=>c.name.trim().toLowerCase()===name.toLowerCase()))throw new Error('That class already exists. Select it below to assign or change its teacher.');const {error}=await db.from('classes').insert({school_id:profile.school_id,name,teacher_id:teacherId});if(error){if(error.code==='23505')throw new Error('That class already exists. Select it below to assign or change its teacher.');throw error}$('className').value='';$('classTeacher').value='';await loadClasses();renderClasses();analyticsCentre.invalidate(['enrolment','staff']);msg('Class created.','success')}catch(e){msg(e.message||'Could not create class.','error')}finally{busy(f,false)}});
@@ -2443,11 +3480,11 @@ function refreshParentInviteStudents(){
 document.querySelectorAll('[data-toggle-password]').forEach(b=>b.addEventListener('click',()=>{const input=$(b.dataset.togglePassword);if(!input)return;const reveal=input.type==='password';input.type=reveal?'text':'password';b.textContent=reveal?'Hide':'Show';b.setAttribute('aria-pressed',String(reveal))}));
 $('forgotPasswordBtn').addEventListener('click',async()=>{const email=$('loginEmail').value.trim().toLowerCase();if(!email){msg('Enter your account email address first, then select Forgot password again.','error');$('loginEmail').focus();return}const b=$('forgotPasswordBtn');b.disabled=true;try{const {error}=await db.auth.resetPasswordForEmail(email,{redirectTo:staffPortalRedirectUrl()});if(error)throw error;msg('If an account exists for '+email+', a password-reset email has been requested. Check your inbox and spam folder.','success')}catch(e){msg(e.message||'Could not request a password reset. Please try again.','error')}finally{b.disabled=false}});
 $('recoveryForm').addEventListener('submit',async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button[type="submit"]');b.disabled=true;try{const password=$('recoveryPassword').value;if(password.length<8)throw new Error('Use at least 8 characters for your new password.');const {error}=await db.auth.updateUser({password});if(error)throw error;recoveryMode=false;$('recoveryView').classList.add('hidden');$('recoveryForm').reset();msg('Your password has been updated. You can now use it to sign in.','success');await loadProfile()}catch(e){msg(e.message||'Could not update your password. Please reopen the reset link and try again.','error')}finally{b.disabled=false}});
-$('signInForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);msg('Checking your sign-in details…');try{const {data,error}=await db.auth.signInWithPassword({email:$('loginEmail').value.trim().toLowerCase(),password:$('loginPassword').value});if(error)throw error;user=data.user;await loadProfile()}catch(e){if(user){workspaceLoadFailed(e)}else{show('authView');msg(e.message||'Sign-in failed. Please check your details and try again.','error')}}finally{busy(f,false)}});
-$('signUpForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);clearMsg();try{const {data,error}=await db.auth.signUp({email:$('newEmail').value.trim().toLowerCase(),password:$('newPassword').value,options:{data:{full_name:$('newName').value.trim()},emailRedirectTo:staffPortalRedirectUrl()}});if(error)throw error;if(!data.session){msg('Account created. Check your email to confirm it, then sign in. After sign-in, use the first-administrator setup option only if you are creating a new school.','success')}else{user=data.user;if($('firstAdmin').checked){show('setupView');$('setupFullName').value=$('newName').value.trim()}else{const {error:inviteError}=await db.rpc('schoolflow_accept_invite',{p_full_name:$('newName').value.trim()});if(inviteError){show('authView');msg('Account was created, but the invitation could not be accepted: '+inviteError.message+'. Confirm that the invitation exists for this exact email, then sign in again.','error')}else{await loadProfile()}}}}catch(e){msg(e.message,'error')}finally{busy(f,false)}});
+$('signInForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);msg('Checking your sign-in details…');try{const {data,error}=await db.auth.signInWithPassword({email:$('loginEmail').value.trim().toLowerCase(),password:$('loginPassword').value});if(error)throw error;user=data.user;logAuthSessionMetadata('sign_in',{session:data.session,authUser:data.user,profileRecord:null});await loadProfile(data.session)}catch(e){if(user){workspaceLoadFailed(e)}else{show('authView');msg(e.message||'Sign-in failed. Please check your details and try again.','error')}}finally{busy(f,false)}});
+$('signUpForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);clearMsg();try{const {data,error}=await db.auth.signUp({email:$('newEmail').value.trim().toLowerCase(),password:$('newPassword').value,options:{data:{full_name:$('newName').value.trim()},emailRedirectTo:staffPortalRedirectUrl()}});if(error)throw error;if(!data.session){msg('Account created. Check your email to confirm it, then sign in. After sign-in, use the first-administrator setup option only if you are creating a new school.','success')}else{user=data.user;if($('firstAdmin').checked){show('setupView');$('setupFullName').value=$('newName').value.trim()}else{const {error:inviteError}=await db.rpc('schoolflow_accept_invite',{p_full_name:$('newName').value.trim()});if(inviteError){show('authView');msg('Account was created, but the invitation could not be accepted: '+inviteError.message+'. Confirm that the invitation exists for this exact email, then sign in again.','error')}else{await loadProfile(data.session)}}}}catch(e){msg(e.message,'error')}finally{busy(f,false)}});
 $('setupForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);try{const {data,error}=await db.rpc('schoolflow_setup_school',{p_school_name:$('schoolName').value.trim(),p_full_name:$('setupFullName').value.trim()});if(error)throw error;await loadProfile();msg('School workspace created.','success')}catch(e){msg(e.message,'error')}finally{busy(f,false)}});
 $('acceptInviteBtn').addEventListener('click',async()=>{const b=$('acceptInviteBtn');b.disabled=true;try{const fullName=$('setupFullName').value.trim();if(!fullName)throw new Error('Enter your full name first.');const {error}=await db.rpc('schoolflow_accept_invite',{p_full_name:fullName});if(error)throw error;await loadProfile();msg('Staff invitation accepted.','success')}catch(e){msg(e.message,'error')}finally{b.disabled=false}});
-$('signOutBtn').addEventListener('click',async()=>{closeTopUserMenu();teardownAllAttendanceRealtime();resetMapsAvailabilityCache();await db.auth.signOut();user=null;profile=null;currentRegisterSession=null;marks={};markRecordIds.clear();resetWorkspaceState();show('authView');msg('Signed out.','success')});
+$('signOutBtn').addEventListener('click',async()=>{closeTopUserMenu();if(typeof closeSessionDebugModal==='function')closeSessionDebugModal();if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();teardownAllAttendanceRealtime();resetMapsAvailabilityCache();await db.auth.signOut();user=null;profile=null;lastWorkspaceError=null;currentRegisterSession=null;marks={};markRecordIds.clear();resetWorkspaceState();show('authView');msg('Signed out.','success')});
 const analyticsCentre=createAnalyticsCentre(()=>({
  db,
  user,
@@ -2465,8 +3502,8 @@ const analyticsCentre=createAnalyticsCentre(()=>({
  setTab,
  openStudentProfile
 }));
-async function start(){if(recoveryMode)return;applyStaffFeatureFlags().catch(()=>{});try{const {data:{session},error}=await db.auth.getSession();if(error)throw error;if(recoveryMode)return;if(!session){show('authView');return}user=session.user;await loadProfile()}catch(e){if(user){workspaceLoadFailed(e)}else{show('authView');msg('Unable to check your sign-in session: '+(e.message||'Please refresh and try again.'),'error')}}}
-db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('authView').classList.add('hidden');$('setupView').classList.add('hidden');$('appView').classList.add('hidden');$('recoveryView').classList.remove('hidden');msg('Choose a new password to finish recovering your account.','');return}if(event==='SIGNED_OUT'){recoveryMode=false;teardownAllAttendanceRealtime();resetMapsAvailabilityCache();user=null;profile=null;currentRegisterSession=null;marks={};markRecordIds.clear();classes=[];students=[];staff=[];guardians=[];resetWorkspaceState();show('authView')}});
+async function start(){if(recoveryMode)return;applyStaffFeatureFlags().catch(()=>{});try{const {data:{session},error}=await db.auth.getSession();if(error)throw error;if(recoveryMode)return;if(!session){show('authView');return}user=session.user;logAuthSessionMetadata('session_restore',{session,authUser:session.user,profileRecord:null});await loadProfile(session)}catch(e){if(user){workspaceLoadFailed(e)}else{show('authView');msg('Unable to check your sign-in session: '+(e.message||'Please refresh and try again.'),'error')}}}
+db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('authView').classList.add('hidden');$('setupView').classList.add('hidden');$('appView').classList.add('hidden');$('recoveryView').classList.remove('hidden');msg('Choose a new password to finish recovering your account.','');return}if(event==='SIGNED_OUT'){recoveryMode=false;if(typeof closeSessionDebugModal==='function')closeSessionDebugModal();if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();teardownAllAttendanceRealtime();resetMapsAvailabilityCache();user=null;profile=null;lastWorkspaceError=null;currentRegisterSession=null;marks={};markRecordIds.clear();classes=[];students=[];staff=[];guardians=[];resetWorkspaceState();show('authView')}});
 /* Gemini dictation add-ons for Teacher remarks and Staff messages */
 attachMicDictationButton($('dictateRemarkBtn'),$('resultRemarks'),{context:'remarks',statusEl:$('dictateRemarkStatus'),append:true});
 attachMicDictationButton($('dictateStaffChatBtn'),$('staffChatBody'),{context:'general',statusEl:$('staffChatStatus'),append:true});
@@ -3192,6 +4229,1252 @@ $('qaAttendanceForm')?.addEventListener('submit',async e=>{
   quickAddStatus(err.message||'Could not save attendance entry.','error');
  }finally{
   busy(form,false);
+ }
+});
+
+/* =========================================================================
+ * Same-origin hidden-iframe print helper (no window.open popups)
+ * ========================================================================= */
+function printHtmlViaHiddenFrame(title,bodyHtml,extraCss=''){
+ const existing=document.getElementById('sf-print-iframe');
+ if(existing)existing.remove();
+ const iframe=document.createElement('iframe');
+ iframe.id='sf-print-iframe';
+ iframe.setAttribute('aria-hidden','true');
+ iframe.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;pointer-events:none';
+ document.body.appendChild(iframe);
+ const doc=iframe.contentDocument||iframe.contentWindow?.document;
+ if(!doc){iframe.remove();msg('Printing is unavailable in this browser context.','error');return}
+ doc.open();
+ doc.write('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>'+esc(title||'SchoolFlow Document')+'</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;padding:24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#111827;background:#fff;line-height:1.45}@page{margin:14mm}@media print{body{padding:0}.no-print{display:none!important}}'+extraCss+'</style></head><body>'+bodyHtml+'</body></html>');
+ doc.close();
+ const triggerPrint=()=>{
+  try{
+   iframe.contentWindow?.focus();
+   iframe.contentWindow?.print();
+  }catch(_e){
+   msg('Could not open the print dialog in this browser.','error');
+  }
+  setTimeout(()=>iframe.remove(),12000);
+ };
+ setTimeout(triggerPrint,260);
+}
+
+/* =========================================================================
+ * Admin-Only Session Diagnostics Modal (read-only, zero tokens/secrets)
+ * ========================================================================= */
+let lastSessionDebugText='';
+function sessionDebugStatus(t,type=''){
+ const el=$('sessionDebugStatus');
+ if(!el)return;
+ if(!t){el.textContent='';el.className='message hidden';return}
+ el.textContent=t;
+ el.className='message'+(type?' '+type:'');
+ el.classList.remove('hidden');
+}
+function closeSessionDebugModal(){
+ const backdrop=$('sessionDebugBackdrop');
+ if(!backdrop)return;
+ backdrop.classList.add('hidden');
+ backdrop.setAttribute('aria-hidden','true');
+ document.body.classList.remove('modal-open');
+}
+async function renderSessionDiagnostics(){
+ const body=$('sessionDebugBody');
+ if(!body)return;
+ body.innerHTML='<p class="muted">Inspecting active browser session…</p>';
+ sessionDebugStatus('');
+ try{
+  const {data:{session},error}=await db.auth.getSession();
+  if(error)throw error;
+  const authUser=session?.user||user||null;
+  const appSchoolId=authUser?.app_metadata?.school_id??null;
+  const userSchoolId=authUser?.user_metadata?.school_id??null;
+  const profileSchoolId=profile?.school_id??null;
+  const confirmed=Boolean(authUser?.email_confirmed_at||authUser?.confirmed_at);
+  const expiresAt=session?.expires_at?new Date(session.expires_at*1000).toLocaleString('en-GB'):'No active session expiry';
+  const projectRef=getSupabaseProjectRef()||'Unknown';
+  const host=window.location.host;
+  const mismatch=Boolean(profileSchoolId&&((appSchoolId&&appSchoolId!==profileSchoolId)||(userSchoolId&&userSchoolId!==profileSchoolId)));
+  const totalAttendanceMarks=Array.from(attendanceHistoryCounts.values()).reduce((sum,c)=>sum+(c?.total||0),0);
+  const latestAttendanceDate=attendanceHistorySessions[0]?.attendance_date?String(attendanceHistorySessions[0].attendance_date).slice(0,10):'';
+  const attendanceSummary=attendanceHistorySessions.length+' registers · '+totalAttendanceMarks+' marks'+(latestAttendanceDate?' (latest: '+latestAttendanceDate+')':'');
+  const rows=[
+   ['Auth User ID',authUser?.id||'Not signed in'],
+   ['Email',authUser?.email||'—'],
+   ['Email Confirmed',authUser?(confirmed?'Confirmed':'Not confirmed'):'—'],
+   ['Profile Role',profile?.role||'Not loaded'],
+   ['Profile School ID',profileSchoolId||'Not assigned'],
+   ['School Display Name',schoolDisplayName||'—'],
+   ['JWT app_metadata.school_id',appSchoolId||'Not set in JWT'],
+   ['user_metadata.school_id',userSchoolId||'Not set in user metadata'],
+   ['Supabase Project Ref',projectRef],
+   ['Supabase Endpoint',SUPABASE_URL],
+   ['Portal Host',host],
+   ['Session Expires',expiresAt],
+   ['Loaded Counts','Classes: '+classes.length+' · Students: '+students.length+' · Staff: '+staff.length+' · Guardians: '+guardians.length+' · Fees: '+feeRecords.length],
+   ['Saved Attendance',attendanceSummary],
+   ['Attendance Load Error',attendanceHistoryError||'None'],
+   ['Last Workspace Error',lastWorkspaceError||'None']
+  ];
+  lastSessionDebugText=rows.map(([k,v])=>k+': '+v).join('\n');
+  body.innerHTML='<div class="sf-debug-grid">'+rows.map(([k,v])=>'<div class="sf-debug-row"><span class="sf-debug-label">'+esc(k)+'</span><code class="sf-debug-val">'+esc(String(v))+'</code></div>').join('')+'</div>';
+  if(!authUser){
+   sessionDebugStatus('No active browser authentication session was found.','error');
+  }else if(mismatch){
+   sessionDebugStatus('Warning: school_id differs between profiles and auth metadata.','error');
+  }else if(!profileSchoolId){
+   sessionDebugStatus('Warning: No school_id is loaded on the active staff profile.','error');
+  }else if(attendanceHistoryError){
+   sessionDebugStatus('Session verified, but attendance history reported an error: '+attendanceHistoryError,'error');
+  }else{
+   sessionDebugStatus('Session verified. Active profile school_id is '+profileSchoolId+'.','success');
+  }
+ }catch(err){
+  body.innerHTML='<p class="muted">Unable to inspect session: '+esc(err?.message||String(err))+'</p>';
+  sessionDebugStatus(err?.message||'Diagnostic check failed.','error');
+ }
+}
+async function openSessionDebugModal(){
+ if(!(profile?.role==='admin'||(user&&hasDebugQueryFlag())))return;
+ closeTopUserMenu();
+ const backdrop=$('sessionDebugBackdrop');
+ if(!backdrop)return;
+ backdrop.classList.remove('hidden');
+ backdrop.setAttribute('aria-hidden','false');
+ document.body.classList.add('modal-open');
+ await renderSessionDiagnostics();
+}
+$('sessionDebugBtn')?.addEventListener('click',()=>{openSessionDebugModal().catch(()=>{})});
+$('closeSessionDebugBtn')?.addEventListener('click',closeSessionDebugModal);
+document.querySelectorAll('[data-debug-close]').forEach(b=>b.addEventListener('click',closeSessionDebugModal));
+$('sessionDebugBackdrop')?.addEventListener('click',e=>{if(e.target===$('sessionDebugBackdrop'))closeSessionDebugModal()});
+$('refreshSessionDebugBtn')?.addEventListener('click',()=>{renderSessionDiagnostics().catch(()=>{})});
+$('copySessionDebugBtn')?.addEventListener('click',async()=>{
+ if(!lastSessionDebugText){sessionDebugStatus('Run Refresh check first.','error');return}
+ try{
+  await navigator.clipboard.writeText(lastSessionDebugText);
+  sessionDebugStatus('Non-secret session summary copied to clipboard.','success');
+ }catch(_e){
+  sessionDebugStatus('Clipboard access is unavailable in this browser.','error');
+ }
+});
+document.addEventListener('keydown',e=>{
+ if((e.ctrlKey||e.metaKey)&&e.shiftKey&&String(e.key||'').toLowerCase()==='d'){
+  if(profile?.role==='admin'||(user&&hasDebugQueryFlag())){
+   e.preventDefault();
+   if($('sessionDebugBackdrop')?.classList.contains('hidden'))openSessionDebugModal().catch(()=>{});
+   else closeSessionDebugModal();
+  }
+ }else if(e.key==='Escape'&&!$('sessionDebugBackdrop')?.classList.contains('hidden')){
+  e.preventDefault();
+  closeSessionDebugModal();
+ }
+});
+
+/* =========================================================================
+ * CSV Student & Guardian Bulk Importer (Admin Tool)
+ * ========================================================================= */
+let parsedStudentCsvRows=[];
+function studentCsvStatus(t,type=''){
+ const el=$('studentCsvStatus');
+ if(!el)return;
+ if(!t){el.textContent='';el.className='message hidden';return}
+ el.textContent=t;
+ el.className='message'+(type?' '+type:'');
+ el.classList.remove('hidden');
+}
+function parseCsvText(raw){
+ const text=String(raw||'').replace(/^\uFEFF/,'');
+ const rows=[];
+ let row=[],field='',inQuotes=false;
+ for(let i=0;i<text.length;i++){
+  const ch=text[i],next=text[i+1];
+  if(inQuotes){
+   if(ch==='"'&&next==='"'){field+='"';i++}
+   else if(ch==='"'){inQuotes=false}
+   else{field+=ch}
+  }else{
+   if(ch==='"'){inQuotes=true}
+   else if(ch===','){row.push(field.trim());field=''}
+   else if(ch==='\r'&&next==='\n'){row.push(field.trim());rows.push(row);row=[];field='';i++}
+   else if(ch==='\n'||ch==='\r'){row.push(field.trim());rows.push(row);row=[];field=''}
+   else{field+=ch}
+  }
+ }
+ if(field.length>0||row.length>0){row.push(field.trim());rows.push(row)}
+ return rows.filter(r=>r.some(cell=>cell.length>0));
+}
+function normalizeCsvHeader(h){
+ return String(h||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');
+}
+function validateStudentCsvInput(){
+ const raw=$('studentCsvPaste')?.value||'';
+ const parsed=parseCsvText(raw);
+ if(parsed.length<2){
+  parsedStudentCsvRows=[];
+  if($('runStudentCsvImport'))$('runStudentCsvImport').disabled=true;
+  if($('studentCsvPreview')){$('studentCsvPreview').innerHTML='';$('studentCsvPreview').classList.add('hidden')}
+  studentCsvStatus('Paste or upload a CSV with a header row and at least one student row.','error');
+  return;
+ }
+ const headers=parsed[0].map(normalizeCsvHeader);
+ const colIdx=(...aliases)=>{
+  for(const a of aliases){const idx=headers.indexOf(a);if(idx>=0)return idx}
+  return -1;
+ };
+ const iName=colIdx('full_name','student_name','name');
+ const iClass=colIdx('class_name','class');
+ const iCode=colIdx('student_code','admission_number','student_id','code');
+ const iGName=colIdx('guardian_name','parent_name');
+ const iGPhone=colIdx('guardian_phone','parent_phone','phone');
+ const iGEmail=colIdx('guardian_email','parent_email','email');
+ const iDob=colIdx('date_of_birth','dob');
+ if(iName<0){
+  parsedStudentCsvRows=[];
+  if($('runStudentCsvImport'))$('runStudentCsvImport').disabled=true;
+  studentCsvStatus('Missing required header column: full_name. Download the CSV template to see the expected format.','error');
+  return;
+ }
+ const fallbackClassId=$('studentCsvDefaultClass')?.value||'';
+ const skipDupes=$('studentCsvSkipDuplicates')?.checked!==false;
+ const classByName=new Map(classes.map(c=>[c.name.trim().toLowerCase(),c]));
+ const classById=new Map(classes.map(c=>[c.id,c]));
+ const existingCodes=new Set(students.map(s=>String(s.student_code||'').trim().toLowerCase()).filter(Boolean));
+ const existingNameClass=new Set(students.map(s=>s.full_name.trim().toLowerCase()+'|'+s.class_id));
+ const batchCodes=new Set(),batchNameClass=new Set();
+
+ const evaluated=[];
+ for(let r=1;r<parsed.length;r++){
+  const cells=parsed[r];
+  const fullName=(cells[iName]||'').trim();
+  const rawClass=iClass>=0?(cells[iClass]||'').trim():'';
+  const studentCode=iCode>=0?(cells[iCode]||'').trim():'';
+  const guardianName=iGName>=0?(cells[iGName]||'').trim():'';
+  const guardianPhone=iGPhone>=0?(cells[iGPhone]||'').trim():'';
+  const guardianEmail=iGEmail>=0?(cells[iGEmail]||'').trim().toLowerCase():'';
+  const dob=iDob>=0?(cells[iDob]||'').trim():'';
+  const cls=rawClass?classByName.get(rawClass.toLowerCase()):(fallbackClassId?classById.get(fallbackClassId):null);
+  const errors=[];
+  let status='valid';
+  if(!fullName)errors.push('Missing full_name');
+  if(!cls)errors.push(rawClass?('Unknown class "'+rawClass+'"'):'Missing class_name (or select a fallback class)');
+  if(guardianEmail&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guardianEmail))errors.push('Invalid guardian_email');
+  if(dob&&!/^\d{4}-\d{2}-\d{2}$/.test(dob))errors.push('date_of_birth must be YYYY-MM-DD');
+  const codeKey=studentCode.toLowerCase();
+  const ncKey=cls?(fullName.toLowerCase()+'|'+cls.id):'';
+  if(!errors.length&&skipDupes){
+   if((codeKey&&(existingCodes.has(codeKey)||batchCodes.has(codeKey)))||(ncKey&&(existingNameClass.has(ncKey)||batchNameClass.has(ncKey)))){
+    status='duplicate';
+    errors.push('Duplicate (will be skipped)');
+   }
+  }
+  if(errors.length&&status!=='duplicate')status='invalid';
+  if(status==='valid'){
+   if(codeKey)batchCodes.add(codeKey);
+   if(ncKey)batchNameClass.add(ncKey);
+  }
+  evaluated.push({line:r+1,fullName,classId:cls?.id||'',className:cls?.name||rawClass||'—',studentCode,guardianName,guardianPhone,guardianEmail,dob,status,reason:errors.join('; ')});
+ }
+ parsedStudentCsvRows=evaluated;
+ const validCount=evaluated.filter(x=>x.status==='valid').length;
+ const dupeCount=evaluated.filter(x=>x.status==='duplicate').length;
+ const errCount=evaluated.filter(x=>x.status==='invalid').length;
+ if($('runStudentCsvImport')){
+  $('runStudentCsvImport').disabled=validCount===0;
+  $('runStudentCsvImport').textContent='Import '+validCount+' valid '+(validCount===1?'row':'rows');
+ }
+ studentCsvStatus('Validated '+evaluated.length+' rows: '+validCount+' ready to import, '+dupeCount+' duplicates skipped, '+errCount+' with errors.',validCount>0?'success':'error');
+ const preview=$('studentCsvPreview');
+ if(preview){
+  preview.innerHTML='<div class="table-wrap"><table class="report-table"><thead><tr><th>Row</th><th>Student</th><th>Class</th><th>Student ID</th><th>Guardian</th><th>Status</th></tr></thead><tbody>'+evaluated.slice(0,100).map(item=>'<tr><td>'+item.line+'</td><td>'+esc(item.fullName||'—')+'</td><td>'+esc(item.className)+'</td><td>'+esc(item.studentCode||'Auto/blank')+'</td><td>'+esc([item.guardianName,item.guardianPhone,item.guardianEmail].filter(Boolean).join(' · ')||'—')+'</td><td><span class="status">'+(item.status==='valid'?'Ready':esc(item.reason))+'</span></td></tr>').join('')+'</tbody></table></div>'+(evaluated.length>100?'<p class="muted" style="margin-top:8px">Showing first 100 of '+evaluated.length+' rows.</p>':'');
+  preview.classList.remove('hidden');
+ }
+}
+$('downloadStudentCsvTemplate')?.addEventListener('click',()=>{
+ const sampleClass=classes[0]?.name||'Primary 1';
+ downloadCsv('schoolflow-students-template.csv',['full_name','class_name','student_code','guardian_name','guardian_phone','guardian_email','date_of_birth'],[
+  ['Adaeze Okafor',sampleClass,'SF-2026-101','Ngozi Okafor','08031234567','ngozi.okafor@example.com','2016-05-14'],
+  ['Chinedu Balogun',sampleClass,'SF-2026-102','Tunde Balogun','08098765432','','2015-11-02']
+ ]);
+ studentCsvStatus('CSV template downloaded. Fill it in Excel or Google Sheets and save as CSV.','success');
+});
+$('studentCsvFile')?.addEventListener('change',async e=>{
+ const file=e.target.files?.[0];
+ if(!file)return;
+ try{
+  const text=await file.text();
+  if($('studentCsvPaste'))$('studentCsvPaste').value=text;
+  validateStudentCsvInput();
+ }catch(err){
+  studentCsvStatus(err.message||'Could not read the CSV file.','error');
+ }
+});
+$('previewStudentCsvBtn')?.addEventListener('click',validateStudentCsvInput);
+$('clearStudentCsvBtn')?.addEventListener('click',()=>{
+ parsedStudentCsvRows=[];
+ if($('studentCsvFile'))$('studentCsvFile').value='';
+ if($('studentCsvPaste'))$('studentCsvPaste').value='';
+ if($('studentCsvPreview')){$('studentCsvPreview').innerHTML='';$('studentCsvPreview').classList.add('hidden')}
+ if($('runStudentCsvImport')){$('runStudentCsvImport').disabled=true;$('runStudentCsvImport').textContent='Import valid rows'}
+ studentCsvStatus('');
+});
+$('runStudentCsvImport')?.addEventListener('click',async()=>{
+ if(profile?.role!=='admin'){studentCsvStatus('Only school administrators can bulk import students.','error');return}
+ const toImport=parsedStudentCsvRows.filter(r=>r.status==='valid');
+ if(!toImport.length){studentCsvStatus('No valid rows to import.','error');return}
+ const autoApprove=$('studentCsvAutoApprove')?.checked!==false;
+ const btn=$('runStudentCsvImport');
+ btn.disabled=true;
+ let imported=0,failed=0;
+ const failureNotes=[];
+ const todayDate=today();
+ try{
+  for(const row of toImport){
+   studentCsvStatus('Importing '+(imported+failed+1)+' of '+toImport.length+': '+row.fullName+'…');
+   try{
+    if(row.guardianName&&row.guardianPhone){
+     const {data,error}=await db.rpc('schoolflow_submit_admission',{
+      p_class_id:row.classId,
+      p_full_name:row.fullName,
+      p_admission_date:todayDate,
+      p_date_of_birth:row.dob||null,
+      p_guardian_name:row.guardianName,
+      p_guardian_phone:row.guardianPhone,
+      p_guardian_email:row.guardianEmail||null
+     });
+     if(error)throw error;
+     const createdId=data?.[0]?.student_id||data?.[0]?.id||null;
+     if(createdId&&row.studentCode){
+      await db.from('students').update({student_code:row.studentCode}).eq('id',createdId).eq('school_id',profile.school_id);
+     }
+     if(createdId&&autoApprove){
+      const {error:revErr}=await db.rpc('schoolflow_review_admission',{p_student_id:createdId,p_decision:'approve'});
+      if(revErr)throw revErr;
+     }
+    }else{
+     const {error}=await db.from('students').insert({
+      school_id:profile.school_id,
+      class_id:row.classId,
+      full_name:row.fullName,
+      student_code:row.studentCode||null,
+      admission_date:todayDate,
+      admission_status:'admitted',
+      active:true
+     });
+     if(error)throw error;
+    }
+    imported++;
+   }catch(rowErr){
+    failed++;
+    failureNotes.push('Row '+row.line+' ('+row.fullName+'): '+(rowErr?.message||String(rowErr)));
+   }
+  }
+  await loadStudents();
+  await loadGuardians();
+  renderClasses();
+  renderStudentDirectory();
+  renderAdmissions();
+  renderParentLinks();
+  renderRegister();
+  renderWorkspaceOverview();
+  analyticsCentre.invalidate(['enrolment','guardians']);
+  if(failed===0){
+   studentCsvStatus('Imported '+imported+' '+(imported===1?'student':'students')+' successfully.','success');
+   msg('Bulk CSV import completed: '+imported+' students added.','success');
+  }else{
+   studentCsvStatus('Imported '+imported+' students; '+failed+' failed. '+failureNotes.slice(0,3).join(' | '),'error');
+  }
+  parsedStudentCsvRows=[];
+  if($('studentCsvPreview'))$('studentCsvPreview').classList.add('hidden');
+ }finally{
+  btn.disabled=true;
+  btn.textContent='Import valid rows';
+ }
+});
+
+/* =========================================================================
+ * Bulk Class Fee Assignment (Admin Tool)
+ * ========================================================================= */
+function bulkFeeStatus(t,type=''){
+ const el=$('bulkFeeStatus');
+ if(!el)return;
+ if(!t){el.textContent='';el.className='message hidden';return}
+ el.textContent=t;
+ el.className='message'+(type?' '+type:'');
+ el.classList.remove('hidden');
+}
+function getBulkFeeTargets(){
+ const targetClass=$('bulkFeeClass')?.value||'all';
+ const year=($('bulkFeeYear')?.value||'').trim();
+ const term=$('bulkFeeTerm')?.value||'First Term';
+ const skipExisting=$('bulkFeeSkipExisting')?.checked!==false;
+ const activeStudents=students.filter(s=>s.active!==false&&(s.admission_status||'admitted')==='admitted'&&(targetClass==='all'||s.class_id===targetClass));
+ const existingSet=new Set(
+  feeRecords
+   .filter(r=>String(r.academic_year||'').trim().toLowerCase()===year.toLowerCase()&&String(r.term||'').trim().toLowerCase()===term.toLowerCase())
+   .map(r=>r.student_id)
+ );
+ const toUpdate=skipExisting?activeStudents.filter(s=>!existingSet.has(s.id)):activeStudents;
+ return {activeStudents,toUpdate,skippedCount:activeStudents.length-toUpdate.length,year,term};
+}
+function updateBulkFeePreview(){
+ const previewEl=$('bulkFeePreviewText');
+ if(!previewEl)return;
+ if($('bulkFeeYear')&&!$('bulkFeeYear').value)$('bulkFeeYear').value=feeRecords[0]?.academic_year||currentAcademicYear();
+ const {activeStudents,toUpdate,skippedCount,year,term}=getBulkFeeTargets();
+ const due=Number($('bulkFeeAmountDue')?.value||0);
+ const clsLabel=$('bulkFeeClass')?.value==='all'?'all active classes':(classes.find(c=>c.id===$('bulkFeeClass')?.value)?.name||'selected class');
+ if(!activeStudents.length){
+  previewEl.textContent='No active admitted students found in '+clsLabel+'.';
+  return;
+ }
+ previewEl.textContent=toUpdate.length+' of '+activeStudents.length+' students in '+clsLabel+' will be assigned '+(due>0?money(due):'this fee')+' for '+(year||'this year')+' · '+term+(skippedCount>0?' ('+skippedCount+' already have a record and will be skipped).':'.');
+}
+['bulkFeeClass','bulkFeeYear','bulkFeeTerm','bulkFeeAmountDue','bulkFeeSkipExisting'].forEach(id=>{
+ $(id)?.addEventListener('change',updateBulkFeePreview);
+ $(id)?.addEventListener('input',updateBulkFeePreview);
+});
+$('bulkFeeForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();
+ if(profile?.role!=='admin'){bulkFeeStatus('Only the school admin can assign fees.','error');return}
+ const due=Number($('bulkFeeAmountDue')?.value);
+ const note=($('bulkFeeNote')?.value||'').trim()||null;
+ const {toUpdate,skippedCount,year,term}=getBulkFeeTargets();
+ if(!year||!Number.isFinite(due)||due<=0){bulkFeeStatus('Enter a valid academic year and fee amount greater than zero.','error');return}
+ if(!toUpdate.length){bulkFeeStatus('All students in this selection already have a fee record for '+year+' · '+term+'.','error');return}
+ if(!confirm('Assign '+money(due)+' for '+year+' · '+term+' to '+toUpdate.length+' students?'+(skippedCount?' ('+skippedCount+' existing records will be skipped.)':'')))return;
+ const btn=$('runBulkFeeBtn');
+ btn.disabled=true;
+ let saved=0,failed=0;
+ try{
+  for(const st of toUpdate){
+   bulkFeeStatus('Assigning fee '+(saved+failed+1)+' of '+toUpdate.length+': '+st.full_name+'…');
+   const {error}=await db.rpc('schoolflow_save_fee_record',{
+    p_student_id:st.id,
+    p_academic_year:year,
+    p_term:term,
+    p_amount_due:due,
+    p_amount_paid_now:0,
+    p_payment_method:'other',
+    p_reference:null,
+    p_note:note
+   });
+   if(error)failed++;
+   else saved++;
+  }
+  analyticsCentre.invalidate(['fees','finance']);
+  await loadFeeRecords();
+  if($('feeFilterYear')&&[...$('feeFilterYear').options].some(o=>o.value===year))$('feeFilterYear').value=year;
+  if($('feeFilterTerm'))$('feeFilterTerm').value=term;
+  renderFees();
+  loadOverviewAnalytics().catch(()=>{});
+  if(failed===0){
+   bulkFeeStatus('Assigned '+money(due)+' to '+saved+' students for '+year+' · '+term+'.','success');
+   msg('Bulk fee assignment saved for '+saved+' students.','success');
+  }else{
+   bulkFeeStatus('Assigned to '+saved+' students; '+failed+' failed. Check permissions or retry.','error');
+  }
+ }catch(err){
+  bulkFeeStatus(err.message||'Bulk fee assignment failed.','error');
+ }finally{
+  btn.disabled=false;
+  updateBulkFeePreview();
+ }
+});
+
+/* =========================================================================
+ * Printable Fee Receipts & Statements Modal (hidden-iframe print)
+ * ========================================================================= */
+let activeFeeReceiptHtml='',activeFeeReceiptTitle='Fee Receipt';
+function closeFeeReceiptModal(){
+ const backdrop=$('feeReceiptBackdrop');
+ if(!backdrop)return;
+ backdrop.classList.add('hidden');
+ backdrop.setAttribute('aria-hidden','true');
+ document.body.classList.remove('modal-open');
+}
+function openFeeReceiptModal({paymentId=null,feeRecordId=null}={}){
+ const payment=paymentId?feePayments.find(p=>p.id===paymentId):null;
+ const fee=payment?feeRecords.find(r=>r.id===payment.fee_record_id):feeRecords.find(r=>r.id===feeRecordId);
+ if(!fee&&!payment){msg('Could not find that fee record or payment receipt.','error');return}
+ const student=students.find(s=>s.id===fee?.student_id);
+ const cls=student?classes.find(c=>c.id===student.class_id):null;
+ const tpl=typeof loadReportTemplate==='function'?loadReportTemplate():{primaryColor:'#1e3a8a',logoDataUrl:'',address:'',motto:''};
+ const brandColor=tpl.primaryColor||'#1e3a8a';
+ const relatedPayments=fee?feePayments.filter(p=>p.fee_record_id===fee.id):[];
+ const due=Number(fee?.amount_due||0),paid=Number(fee?.amount_paid||0),balance=Math.max(0,due-paid);
+ const isReceipt=Boolean(payment);
+ const docTitle=isReceipt?'OFFICIAL FEE PAYMENT RECEIPT':'STUDENT FEE STATEMENT';
+ const receiptNo=isReceipt?('RCP-'+String(payment.id||'').slice(0,8).toUpperCase()):('STM-'+String(fee?.id||'').slice(0,8).toUpperCase());
+ const issuedDate=new Date().toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});
+ const logoHtml=tpl.logoDataUrl?'<img src="'+esc(tpl.logoDataUrl)+'" alt="School logo" style="height:56px;width:56px;object-fit:contain;border-radius:6px">':'';
+ const html='<div class="sf-receipt-sheet" style="border:1.5px solid '+esc(brandColor)+';border-radius:10px;padding:22px;background:#fff;color:#111827">'
+  +'<div style="display:flex;align-items:center;justify-content:space-between;gap:14px;border-bottom:2px solid '+esc(brandColor)+';padding-bottom:14px;margin-bottom:16px">'
+  +'<div style="display:flex;align-items:center;gap:12px">'+logoHtml+'<div><h2 style="margin:0;color:'+esc(brandColor)+';font-size:20px">'+esc(schoolDisplayName)+'</h2>'+(tpl.address?'<div style="font-size:12px;color:#4b5563;margin-top:2px">'+esc(tpl.address)+'</div>':'')+'<div style="font-size:12px;font-weight:700;letter-spacing:.06em;margin-top:4px;color:#374151">'+docTitle+'</div></div></div>'
+  +'<div style="text-align:right;font-size:12px;color:#4b5563"><div><strong>Ref:</strong> '+esc(receiptNo)+'</div><div><strong>Issued:</strong> '+esc(issuedDate)+'</div></div>'
+  +'</div>'
+  +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px 18px;font-size:13px;margin-bottom:16px;background:#f8fafc;padding:12px 14px;border-radius:8px">'
+  +'<div><strong>Student:</strong> '+esc(student?.full_name||'Student record')+'</div>'
+  +'<div><strong>Student ID:</strong> '+esc(student?.student_code||'Not assigned')+'</div>'
+  +'<div><strong>Class:</strong> '+esc(cls?.name||'Unassigned')+'</div>'
+  +'<div><strong>Session &amp; Term:</strong> '+esc((fee?.academic_year||'—')+' · '+(fee?.term||'—'))+'</div>'
+  +'</div>'
+  +(isReceipt
+   ?('<div style="border:1px solid #d1d5db;border-radius:8px;padding:14px;margin-bottom:16px">'
+     +'<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px"><span style="font-size:13px;color:#4b5563">Amount Received</span><strong style="font-size:22px;color:'+esc(brandColor)+'">'+esc(money(payment.amount))+'</strong></div>'
+     +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12.5px;color:#374151">'
+     +'<div><strong>Date Paid:</strong> '+esc(payment.paid_at?new Date(payment.paid_at).toLocaleString('en-GB'):'—')+'</div>'
+     +'<div><strong>Method:</strong> '+esc(String(payment.payment_method||'other').replaceAll('_',' '))+'</div>'
+     +'<div><strong>Payment Ref:</strong> '+esc(payment.reference||'—')+'</div>'
+     +'<div><strong>Status:</strong> '+esc(payment.status||'posted')+'</div>'
+     +(payment.note?'<div style="grid-column:1/-1"><strong>Note:</strong> '+esc(payment.note)+'</div>':'')
+     +'</div></div>')
+   :'')
+  +'<table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:16px"><thead><tr style="background:#f3f4f6"><th style="border:1px solid #d1d5db;padding:8px;text-align:left">Summary</th><th style="border:1px solid #d1d5db;padding:8px;text-align:right">Amount</th></tr></thead><tbody>'
+  +'<tr><td style="border:1px solid #d1d5db;padding:8px">Total Term Fee Due</td><td style="border:1px solid #d1d5db;padding:8px;text-align:right">'+esc(money(due))+'</td></tr>'
+  +'<tr><td style="border:1px solid #d1d5db;padding:8px">Total Paid to Date</td><td style="border:1px solid #d1d5db;padding:8px;text-align:right;color:#15803d;font-weight:600">'+esc(money(paid))+'</td></tr>'
+  +'<tr><td style="border:1px solid #d1d5db;padding:8px;font-weight:700">Outstanding Balance</td><td style="border:1px solid #d1d5db;padding:8px;text-align:right;font-weight:700;color:'+(balance>0?'#b91c1c':'#15803d')+'">'+esc(money(balance))+'</td></tr>'
+  +'</tbody></table>'
+  +(!isReceipt&&relatedPayments.length
+   ?('<h4 style="margin:0 0 8px;font-size:13px;color:#374151">Recorded Payments</h4><table style="width:100%;border-collapse:collapse;font-size:12px;margin-bottom:16px"><thead><tr style="background:#f9fafb"><th style="border:1px solid #e5e7eb;padding:6px;text-align:left">Date</th><th style="border:1px solid #e5e7eb;padding:6px;text-align:left">Method</th><th style="border:1px solid #e5e7eb;padding:6px;text-align:left">Ref</th><th style="border:1px solid #e5e7eb;padding:6px;text-align:right">Amount</th></tr></thead><tbody>'+relatedPayments.map(p=>'<tr><td style="border:1px solid #e5e7eb;padding:6px">'+esc(p.paid_at?new Date(p.paid_at).toLocaleDateString('en-GB'):'—')+'</td><td style="border:1px solid #e5e7eb;padding:6px">'+esc(String(p.payment_method||'other').replaceAll('_',' '))+'</td><td style="border:1px solid #e5e7eb;padding:6px">'+esc(p.reference||'—')+'</td><td style="border:1px solid #e5e7eb;padding:6px;text-align:right">'+esc(money(p.amount))+'</td></tr>').join('')+'</tbody></table>')
+   :'')
+  +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:32px;margin-top:28px;font-size:12px;color:#4b5563"><div style="border-top:1px solid #9ca3af;padding-top:6px">Bursar / Accounts Officer</div><div style="border-top:1px solid #9ca3af;padding-top:6px">School Stamp &amp; Date</div></div>'
+  +'</div>';
+ activeFeeReceiptHtml=html;
+ activeFeeReceiptTitle=(student?.full_name||'Student')+' — '+(isReceipt?'Fee Receipt':'Fee Statement');
+ if($('feeReceiptTitle'))$('feeReceiptTitle').textContent=isReceipt?'Official Fee Receipt':'Student Fee Statement';
+ if($('feeReceiptBody'))$('feeReceiptBody').innerHTML=html;
+ const backdrop=$('feeReceiptBackdrop');
+ if(backdrop){
+  backdrop.classList.remove('hidden');
+  backdrop.setAttribute('aria-hidden','false');
+  document.body.classList.add('modal-open');
+ }
+}
+$('closeFeeReceiptBtn')?.addEventListener('click',closeFeeReceiptModal);
+document.querySelectorAll('[data-receipt-close]').forEach(b=>b.addEventListener('click',closeFeeReceiptModal));
+$('feeReceiptBackdrop')?.addEventListener('click',e=>{if(e.target===$('feeReceiptBackdrop'))closeFeeReceiptModal()});
+$('printFeeReceiptBtn')?.addEventListener('click',()=>{
+ if(!activeFeeReceiptHtml)return;
+ printHtmlViaHiddenFrame(activeFeeReceiptTitle,activeFeeReceiptHtml,'');
+});
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!$('feeReceiptBackdrop')?.classList.contains('hidden')){
+  e.preventDefault();
+  closeFeeReceiptModal();
+ }
+});
+
+/* =========================================================================
+ * Parent Onboarding Helpers (WhatsApp Messages & Guardian Directory CSV)
+ * ========================================================================= */
+async function copyTextToClipboard(text,successMsg){
+ try{
+  if(navigator.clipboard?.writeText){
+   await navigator.clipboard.writeText(text);
+   parentLinkMessage(successMsg,'success');
+  }else{
+   parentLinkMessage('Clipboard copy is unavailable in this browser.','error');
+  }
+ }catch(_e){
+  parentLinkMessage('Could not copy to clipboard. Check browser clipboard permissions.','error');
+ }
+}
+async function copyParentWhatsappMessage(g){
+ const st=students.find(s=>s.id===g.student_id);
+ const cl=st?classes.find(c=>c.id===st.class_id):null;
+ const parentPortalUrl=new URL('parent.html',window.location.origin).href;
+ const hasEmail=Boolean(String(g.guardian_email||'').trim());
+ const greeting='Hello '+(g.guardian_name||'Parent/Guardian')+',';
+ const studentPart=(st?.full_name||'your child')+(cl?' ('+cl.name+')':'');
+ const text=hasEmail
+  ?(greeting+'\n\n'+schoolDisplayName+' now uses SchoolFlow for attendance, results, and fee updates for '+studentPart+'.\n\nPlease open the Parent Portal:\n'+parentPortalUrl+'\n\nSign up or sign in using your email address: '+g.guardian_email+' (confirm your email if prompted) to view '+studentPart+'\'s records.\n\nThank you,\n'+schoolDisplayName)
+  :(greeting+'\n\n'+schoolDisplayName+' is setting up our Parent Portal on SchoolFlow so you can view attendance, report cards, and fee records for '+studentPart+'.\n\nPlease reply with your active email address so we can send your secure Parent Portal invitation.\n\nThank you,\n'+schoolDisplayName);
+ await copyTextToClipboard(text,'WhatsApp onboarding message copied for '+(g.guardian_name||'guardian')+'.');
+}
+$('copyParentWhatsappGuideBtn')?.addEventListener('click',async()=>{
+ const parentPortalUrl=new URL('parent.html',window.location.origin).href;
+ const guide='Dear Parents & Guardians,\n\n'+schoolDisplayName+' has launched our Parent Portal on SchoolFlow! You can now check daily attendance, term report cards, and school fee updates online.\n\nHow to join:\n1. Make sure the school office has your active email address.\n2. Open the Parent Portal: '+parentPortalUrl+'\n3. Create an account (or sign in) with that exact email address and verify your inbox.\n\nThank you,\n'+schoolDisplayName+' Administration';
+ await copyTextToClipboard(guide,'General Parent Portal WhatsApp guide copied to clipboard.');
+});
+$('exportGuardiansCsvBtn')?.addEventListener('click',()=>{
+ if(!guardians.length){parentLinkMessage('No guardian records available to export.','error');return}
+ const studentMap=new Map(students.map(s=>[s.id,s]));
+ const classMap=new Map(classes.map(c=>[c.id,c]));
+ const rows=guardians.map(g=>{
+  const st=studentMap.get(g.student_id);
+  const cl=st?classMap.get(st.class_id):null;
+  const status=g.guardian_user_id?'Linked':g.guardian_email?'Email saved':'Missing email';
+  return [g.guardian_name||'',g.guardian_phone||'',g.guardian_email||'',st?.full_name||'',st?.student_code||'',cl?.name||'',status];
+ });
+ downloadCsv('schoolflow-guardians-'+slugifyFilename(schoolDisplayName)+'.csv',['Guardian Name','Phone','Email','Student Name','Student ID','Class','Portal Status'],rows);
+ parentLinkMessage('Exported '+rows.length+' guardian records to CSV.','success');
+});
+
+/* =========================================================================
+ * Per-School Report Card Branding & Template Customizer
+ * ========================================================================= */
+const VALID_RC_LAYOUTS=new Set(['classic','modern','minimal','framed']);
+const SAFE_LOGO_DATA_URL_RE=/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+function getDefaultReportTemplate(){
+ return {
+  layout:'classic',
+  primaryColor:'#1e3a8a',
+  accentColor:'#d97706',
+  logoDataUrl:'',
+  docTitle:'STUDENT REPORT CARD',
+  motto:'',
+  address:'',
+  nextTermDate:'',
+  sigLeft:"Class Teacher's Signature",
+  sigRight:"Headteacher / Principal's Signature",
+  gradingNote:'Grading scale: A 70%+, B 60%+, C 50%+, D 45%+, E 40%+, F below 40%.',
+  showBreakdown:true,
+  showClassStats:true,
+  showAttendance:true,
+  showRemarks:true,
+  showPrincipalBox:true,
+  showGradingKey:true
+ };
+}
+function getReportTemplateStorageKey(){
+ return 'schoolflow-report-template:'+(profile?.school_id||'default');
+}
+function sanitizeHexColor(v,fallback){
+ const s=String(v||'').trim();
+ return /^#[0-9a-fA-F]{6}$/.test(s)?s:fallback;
+}
+function sanitizeReportTemplate(raw){
+ const def=getDefaultReportTemplate();
+ const src=raw&&typeof raw==='object'?raw:{};
+ const logo=typeof src.logoDataUrl==='string'&&SAFE_LOGO_DATA_URL_RE.test(src.logoDataUrl)&&src.logoDataUrl.length<350000?src.logoDataUrl:'';
+ return {
+  layout:VALID_RC_LAYOUTS.has(src.layout)?src.layout:def.layout,
+  primaryColor:sanitizeHexColor(src.primaryColor,def.primaryColor),
+  accentColor:sanitizeHexColor(src.accentColor,def.accentColor),
+  logoDataUrl:logo,
+  docTitle:String(src.docTitle??def.docTitle).slice(0,80)||def.docTitle,
+  motto:String(src.motto??'').slice(0,120),
+  address:String(src.address??'').slice(0,180),
+  nextTermDate:String(src.nextTermDate??'').slice(0,60),
+  sigLeft:String(src.sigLeft??def.sigLeft).slice(0,60)||def.sigLeft,
+  sigRight:String(src.sigRight??def.sigRight).slice(0,60)||def.sigRight,
+  gradingNote:String(src.gradingNote??def.gradingNote).slice(0,200),
+  showBreakdown:src.showBreakdown!==false,
+  showClassStats:src.showClassStats!==false,
+  showAttendance:src.showAttendance!==false,
+  showRemarks:src.showRemarks!==false,
+  showPrincipalBox:src.showPrincipalBox!==false,
+  showGradingKey:src.showGradingKey!==false
+ };
+}
+let currentReportTemplate=getDefaultReportTemplate();
+function loadReportTemplate(){
+ try{
+  const raw=localStorage.getItem(getReportTemplateStorageKey());
+  if(raw){
+   currentReportTemplate=sanitizeReportTemplate(JSON.parse(raw));
+   return currentReportTemplate;
+  }
+ }catch(_e){}
+ currentReportTemplate=getDefaultReportTemplate();
+ return currentReportTemplate;
+}
+function saveReportTemplate(tpl){
+ currentReportTemplate=sanitizeReportTemplate(tpl);
+ try{
+  localStorage.setItem(getReportTemplateStorageKey(),JSON.stringify(currentReportTemplate));
+ }catch(_e){
+  reportTemplateStatus('Could not save template to browser storage (storage quota may be full). Try a smaller logo image.','error');
+  return false;
+ }
+ return true;
+}
+function reportTemplateStatus(t,type=''){
+ const el=$('reportTemplateStatus');
+ if(!el)return;
+ if(!t){el.textContent='';el.className='message hidden';return}
+ el.textContent=t;
+ el.className='message'+(type?' '+type:'');
+ el.classList.remove('hidden');
+}
+function renderRcLogoPreview(dataUrl){
+ const box=$('rcLogoPreview'),rem=$('rcRemoveLogoBtn');
+ if(!box)return;
+ if(dataUrl&&SAFE_LOGO_DATA_URL_RE.test(dataUrl)){
+  box.innerHTML='<img src="'+esc(dataUrl)+'" alt="School logo preview">';
+  rem?.classList.remove('hidden');
+ }else{
+  box.innerHTML='<span class="muted">No logo</span>';
+  rem?.classList.add('hidden');
+ }
+}
+function syncReportTemplateUi(){
+ const tpl=loadReportTemplate();
+ if($('rcLayout'))$('rcLayout').value=tpl.layout;
+ if($('rcPrimaryColor'))$('rcPrimaryColor').value=tpl.primaryColor;
+ if($('rcAccentColor'))$('rcAccentColor').value=tpl.accentColor;
+ if($('rcDocTitle'))$('rcDocTitle').value=tpl.docTitle;
+ if($('rcMotto'))$('rcMotto').value=tpl.motto;
+ if($('rcNextTermDate'))$('rcNextTermDate').value=tpl.nextTermDate;
+ if($('rcAddress'))$('rcAddress').value=tpl.address;
+ if($('rcGradingNote'))$('rcGradingNote').value=tpl.gradingNote;
+ if($('rcSigLeft'))$('rcSigLeft').value=tpl.sigLeft;
+ if($('rcSigRight'))$('rcSigRight').value=tpl.sigRight;
+ if($('rcShowBreakdown'))$('rcShowBreakdown').checked=tpl.showBreakdown;
+ if($('rcShowClassStats'))$('rcShowClassStats').checked=tpl.showClassStats;
+ if($('rcShowAttendance'))$('rcShowAttendance').checked=tpl.showAttendance;
+ if($('rcShowRemarks'))$('rcShowRemarks').checked=tpl.showRemarks;
+ if($('rcShowPrincipalBox'))$('rcShowPrincipalBox').checked=tpl.showPrincipalBox;
+ if($('rcShowGradingKey'))$('rcShowGradingKey').checked=tpl.showGradingKey;
+ renderRcLogoPreview(tpl.logoDataUrl);
+}
+function readReportTemplateFromUi(){
+ return sanitizeReportTemplate({
+  layout:$('rcLayout')?.value,
+  primaryColor:$('rcPrimaryColor')?.value,
+  accentColor:$('rcAccentColor')?.value,
+  logoDataUrl:currentReportTemplate.logoDataUrl||'',
+  docTitle:$('rcDocTitle')?.value,
+  motto:$('rcMotto')?.value,
+  nextTermDate:$('rcNextTermDate')?.value,
+  address:$('rcAddress')?.value,
+  gradingNote:$('rcGradingNote')?.value,
+  sigLeft:$('rcSigLeft')?.value,
+  sigRight:$('rcSigRight')?.value,
+  showBreakdown:$('rcShowBreakdown')?.checked!==false,
+  showClassStats:$('rcShowClassStats')?.checked!==false,
+  showAttendance:$('rcShowAttendance')?.checked!==false,
+  showRemarks:$('rcShowRemarks')?.checked!==false,
+  showPrincipalBox:$('rcShowPrincipalBox')?.checked!==false,
+  showGradingKey:$('rcShowGradingKey')?.checked!==false
+ });
+}
+function formatOrdinal(n){
+ const num=Number(n);
+ if(!Number.isFinite(num)||num<=0)return '—';
+ const mod100=num%100;
+ if(mod100>=11&&mod100<=13)return num+'th';
+ return num+(['th','st','nd','rd'][num%10]||'th');
+}
+function getReportCardPrintCss(){
+ return '.sf-rc-doc{--rc-primary:#1e3a8a;--rc-accent:#d97706;background:#fff;color:#111827;border-radius:10px;padding:26px;border:1px solid #d1d5db;max-width:860px;margin:0 auto}'
+  +'.sf-rc-doc.sf-rc-framed{border:4px double var(--rc-primary);padding:28px;border-radius:4px}'
+  +'.sf-rc-doc.sf-rc-minimal{border:1px solid #e5e7eb;box-shadow:none}'
+  +'.sf-rc-header{display:flex;align-items:center;gap:16px;padding-bottom:16px;margin-bottom:18px;border-bottom:2.5px solid var(--rc-primary)}'
+  +'.sf-rc-classic .sf-rc-header,.sf-rc-framed .sf-rc-header{flex-direction:column;text-align:center}'
+  +'.sf-rc-modern .sf-rc-header{background:var(--rc-primary);color:#fff;padding:18px 22px;border-radius:8px;border-bottom:4px solid var(--rc-accent)}'
+  +'.sf-rc-modern .sf-rc-header .sf-rc-sub,.sf-rc-modern .sf-rc-header .sf-rc-meta{color:rgba(255,255,255,.88)}'
+  +'.sf-rc-logo{height:68px;width:68px;object-fit:contain;border-radius:8px;background:#fff;padding:4px}'
+  +'.sf-rc-school{margin:0;font-size:22px;line-height:1.2;color:var(--rc-primary)}'
+  +'.sf-rc-modern .sf-rc-school{color:#fff}'
+  +'.sf-rc-motto{font-style:italic;font-size:12.5px;margin-top:3px;color:#4b5563}'
+  +'.sf-rc-modern .sf-rc-motto{color:rgba(255,255,255,.9)}'
+  +'.sf-rc-sub{font-size:12px;color:#4b5563;margin-top:3px}'
+  +'.sf-rc-title{display:inline-block;margin-top:8px;padding:4px 12px;border-radius:4px;font-size:12px;font-weight:700;letter-spacing:.08em;background:rgba(0,0,0,.05);color:var(--rc-primary);border:1px solid rgba(0,0,0,.08)}'
+  +'.sf-rc-modern .sf-rc-title{background:rgba(255,255,255,.16);color:#fff;border-color:rgba(255,255,255,.28)}'
+  +'.sf-rc-info-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 20px;padding:12px 14px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;font-size:13px;margin-bottom:16px}'
+  +'.sf-rc-table{width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:16px}'
+  +'.sf-rc-table th{background:var(--rc-primary);color:#fff;padding:8px 9px;text-align:left;font-weight:600;border:1px solid var(--rc-primary)}'
+  +'.sf-rc-minimal .sf-rc-table th{background:#f3f4f6;color:#111827;border-color:#d1d5db}'
+  +'.sf-rc-table td{border:1px solid #d1d5db;padding:7px 9px}'
+  +'.sf-rc-table tbody tr:nth-child(even){background:#f9fafb}'
+  +'.sf-rc-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:16px}'
+  +'.sf-rc-kpi{border:1px solid #d1d5db;border-top:3px solid var(--rc-accent);border-radius:6px;padding:10px 12px;background:#fff;font-size:12px;color:#4b5563}'
+  +'.sf-rc-kpi strong{display:block;font-size:19px;color:#111827;margin-top:3px}'
+  +'.sf-rc-box{border:1px solid #d1d5db;border-radius:8px;padding:12px 14px;margin-bottom:14px;font-size:12.5px}'
+  +'.sf-rc-box h4{margin:0 0 6px;font-size:13px;color:var(--rc-primary)}'
+  +'.sf-rc-principal-grid{display:grid;grid-template-columns:2fr 1fr;gap:14px;margin-top:12px}'
+  +'.sf-rc-stamp{border:1.5px dashed #9ca3af;border-radius:6px;min-height:76px;display:flex;align-items:center;justify-content:center;font-size:11.5px;color:#6b7280;text-align:center;padding:8px}'
+  +'.sf-rc-sigs{display:grid;grid-template-columns:1fr 1fr;gap:36px;margin-top:34px;font-size:12px;color:#374151}'
+  +'.sf-rc-sig-line{border-top:1px solid #6b7280;padding-top:6px}'
+  +'.sf-rc-foot{font-size:11px;color:#6b7280;margin-top:16px;padding-top:10px;border-top:1px solid #e5e7eb}';
+}
+function buildReportCardHtml(ctx,tpl){
+ const {student,className,year,term,rows,schoolName,classStats,attendanceSummary}=ctx;
+ const sum=rows.reduce((a,r)=>a+Number(r.percentage||0),0);
+ const average=rows.length?sum/rows.length:0;
+ const overall=average>=70?'A':average>=60?'B':average>=50?'C':average>=45?'D':average>=40?'E':'F';
+ const logoHtml=tpl.logoDataUrl?'<img class="sf-rc-logo" src="'+esc(tpl.logoDataUrl)+'" alt="School crest">':'';
+ const headerHtml='<div class="sf-rc-header">'+logoHtml+'<div style="flex:1;min-width:0"><h1 class="sf-rc-school">'+esc(schoolName)+'</h1>'+(tpl.motto?'<div class="sf-rc-motto">'+esc(tpl.motto)+'</div>':'')+(tpl.address?'<div class="sf-rc-sub">'+esc(tpl.address)+'</div>':'')+'<div class="sf-rc-title">'+esc(tpl.docTitle||'STUDENT REPORT CARD')+'</div><div class="sf-rc-sub sf-rc-meta">'+esc(year)+' · '+esc(term)+'</div></div></div>';
+ const infoHtml='<div class="sf-rc-info-grid">'
+  +'<div><strong>Student Name:</strong> '+esc(student.full_name)+'</div>'
+  +'<div><strong>Class:</strong> '+esc(className)+'</div>'
+  +'<div><strong>Student ID:</strong> '+esc(student.student_code||'Not assigned')+'</div>'
+  +'<div><strong>Subjects Recorded:</strong> '+rows.length+'</div>'
+  +(tpl.nextTermDate?'<div style="grid-column:1/-1"><strong>Next Term Begins:</strong> '+esc(tpl.nextTermDate)+'</div>':'')
+  +'</div>';
+ const tableHead=tpl.showBreakdown
+  ?'<tr><th>Subject</th><th>CA</th><th>Exam</th><th>Total</th><th>%</th><th>Grade</th></tr>'
+  :'<tr><th>Subject</th><th>Total</th><th>%</th><th>Grade</th></tr>';
+ const tableBody=rows.map(r=>tpl.showBreakdown
+  ?('<tr><td>'+esc(r.subject)+'</td><td>'+esc(r.ca_score)+'/'+esc(r.ca_max)+'</td><td>'+esc(r.exam_score)+'/'+esc(r.exam_max)+'</td><td>'+esc(r.total_score)+'/'+esc(r.total_max)+'</td><td>'+esc(r.percentage)+'%</td><td><strong>'+esc(r.grade)+'</strong></td></tr>')
+  :('<tr><td>'+esc(r.subject)+'</td><td>'+esc(r.total_score)+'/'+esc(r.total_max)+'</td><td>'+esc(r.percentage)+'%</td><td><strong>'+esc(r.grade)+'</strong></td></tr>')
+ ).join('');
+ const kpiItems=[
+  '<div class="sf-rc-kpi">Student Average<strong>'+average.toFixed(1)+'%</strong></div>',
+  '<div class="sf-rc-kpi">Overall Grade<strong>'+overall+'</strong></div>'
+ ];
+ if(tpl.showClassStats&&classStats){
+  kpiItems.push('<div class="sf-rc-kpi">Class Average<strong>'+classStats.classAverage.toFixed(1)+'%</strong></div>');
+  if(classStats.position){
+   kpiItems.push('<div class="sf-rc-kpi">Class Position<strong>'+esc(formatOrdinal(classStats.position))+' of '+classStats.totalStudents+'</strong></div>');
+  }
+ }
+ if(tpl.showAttendance&&attendanceSummary){
+  const rate=attendanceSummary.total?Math.round(((attendanceSummary.present+attendanceSummary.late)/attendanceSummary.total)*100):0;
+  kpiItems.push('<div class="sf-rc-kpi">Attendance ('+rate+'%)<strong>'+attendanceSummary.present+'P · '+attendanceSummary.late+'L · '+attendanceSummary.absent+'A</strong></div>');
+ }
+ const remarksRows=rows.filter(r=>r.remarks);
+ const remarksHtml=tpl.showRemarks&&remarksRows.length
+  ?('<div class="sf-rc-box"><h4>Subject Teacher Remarks</h4>'+remarksRows.map(r=>'<p style="margin:4px 0"><strong>'+esc(r.subject)+':</strong> '+esc(r.remarks)+'</p>').join('')+'</div>')
+  :'';
+ const principalHtml=tpl.showPrincipalBox
+  ?('<div class="sf-rc-principal-grid"><div class="sf-rc-box" style="margin:0"><h4>Principal / Headteacher Comment</h4><div style="min-height:46px;border-bottom:1px dotted #9ca3af;margin-bottom:10px"></div><div style="border-bottom:1px dotted #9ca3af"></div></div><div class="sf-rc-stamp">Official School Stamp</div></div>')
+  :'';
+ const sigsHtml='<div class="sf-rc-sigs"><div class="sf-rc-sig-line">'+esc(tpl.sigLeft||"Class Teacher's Signature")+'</div><div class="sf-rc-sig-line">'+esc(tpl.sigRight||"Headteacher / Principal's Signature")+'</div></div>';
+ const footHtml=tpl.showGradingKey&&tpl.gradingNote?'<p class="sf-rc-foot">'+esc(tpl.gradingNote)+'</p>':'';
+ return '<div class="sf-rc-doc sf-rc-'+esc(tpl.layout)+'" style="--rc-primary:'+esc(tpl.primaryColor)+';--rc-accent:'+esc(tpl.accentColor)+'">'
+  +headerHtml+infoHtml
+  +'<table class="sf-rc-table"><thead>'+tableHead+'</thead><tbody>'+tableBody+'</tbody></table>'
+  +'<div class="sf-rc-kpis">'+kpiItems.join('')+'</div>'
+  +remarksHtml+principalHtml+sigsHtml+footHtml+'</div>';
+}
+function renderActiveReportCard({scroll=false}={}){
+ if(!activeReportCardContext)return;
+ const tpl=readReportTemplateFromUi();
+ const html=buildReportCardHtml(activeReportCardContext,tpl);
+ const styleTag='<style>'+getReportCardPrintCss()+'</style>';
+ $('reportCardPreview').innerHTML=styleTag+html;
+ $('printReportCard').classList.remove('hidden');
+ $('printReportCard').dataset.html=html;
+ if(scroll)$('reportCardPreview').scrollIntoView({behavior:'smooth',block:'start'});
+}
+function resizeLogoToDataUrl(file){
+ return new Promise((resolve,reject)=>{
+  if(!['image/png','image/jpeg','image/webp'].includes(file.type)){
+   reject(new Error('Please upload a PNG, JPG, or WebP logo image.'));
+   return;
+  }
+  const reader=new FileReader();
+  reader.onerror=()=>reject(new Error('Could not read the selected image file.'));
+  reader.onload=()=>{
+   const img=new Image();
+   img.onerror=()=>reject(new Error('The selected file is not a valid image.'));
+   img.onload=()=>{
+    const maxDim=240;
+    const scale=Math.min(1,maxDim/Math.max(img.width||1,img.height||1));
+    const w=Math.max(1,Math.round(img.width*scale));
+    const h=Math.max(1,Math.round(img.height*scale));
+    const canvas=document.createElement('canvas');
+    canvas.width=w;canvas.height=h;
+    const ctx=canvas.getContext('2d');
+    if(!ctx){reject(new Error('Canvas rendering is unavailable.'));return}
+    ctx.drawImage(img,0,0,w,h);
+    const dataUrl=canvas.toDataURL('image/png');
+    if(!SAFE_LOGO_DATA_URL_RE.test(dataUrl)){reject(new Error('Logo encoding failed.'));return}
+    resolve(dataUrl);
+   };
+   img.src=String(reader.result||'');
+  };
+  reader.readAsDataURL(file);
+ });
+}
+$('rcLogoFile')?.addEventListener('change',async e=>{
+ const file=e.target.files?.[0];
+ if(!file)return;
+ try{
+  const dataUrl=await resizeLogoToDataUrl(file);
+  currentReportTemplate={...readReportTemplateFromUi(),logoDataUrl:dataUrl};
+  renderRcLogoPreview(dataUrl);
+  saveReportTemplate(currentReportTemplate);
+  renderActiveReportCard();
+  reportTemplateStatus('School logo uploaded and saved to this school\'s template.','success');
+ }catch(err){
+  reportTemplateStatus(err.message||'Could not process school logo.','error');
+ }
+});
+$('rcRemoveLogoBtn')?.addEventListener('click',()=>{
+ currentReportTemplate={...readReportTemplateFromUi(),logoDataUrl:''};
+ if($('rcLogoFile'))$('rcLogoFile').value='';
+ renderRcLogoPreview('');
+ saveReportTemplate(currentReportTemplate);
+ renderActiveReportCard();
+ reportTemplateStatus('School logo removed.','success');
+});
+$('rcColorPresets')?.addEventListener('click',e=>{
+ const btn=e.target.closest('[data-rc-swatch]');
+ if(!btn)return;
+ if($('rcPrimaryColor'))$('rcPrimaryColor').value=btn.dataset.rcSwatch;
+ renderActiveReportCard();
+});
+['rcLayout','rcPrimaryColor','rcAccentColor','rcDocTitle','rcMotto','rcNextTermDate','rcAddress','rcGradingNote','rcSigLeft','rcSigRight','rcShowBreakdown','rcShowClassStats','rcShowAttendance','rcShowRemarks','rcShowPrincipalBox','rcShowGradingKey'].forEach(id=>{
+ $(id)?.addEventListener('change',()=>renderActiveReportCard());
+ $(id)?.addEventListener('input',()=>renderActiveReportCard());
+});
+$('saveReportTemplateBtn')?.addEventListener('click',()=>{
+ const tpl=readReportTemplateFromUi();
+ if(saveReportTemplate(tpl)){
+  renderActiveReportCard();
+  reportTemplateStatus('Report card branding & layout saved for '+schoolDisplayName+'.','success');
+ }
+});
+$('exportReportTemplateBtn')?.addEventListener('click',()=>{
+ const tpl=readReportTemplateFromUi();
+ const blob=new Blob([JSON.stringify(tpl,null,2)],{type:'application/json'});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;
+ a.download='schoolflow-report-template-'+slugifyFilename(schoolDisplayName)+'.json';
+ a.click();
+ URL.revokeObjectURL(url);
+ reportTemplateStatus('Report card template settings exported as JSON.','success');
+});
+$('importReportTemplateFile')?.addEventListener('change',async e=>{
+ const file=e.target.files?.[0];
+ if(!file)return;
+ try{
+  const parsed=JSON.parse(await file.text());
+  const clean=sanitizeReportTemplate(parsed);
+  if(saveReportTemplate(clean)){
+   syncReportTemplateUi();
+   renderActiveReportCard();
+   reportTemplateStatus('Imported report card template settings for '+schoolDisplayName+'.','success');
+  }
+ }catch(_err){
+  reportTemplateStatus('Could not import template JSON. Confirm it is a valid SchoolFlow template file.','error');
+ }finally{
+  e.target.value='';
+ }
+});
+$('resetReportTemplateBtn')?.addEventListener('click',()=>{
+ if(!confirm('Reset report card branding and layout back to SchoolFlow defaults?'))return;
+ const def=getDefaultReportTemplate();
+ saveReportTemplate(def);
+ if($('rcLogoFile'))$('rcLogoFile').value='';
+ syncReportTemplateUi();
+ renderActiveReportCard();
+ reportTemplateStatus('Report card template reset to defaults.','success');
+});
+
+$('registerStudentSearch')?.addEventListener('input',()=>renderRegister());
+
+let billingState=null;
+let selectedBillingPlan='monthly';
+let selectedBillingMethod='card';
+
+function billingMsg(text,type=''){
+ const el=$('billingMsg');
+ if(!el)return;
+ if(!text){el.classList.add('hidden');el.textContent='';return}
+ el.textContent=text;
+ el.className='message'+(type?' '+type:'');
+ el.classList.remove('hidden');
+}
+
+async function billingApiFetch(path,{method='GET',body=null}={}){
+ const {data:{session}}=await db.auth.getSession();
+ const token=session?.access_token||'';
+ if(!token)throw new Error('Please sign in again to manage billing.');
+ const res=await fetch(path,{
+  method,
+  headers:{
+   Authorization:'Bearer '+token,
+   ...(body?{'Content-Type':'application/json'}:{})
+  },
+  ...(body?{body:JSON.stringify(body)}:{})
+ });
+ const json=await res.json().catch(()=>({}));
+ if(!res.ok)throw new Error(json?.error||'Billing request failed.');
+ return json;
+}
+
+function formatNaira(amount){
+ return '₦'+Number(amount||0).toLocaleString('en-NG');
+}
+
+function selectBillingPlan(planCode){
+ selectedBillingPlan=planCode==='annual'?'annual':'monthly';
+ const isAnnual=selectedBillingPlan==='annual';
+ const amountText=isAnnual?'₦70,000':'₦10,000';
+ const planName=isAnnual?'Annual Premium':'Monthly Plan';
+ document.querySelectorAll('[data-bill-plan]').forEach(card=>{
+  const active=card.dataset.billPlan===selectedBillingPlan;
+  card.classList.toggle('is-selected',active);
+  card.setAttribute('aria-checked',String(active));
+  const btn=card.querySelector('[data-select-plan]');
+  if(btn)btn.textContent=active?('Selected: '+(card.dataset.billPlan==='annual'?'Annual Premium':'Monthly')):('Choose '+(card.dataset.billPlan==='annual'?'Annual Premium':'Monthly'));
+ });
+ if($('billingCheckoutTitle'))$('billingCheckoutTitle').textContent='Pay for '+planName+' ('+amountText+')';
+ if($('billingPayCardBtn'))$('billingPayCardBtn').textContent='Pay '+amountText+' with card';
+ renderBillingBankDetails();
+}
+
+function selectBillingMethod(method){
+ selectedBillingMethod=method==='bank_transfer'?'bank_transfer':'card';
+ const isTransfer=selectedBillingMethod==='bank_transfer';
+ $('billingCardPane')?.classList.toggle('hidden',isTransfer);
+ $('billingTransferPane')?.classList.toggle('hidden',!isTransfer);
+ $('billMethodCardBtn')?.classList.toggle('is-active',!isTransfer);
+ $('billMethodCardBtn')?.setAttribute('aria-selected',String(!isTransfer));
+ $('billMethodTransferBtn')?.classList.toggle('is-active',isTransfer);
+ $('billMethodTransferBtn')?.setAttribute('aria-selected',String(isTransfer));
+}
+
+function renderBillingBankDetails(){
+ const box=$('billingBankDetailsBox');
+ if(!box)return;
+ const bank=billingState?.bankDetails||{bankName:'Pending bank configuration',accountName:'Mento Solutions (SchoolFlow)',accountNumber:'Pending account configuration'};
+ const amount=selectedBillingPlan==='annual'?70000:10000;
+ const ref=billingState?.suggestedTransferRef||'SFTR-SCHOOL';
+ box.innerHTML=''
+  +'<div class="sf-bill-bank-field"><span>Bank name</span><strong>'+esc(bank.bankName)+'</strong></div>'
+  +'<div class="sf-bill-bank-field"><span>Account name</span><strong>'+esc(bank.accountName)+'</strong></div>'
+  +'<div class="sf-bill-bank-field"><span>Account number</span><strong>'+esc(bank.accountNumber)+'</strong></div>'
+  +'<div class="sf-bill-bank-field"><span>Amount &amp; reference</span><strong>'+esc(formatNaira(amount)+' · '+ref)+'</strong></div>';
+}
+
+function buildBillingSummaryHtml(sub){
+ if(!sub)return '';
+ const stateLabel=sub.accessState==='active'?'Active':sub.accessState==='trialing'?'14-Day Free Trial':sub.accessState==='grace_period'?'Grace Period':'Access Paused';
+ const stateClass=sub.accessState==='active'?' is-active':sub.accessState==='grace_period'?' is-grace':sub.accessState==='locked'?' is-locked':'';
+ const expiryDate=sub.planCode==='trial'
+  ?(sub.trialEndsAt?sub.trialEndsAt.slice(0,10):'—')
+  :(sub.currentPeriodEnd?sub.currentPeriodEnd.slice(0,10):'—');
+ const graceText=sub.planCode==='trial'
+  ?'0 days (locks after day 14)'
+  :(sub.graceDaysTotal+' days after expiry');
+ return ''
+  +'<div class="sf-bill-summary-cell"><span class="sf-bill-summary-label">Current plan</span><span class="sf-bill-summary-val">'+esc(sub.planLabel)+'</span></div>'
+  +'<div class="sf-bill-summary-cell"><span class="sf-bill-summary-label">Status</span><span class="sf-bill-summary-val'+stateClass+'">'+esc(stateLabel)+'</span></div>'
+  +'<div class="sf-bill-summary-cell"><span class="sf-bill-summary-label">'+(sub.planCode==='trial'?'Trial ends':'Period ends')+'</span><span class="sf-bill-summary-val">'+esc(expiryDate)+'</span></div>'
+  +'<div class="sf-bill-summary-cell"><span class="sf-bill-summary-label">Grace allowance</span><span class="sf-bill-summary-val">'+esc(graceText)+'</span></div>';
+}
+
+function renderBillingPaymentHistory(){
+ const host=$('billingPaymentHistoryHost');
+ if(!host)return;
+ const list=billingState?.payments||[];
+ const canApprove=Boolean(billingState?.isPlatformOwner);
+ if(!list.length){
+  host.innerHTML='<p class="muted">No subscription payments submitted yet.</p>';
+  return;
+ }
+ host.innerHTML='<div class="sf-att-table-wrap"><table class="sf-att-table sf-att-ledger"><thead><tr>'
+  +'<th>Date</th><th>Plan</th><th>Method</th><th class="sf-att-num">Amount</th><th>Reference</th><th>Status</th>'+(canApprove?'<th>Review</th>':'')
+  +'</tr></thead><tbody>'
+  +list.map(p=>{
+   const dateStr=String(p.transfer_date||p.created_at||'').slice(0,10)||'—';
+   const planName=p.plan_code==='annual'?'Annual Premium':'Monthly Plan';
+   const methodName=p.payment_method==='card'?'Card (Paystack)':'Bank transfer';
+   const stCls=p.status==='verified'?'is-present':p.status==='rejected'?'is-absent':'is-late';
+   const stLabel=p.status==='verified'?'Verified':p.status==='rejected'?'Rejected':'Pending verification';
+   const reviewCell=canApprove
+    ?('<td>'+(p.status==='pending'
+     ?('<div class="row-tight" style="gap:6px"><button type="button" class="btn-sm" data-bill-approve="'+esc(p.reference)+'">Approve</button><button type="button" class="secondary btn-sm" data-bill-reject="'+esc(p.reference)+'">Reject</button></div>')
+     :'<span class="muted">—</span>')+'</td>')
+    :'';
+   return '<tr>'
+    +'<td style="font-variant-numeric:tabular-nums">'+esc(dateStr)+'</td>'
+    +'<td>'+esc(planName)+'</td>'
+    +'<td>'+esc(methodName)+(p.payer_name?'<br><small class="muted">'+esc(p.payer_name)+(p.payer_bank?' · '+esc(p.payer_bank):'')+'</small>':'')+'</td>'
+    +'<td class="sf-att-num">'+esc(formatNaira(p.amount_ngn))+'</td>'
+    +'<td style="font-variant-numeric:tabular-nums"><code>'+esc(p.reference)+'</code></td>'
+    +'<td><span class="sf-att-status-text '+stCls+'">'+esc(stLabel)+'</span></td>'
+    +reviewCell
+    +'</tr>';
+  }).join('')
+  +'</tbody></table></div>';
+}
+
+function renderSubscriptionEnforcement(){
+ const sub=billingState?.subscription;
+ if(!sub)return;
+ const summaryHtml=buildBillingSummaryHtml(sub);
+ if($('billingStatusSummary'))$('billingStatusSummary').innerHTML=summaryHtml;
+ if($('lockoutStatusStrip'))$('lockoutStatusStrip').innerHTML=summaryHtml;
+ const canManage=Boolean(billingState?.canManageBilling);
+ const adminControls=$('billingAdminControls');
+ const billMsgEl=$('billingMsg');
+ const billSummaryEl=$('billingStatusSummary');
+ const staffNotice=$('billingStaffNotice');
+ const lockoutMount=$('lockoutBillingMount');
+ const tabBilling=$('tab-billing');
+
+ if(adminControls&&tabBilling&&lockoutMount){
+  if(sub.isLocked&&canManage){
+   if(billMsgEl)lockoutMount.appendChild(billMsgEl);
+   lockoutMount.appendChild(adminControls);
+   adminControls.classList.remove('hidden');
+  }else{
+   if(billMsgEl&&billSummaryEl&&billSummaryEl.parentElement===tabBilling){
+    tabBilling.insertBefore(billMsgEl,billSummaryEl);
+   }
+   if(staffNotice&&staffNotice.parentElement===tabBilling){
+    tabBilling.insertBefore(adminControls,staffNotice);
+   }
+   adminControls.classList.toggle('hidden',!canManage);
+  }
+ }
+ if(staffNotice)staffNotice.classList.toggle('hidden',canManage);
+
+ const cardNotice=$('billingCardConfigNotice');
+ if(cardNotice){
+  if(!billingState?.cardCheckoutConfigured){
+   cardNotice.textContent='Live card checkout will activate as soon as PAYSTACK_SECRET_KEY is configured on the server. Bank transfer is ready to use right now.';
+   cardNotice.className='message';
+   cardNotice.classList.remove('hidden');
+  }else{
+   cardNotice.classList.add('hidden');
+  }
+ }
+
+ const banner=$('subscriptionBanner');
+ if(banner){
+  const showBanner=!sub.isLocked&&(sub.accessState==='trialing'||sub.accessState==='grace_period');
+  banner.classList.toggle('hidden',!showBanner);
+  banner.classList.toggle('is-grace',sub.accessState==='grace_period');
+  if($('subscriptionBannerTitle'))$('subscriptionBannerTitle').textContent=sub.statusHeadline;
+  if($('subscriptionBannerText'))$('subscriptionBannerText').textContent=sub.statusDetail;
+  if($('subscriptionBannerBtn')){
+   $('subscriptionBannerBtn').textContent=canManage?(sub.accessState==='grace_period'?'Renew now':'Choose plan'):'View plan';
+  }
+ }
+
+ renderBillingBankDetails();
+ renderBillingPaymentHistory();
+ if($('transferDate')&&!$('transferDate').value)$('transferDate').value=today();
+
+ if(sub.isLocked){
+  if($('lockoutTitle'))$('lockoutTitle').textContent=sub.statusHeadline;
+  if($('lockoutDetail'))$('lockoutDetail').textContent=sub.statusDetail;
+  $('lockoutAdminHint')?.classList.toggle('hidden',!canManage);
+  $('lockoutStaffHint')?.classList.toggle('hidden',canManage);
+  show('subscriptionLockoutView');
+ }else if(!$('subscriptionLockoutView')?.classList.contains('hidden')){
+  show('appView');
+ }
+}
+
+async function loadBillingStatus({checkReturnRef=false}={}){
+ if(!user||!profile?.school_id)return null;
+ billingState=await billingApiFetch('/api/billing/status');
+ selectBillingPlan(selectedBillingPlan);
+ selectBillingMethod(selectedBillingMethod);
+ renderSubscriptionEnforcement();
+ if(checkReturnRef){
+  try{
+   const url=new URL(window.location.href);
+   const ref=url.searchParams.get('billing_ref');
+   if(ref&&billingState?.canManageBilling){
+    url.searchParams.delete('billing_ref');
+    window.history.replaceState({},document.title,url.pathname+url.search+url.hash);
+    await verifyCardPaymentReference(ref);
+   }
+  }catch(_e){}
+ }
+ return billingState;
+}
+
+async function verifyCardPaymentReference(reference){
+ const clean=String(reference||'').trim();
+ if(!clean){billingMsg('Enter a Paystack payment reference to verify.','error');return}
+ billingMsg('Verifying card payment with Paystack…');
+ try{
+  await billingApiFetch('/api/billing/verify',{method:'POST',body:{reference:clean}});
+  billingMsg('Payment verified! Your SchoolFlow subscription is now active.','success');
+  if($('billingVerifyRefInput'))$('billingVerifyRefInput').value='';
+  await loadBillingStatus();
+ }catch(err){
+  billingMsg(err.message||'Could not verify payment reference.','error');
+ }
+}
+
+document.querySelectorAll('[data-bill-plan]').forEach(card=>{
+ card.addEventListener('click',()=>selectBillingPlan(card.dataset.billPlan));
+ card.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectBillingPlan(card.dataset.billPlan)}});
+});
+document.querySelectorAll('[data-bill-method]').forEach(btn=>{
+ btn.addEventListener('click',()=>selectBillingMethod(btn.dataset.billMethod));
+});
+$('subscriptionBannerBtn')?.addEventListener('click',()=>setTab('billing'));
+$('billingRefreshBtn')?.addEventListener('click',()=>{loadBillingStatus().then(()=>billingMsg('Subscription status refreshed.','success')).catch(e=>billingMsg(e.message||'Could not refresh billing status.','error'))});
+$('lockoutRefreshBtn')?.addEventListener('click',()=>{loadBillingStatus().catch(e=>msg(e.message||'Could not check payment status.','error'))});
+$('lockoutSignOutBtn')?.addEventListener('click',()=>$('signOutBtn')?.click());
+
+$('billingPayCardBtn')?.addEventListener('click',async()=>{
+ const btn=$('billingPayCardBtn');
+ btn.disabled=true;
+ billingMsg('Starting secure Paystack card checkout…');
+ try{
+  const res=await billingApiFetch('/api/billing/checkout',{
+   method:'POST',
+   body:{planCode:selectedBillingPlan,callbackUrl:window.location.origin+'/portal.html'}
+  });
+  if(res?.authorizationUrl){
+   const parsed=new URL(String(res.authorizationUrl));
+   if(parsed.protocol==='https:'&&(parsed.hostname==='paystack.com'||parsed.hostname.endsWith('.paystack.com'))){
+    window.location.assign(parsed.href);
+   }else{
+    throw new Error('Blocked unexpected checkout redirect URL.');
+   }
+  }
+ }catch(err){
+  billingMsg(err.message||'Could not start card checkout.','error');
+ }finally{
+  btn.disabled=false;
+ }
+});
+
+$('billingVerifyRefBtn')?.addEventListener('click',()=>{
+ verifyCardPaymentReference($('billingVerifyRefInput')?.value||'');
+});
+
+$('billingTransferForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();
+ const btn=$('submitBankTransferBtn');
+ btn.disabled=true;
+ billingMsg('Submitting bank transfer details…');
+ try{
+  const res=await billingApiFetch('/api/billing/bank-transfer',{
+   method:'POST',
+   body:{
+    planCode:selectedBillingPlan,
+    payerName:$('transferPayerName')?.value||'',
+    payerBank:$('transferPayerBank')?.value||'',
+    transferReference:$('transferReference')?.value||'',
+    transferDate:$('transferDate')?.value||today(),
+    notes:$('transferNotes')?.value||''
+   }
+  });
+  billingMsg(res?.message||'Bank transfer submitted for verification.','success');
+  $('billingTransferForm')?.reset();
+  if($('transferDate'))$('transferDate').value=today();
+  await loadBillingStatus();
+ }catch(err){
+  billingMsg(err.message||'Could not submit bank transfer.','error');
+ }finally{
+  btn.disabled=false;
+ }
+});
+
+$('billingPaymentHistoryHost')?.addEventListener('click',async e=>{
+ const approveBtn=e.target.closest('[data-bill-approve]');
+ const rejectBtn=e.target.closest('[data-bill-reject]');
+ const btn=approveBtn||rejectBtn;
+ if(!btn)return;
+ const reference=approveBtn?approveBtn.dataset.billApprove:rejectBtn.dataset.billReject;
+ const decision=approveBtn?'approve':'reject';
+ btn.disabled=true;
+ try{
+  await billingApiFetch('/api/billing/approve',{method:'POST',body:{reference,decision}});
+  billingMsg(decision==='approve'?'Transfer approved and subscription activated.':'Transfer marked as rejected.','success');
+  await loadBillingStatus();
+ }catch(err){
+  billingMsg(err.message||'Could not update transfer status.','error');
+ }finally{
+  btn.disabled=false;
  }
 });
 

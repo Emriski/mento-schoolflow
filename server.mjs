@@ -9,6 +9,13 @@ import {
   handleTranscribeRequest,
   sendJson,
 } from "./api/_lib/gemini.js";
+import {
+  handleBankTransferApproveRequest,
+  handleBankTransferSubmitRequest,
+  handleBillingCheckoutRequest,
+  handleBillingStatusRequest,
+  handleBillingVerifyRequest,
+} from "./api/_lib/billing.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "dist");
@@ -96,6 +103,21 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/ai/chat") {
       return await handleChatRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/billing/status") {
+      return await handleBillingStatusRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/billing/checkout") {
+      return await handleBillingCheckoutRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/billing/verify") {
+      return await handleBillingVerifyRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/billing/bank-transfer") {
+      return await handleBankTransferSubmitRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/billing/approve") {
+      return await handleBankTransferApproveRequest(req, res);
     }
     return sendJson(res, 404, { error: "API route not found." });
   }

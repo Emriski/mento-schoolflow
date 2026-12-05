@@ -1114,11 +1114,12 @@ async function loadWorkspace(){
  if($('topUserAvatar'))$('topUserAvatar').textContent=initials;
  if($('topUserName'))$('topUserName').textContent=profile.full_name||'Staff';
  if($('topUserRole'))$('topUserRole').textContent=(profile.role||'staff').replace('_',' ');
- const {data:school,error:schoolError}=await workspaceStep('Loading school details',()=>db.from('schools').select('name').eq('id',profile.school_id).maybeSingle());
+ const {data:school,error:schoolError}=await workspaceStep('Loading school details',()=>db.from('schools').select('name,is_demo').eq('id',profile.school_id).maybeSingle());
  if(schoolError)throw new Error('School details failed: '+schoolError.message);
  schoolDisplayName=school?.name||'SchoolFlow';
  $('welcomeSub').textContent=(school?.name||'School workspace')+' · '+profile.role.replace('_',' ');
  $('roleBadge').textContent=profile.role.replace('_',' ');
+ $('demoWorkspaceBadge')?.classList.toggle('hidden',!Boolean(school?.is_demo));
  const canManageLeadership=['admin','head_teacher'].includes(profile.role);
  document.querySelector('[data-tab="admissions"]').classList.toggle('hidden',!canManageLeadership);
  document.querySelector('[data-tab="intake"]').classList.toggle('hidden',profile.role!=='teacher');

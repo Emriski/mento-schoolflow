@@ -1349,6 +1349,23 @@ body.sidebar-collapsed .sf-sidebar button.sidebar-quick-add-btn {
   text-transform: capitalize;
 }
 
+.sf-demo-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  border: 1px solid #f2c879;
+  border-radius: 999px;
+  background: #fff7e6;
+  color: #8a4b08;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .07em;
+  line-height: 1.2;
+}
+
+.sf-demo-badge.hidden { display: none; }
+
 /* ============================================================================
  * Main Executive Dashboard (#tab-overview) — Reference-Matched Visual Proportions
  * ============================================================================ */

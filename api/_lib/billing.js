@@ -334,34 +334,33 @@ async function activatePaidSubscription(req, { schoolId, planCode, paymentMethod
     updated_at: periodStart,
   };
 
-  if (usedServiceRole) {
-    const upsertRes = await fetch(`${url}/rest/v1/school_subscriptions?on_conflict=school_id`, {
-      method: "POST",
-      headers: {
-        ...headers,
-        Prefer: "resolution=merge-duplicates,return=representation",
-      },
-      body: JSON.stringify(payload),
-    });
-    if (upsertRes.ok) {
-      const rows = await upsertRes.json().catch(() => []);
-      return { persistedToDb: true, row: Array.isArray(rows) ? rows[0] || payload : payload };
-    }
-    const errText = await upsertRes.text().catch(() => "");
-    if (!isMissingTableError(upsertRes.status, errText)) {
-      const err = new Error("Payment verified, but saving the subscription record failed.");
-      err.statusCode = 502;
-      throw err;
-    }
+  if (!usedServiceRole) {
+    const err = new Error("Billing is not fully configured. A server-side Supabase service role key is required before payments can activate a subscription.");
+    err.statusCode = 503;
+    throw err;
   }
 
-  // Fallback for preview environments without SUPABASE_SERVICE_ROLE_KEY or before SQL migration.
-  fallbackSubscriptions.set(schoolId, {
-    ...(fallbackSubscriptions.get(schoolId) || {}),
-    ...payload,
-    verified_by: verifiedBy,
+  const upsertRes = await fetch(`${url}/rest/v1/school_subscriptions?on_conflict=school_id`, {
+    method: "POST",
+    headers: {
+      ...headers,
+      Prefer: "resolution=merge-duplicates,return=representation",
+    },
+    body: JSON.stringify(payload),
   });
-  return { persistedToDb: false, row: fallbackSubscriptions.get(schoolId) };
+  if (!upsertRes.ok) {
+    const errText = await upsertRes.text().catch(() => "");
+    const err = new Error(
+      isMissingTableError(upsertRes.status, errText)
+        ? "Billing database migration has not been applied. No payment has been activated."
+        : "Payment was verified, but saving the subscription record failed. Please contact support before retrying."
+    );
+    err.statusCode = 502;
+    throw err;
+  }
+
+  const rows = await upsertRes.json().catch(() => []);
+  return { persistedToDb: true, row: Array.isArray(rows) ? rows[0] || payload : payload };
 }
 
 function buildSafeSameOriginCallback(req, rawCallback) {
@@ -523,23 +522,34 @@ export async function handleBillingCheckoutRequest(req, res) {
       });
     }
 
-    // Record pending tokenized payment reference (never stores any card details).
+    // Record the pending reference before exposing the Paystack checkout URL.
     const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
-    if (usedServiceRole) {
-      await fetch(`${url}/rest/v1/school_subscription_payments`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          school_id: caller.schoolId,
-          plan_code: plan.code,
-          amount_ngn: plan.priceNgn,
-          payment_method: "card",
-          provider: "paystack",
-          reference,
-          status: "pending",
-          submitted_by: caller.userId,
-        }),
-      }).catch(() => {});
+    if (!usedServiceRole) {
+      return sendJson(res, 503, {
+        error: "Card payments are temporarily unavailable because secure billing storage is not configured.",
+      });
+    }
+    const paymentRes = await fetch(`${url}/rest/v1/school_subscription_payments`, {
+      method: "POST",
+      headers: { ...headers, Prefer: "return=minimal" },
+      body: JSON.stringify({
+        school_id: caller.schoolId,
+        plan_code: plan.code,
+        amount_ngn: plan.priceNgn,
+        payment_method: "card",
+        provider: "paystack",
+        reference,
+        status: "pending",
+        submitted_by: caller.userId,
+      }),
+    });
+    if (!paymentRes.ok) {
+      const paymentError = await paymentRes.text().catch(() => "");
+      return sendJson(res, 502, {
+        error: isMissingTableError(paymentRes.status, paymentError)
+          ? "Billing database migration has not been applied. Card checkout cannot start yet."
+          : "Could not securely record the payment attempt. Please try again or use bank transfer.",
+      });
     }
 
     return sendJson(res, 200, {
@@ -721,23 +731,8 @@ export async function handleBankTransferSubmitRequest(req, res) {
 
     const errText = await insRes.text().catch(() => "");
     if (isMissingTableError(insRes.status, errText)) {
-      const list = fallbackPayments.get(caller.schoolId) || [];
-      if (list.some((p) => p.reference === transferReference)) {
-        return sendJson(res, 409, { error: "This bank transfer reference has already been submitted." });
-      }
-      const saved = {
-        id: crypto.randomUUID(),
-        ...record,
-        created_at: new Date().toISOString(),
-        verified_at: null,
-      };
-      list.unshift(saved);
-      fallbackPayments.set(caller.schoolId, list);
-      return sendJson(res, 201, {
-        submitted: true,
-        payment: saved,
-        message:
-          "Bank transfer recorded for verification. Apply the subscription SQL migration to persist billing history in Supabase.",
+      return sendJson(res, 503, {
+        error: "Billing database migration has not been applied. Your transfer submission was not saved; please try again later.",
       });
     }
     if (insRes.status === 409 || errText.includes("23505")) {

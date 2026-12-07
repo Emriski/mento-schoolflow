@@ -461,3 +461,125 @@ COMMENT ON FUNCTION private.schoolflow_subscription_access_allowed(uuid) IS
 
 COMMENT ON FUNCTION private.schoolflow_enforce_active_subscription() IS
   'Blocks writes to operational school data when the owning school subscription is inactive.';
+
+-- Keep the student-membership validation helper from revealing usable school
+-- membership after a subscription has expired.
+CREATE OR REPLACE FUNCTION public.schoolflow_student_in_school(
+  p_student_id uuid,
+  p_school_id uuid
+)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = 'public', 'pg_temp'
+AS $$
+  SELECT private.schoolflow_subscription_access_allowed(p_school_id)
+    AND EXISTS (
+      SELECT 1
+      FROM public.students s
+      WHERE s.id = p_student_id
+        AND s.school_id = p_school_id
+    );
+$$;
+
+-- This routine can return existing group IDs without writing anything, so
+-- enforce the subscription explicitly rather than relying only on write triggers.
+CREATE OR REPLACE FUNCTION public.schoolflow_create_school_groups()
+RETURNS TABLE(community_conversation_id uuid, staff_conversation_id uuid)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_school_id uuid;
+  v_role text;
+  v_community uuid;
+  v_staff uuid;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'You must be signed in.';
+  END IF;
+
+  SELECT p.school_id, p.role
+    INTO v_school_id, v_role
+  FROM public.profiles p
+  WHERE p.id = v_uid;
+
+  IF v_school_id IS NULL OR v_role NOT IN ('admin', 'head_teacher') THEN
+    RAISE EXCEPTION 'Only a school administrator can create or refresh school groups.';
+  END IF;
+  IF NOT private.schoolflow_subscription_access_allowed(v_school_id) THEN
+    RAISE EXCEPTION 'School subscription is inactive. Renew to continue using SchoolFlow.';
+  END IF;
+
+  SELECT c.id INTO v_community
+  FROM public.school_conversations c
+  WHERE c.school_id = v_school_id
+    AND c.conversation_type = 'school_community'
+    AND c.subject = 'School Community'
+  ORDER BY c.created_at
+  LIMIT 1;
+
+  IF v_community IS NULL THEN
+    INSERT INTO public.school_conversations
+      (school_id, student_id, conversation_type, subject, created_by)
+    VALUES
+      (v_school_id, NULL, 'school_community', 'School Community', v_uid)
+    RETURNING id INTO v_community;
+  END IF;
+
+  SELECT c.id INTO v_staff
+  FROM public.school_conversations c
+  WHERE c.school_id = v_school_id
+    AND c.conversation_type = 'staff_group'
+    AND c.subject = 'Teachers & Administrators'
+  ORDER BY c.created_at
+  LIMIT 1;
+
+  IF v_staff IS NULL THEN
+    INSERT INTO public.school_conversations
+      (school_id, student_id, conversation_type, subject, created_by)
+    VALUES
+      (v_school_id, NULL, 'staff_group', 'Teachers & Administrators', v_uid)
+    RETURNING id INTO v_staff;
+  END IF;
+
+  DELETE FROM public.school_conversation_participants cp
+  WHERE cp.conversation_id = v_community
+    AND cp.participant_role = 'parent'
+    AND NOT EXISTS (
+      SELECT 1
+      FROM public.student_guardians g
+      WHERE g.school_id = v_school_id
+        AND g.guardian_user_id = cp.user_id
+    );
+
+  INSERT INTO public.school_conversation_participants
+    (conversation_id, user_id, participant_role)
+  SELECT v_community, p.id, p.role
+  FROM public.profiles p
+  WHERE p.school_id = v_school_id
+    AND p.role IN ('admin', 'head_teacher', 'teacher')
+  ON CONFLICT (conversation_id, user_id) DO NOTHING;
+
+  INSERT INTO public.school_conversation_participants
+    (conversation_id, user_id, participant_role)
+  SELECT v_community, g.guardian_user_id, 'parent'
+  FROM public.student_guardians g
+  WHERE g.school_id = v_school_id
+    AND g.guardian_user_id IS NOT NULL
+  ON CONFLICT (conversation_id, user_id) DO NOTHING;
+
+  INSERT INTO public.school_conversation_participants
+    (conversation_id, user_id, participant_role)
+  SELECT v_staff, p.id, p.role
+  FROM public.profiles p
+  WHERE p.school_id = v_school_id
+    AND p.role IN ('admin', 'head_teacher', 'teacher')
+  ON CONFLICT (conversation_id, user_id) DO NOTHING;
+
+  RETURN QUERY SELECT v_community, v_staff;
+END;
+$$;

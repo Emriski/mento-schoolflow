@@ -185,6 +185,15 @@ DECLARE
   school_id_value uuid;
   old_school_id_value uuid;
 BEGIN
+  -- Let PostgreSQL's nested foreign-key cascade actions complete. The parent
+  -- row's own trigger has already enforced the subscription before the cascade.
+  IF pg_trigger_depth() > 1 THEN
+    IF TG_OP = 'DELETE' THEN
+      RETURN OLD;
+    END IF;
+    RETURN NEW;
+  END IF;
+
   IF TG_TABLE_NAME = 'schools' AND TG_OP = 'INSERT' THEN
     IF (SELECT auth.uid()) IS NOT NULL
        AND NEW.created_by = (SELECT auth.uid()) THEN

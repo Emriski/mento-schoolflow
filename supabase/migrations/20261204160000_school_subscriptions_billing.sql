@@ -145,3 +145,114 @@ SELECT
   0
 FROM public.schools s
 ON CONFLICT (school_id) DO NOTHING;
+
+-- Atomically verify a bank transfer and activate the matching subscription.
+-- This function is callable only by the server's Supabase service role.
+CREATE OR REPLACE FUNCTION public.schoolflow_approve_bank_transfer(
+  p_reference text,
+  p_verified_by uuid
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  payment_row public.school_subscription_payments%ROWTYPE;
+  subscription_row public.school_subscriptions%ROWTYPE;
+  period_days integer;
+  grace_period_days integer;
+  expected_amount integer;
+  period_start timestamptz := now();
+BEGIN
+  SELECT *
+    INTO payment_row
+    FROM public.school_subscription_payments
+   WHERE reference = p_reference
+   FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Bank transfer reference not found';
+  END IF;
+
+  IF payment_row.status <> 'pending' THEN
+    RAISE EXCEPTION 'Bank transfer is not pending';
+  END IF;
+
+  IF payment_row.payment_method <> 'bank_transfer'
+     OR payment_row.provider <> 'manual_transfer' THEN
+    RAISE EXCEPTION 'Reference is not a bank transfer';
+  END IF;
+
+  IF payment_row.plan_code = 'monthly' THEN
+    period_days := 30;
+    grace_period_days := 5;
+    expected_amount := 10000;
+  ELSIF payment_row.plan_code = 'annual' THEN
+    period_days := 365;
+    grace_period_days := 10;
+    expected_amount := 70000;
+  ELSE
+    RAISE EXCEPTION 'Invalid plan or amount on bank transfer';
+  END IF;
+
+  IF payment_row.amount_ngn <> expected_amount THEN
+    RAISE EXCEPTION 'Invalid plan or amount on bank transfer';
+  END IF;
+
+  UPDATE public.school_subscription_payments
+     SET status = 'verified',
+         verified_by = p_verified_by,
+         verified_at = period_start
+   WHERE id = payment_row.id
+     AND status = 'pending'
+  RETURNING * INTO payment_row;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Bank transfer is no longer pending';
+  END IF;
+
+  INSERT INTO public.school_subscriptions (
+    school_id,
+    plan_code,
+    status,
+    current_period_start,
+    current_period_end,
+    grace_days,
+    last_payment_method,
+    last_payment_reference,
+    updated_at
+  )
+  VALUES (
+    payment_row.school_id,
+    payment_row.plan_code,
+    'active',
+    period_start,
+    period_start + make_interval(days => period_days),
+    grace_period_days,
+    'bank_transfer',
+    payment_row.reference,
+    period_start
+  )
+  ON CONFLICT (school_id) DO UPDATE
+    SET plan_code = EXCLUDED.plan_code,
+        status = 'active',
+        current_period_start = EXCLUDED.current_period_start,
+        current_period_end = EXCLUDED.current_period_end,
+        grace_days = EXCLUDED.grace_days,
+        last_payment_method = EXCLUDED.last_payment_method,
+        last_payment_reference = EXCLUDED.last_payment_reference,
+        updated_at = EXCLUDED.updated_at
+  RETURNING * INTO subscription_row;
+
+  RETURN jsonb_build_object(
+    'payment', to_jsonb(payment_row),
+    'subscription', to_jsonb(subscription_row)
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.schoolflow_approve_bank_transfer(text, uuid)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.schoolflow_approve_bank_transfer(text, uuid)
+  TO service_role;

@@ -812,6 +812,7 @@ export async function handleBankTransferApproveRequest(req, res) {
         error: "Only authorized SchoolFlow billing administrators can approve bank transfers.",
       });
     }
+
     const body = await readJsonBody(req, 8 * 1024);
     const reference = String(body?.reference || "").trim();
     const decision = String(body?.decision || "approve").trim().toLowerCase();
@@ -823,76 +824,116 @@ export async function handleBankTransferApproveRequest(req, res) {
     }
 
     const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
-    let payment = null;
-    let usingDb = false;
-
-    if (usedServiceRole) {
-      const findRes = await fetch(
-        `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}&select=*&limit=1`,
-        { method: "GET", headers }
-      );
-      if (findRes.ok) {
-        const rows = await findRes.json().catch(() => []);
-        payment = Array.isArray(rows) ? rows[0] || null : null;
-        usingDb = true;
-      }
+    if (!usedServiceRole) {
+      return sendJson(res, 503, {
+        error: "Bank-transfer review is unavailable until the server-side Supabase service role key is configured.",
+      });
     }
 
-    if (!payment) {
-      for (const list of fallbackPayments.values()) {
-        const hit = list.find((p) => p.reference === reference);
-        if (hit) {
-          payment = hit;
-          break;
-        }
-      }
+    const findRes = await fetch(
+      `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}&select=id,school_id,plan_code,amount_ngn,payment_method,provider,reference,status&limit=2`,
+      { method: "GET", headers }
+    );
+    if (!findRes.ok) {
+      const errText = await findRes.text().catch(() => "");
+      return sendJson(res, isMissingTableError(findRes.status, errText) ? 503 : 502, {
+        error: isMissingTableError(findRes.status, errText)
+          ? "Billing database migration has not been applied. No transfer was reviewed."
+          : "Could not load the bank-transfer record. No changes were made.",
+      });
     }
 
-    if (!payment) {
+    const rows = await findRes.json().catch(() => []);
+    if (!Array.isArray(rows) || rows.length === 0) {
       return sendJson(res, 404, { error: "Bank transfer reference not found." });
+    }
+    if (rows.length !== 1) {
+      return sendJson(res, 409, { error: "This transfer reference is not unique. No changes were made." });
+    }
+
+    const payment = rows[0];
+    if (payment.payment_method !== "bank_transfer" || payment.provider !== "manual_transfer") {
+      return sendJson(res, 400, { error: "This reference is not a submitted bank transfer." });
     }
     if (payment.status !== "pending") {
       return sendJson(res, 409, { error: `This transfer has already been marked ${payment.status}.` });
     }
+    const plan = BILLING_PLANS[payment.plan_code];
+    if (
+      !plan ||
+      payment.plan_code === "trial" ||
+      Number(payment.amount_ngn) !== plan.priceNgn
+    ) {
+      return sendJson(res, 409, {
+        error: "The transfer record has an invalid plan or amount. No subscription was activated.",
+      });
+    }
 
-    const nextStatus = decision === "approve" ? "verified" : "rejected";
     const nowIso = new Date().toISOString();
-
-    if (usingDb && usedServiceRole) {
-      await fetch(
-        `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}`,
+    if (decision === "reject") {
+      const rejectRes = await fetch(
+        `${url}/rest/v1/school_subscription_payments?id=eq.${encodeURIComponent(payment.id)}&status=eq.pending&payment_method=eq.bank_transfer&provider=eq.manual_transfer`,
         {
           method: "PATCH",
-          headers,
+          headers: { ...headers, Prefer: "return=representation" },
           body: JSON.stringify({
-            status: nextStatus,
+            status: "rejected",
             verified_by: caller.userId,
             verified_at: nowIso,
           }),
         }
       );
-    } else {
-      payment.status = nextStatus;
-      payment.verified_at = nowIso;
+      if (!rejectRes.ok) {
+        return sendJson(res, 502, { error: "Could not save the rejection. No changes were confirmed." });
+      }
+      const rejectedRows = await rejectRes.json().catch(() => []);
+      if (!Array.isArray(rejectedRows) || rejectedRows.length !== 1) {
+        return sendJson(res, 409, { error: "This transfer was already reviewed. No rejection was applied." });
+      }
+      return sendJson(res, 200, {
+        updated: true,
+        status: "rejected",
+        reference,
+      });
     }
 
-    let evaluatedSub = null;
-    if (decision === "approve") {
-      const activated = await activatePaidSubscription(req, {
-        schoolId: payment.school_id,
-        planCode: payment.plan_code,
-        paymentMethod: "bank_transfer",
-        reference: payment.reference,
-        verifiedBy: caller.userId,
+    // The database function locks the pending payment and updates both records atomically.
+    const approveRes = await fetch(`${url}/rest/v1/rpc/schoolflow_approve_bank_transfer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        p_reference: reference,
+        p_verified_by: caller.userId,
+      }),
+    });
+    if (!approveRes.ok) {
+      const errText = await approveRes.text().catch(() => "");
+      const isConflict =
+        errText.toLowerCase().includes("not pending") ||
+        errText.toLowerCase().includes("not a bank transfer") ||
+        errText.toLowerCase().includes("invalid plan or amount");
+      return sendJson(res, isMissingTableError(approveRes.status, errText) ? 503 : isConflict ? 409 : 502, {
+        error: isMissingTableError(approveRes.status, errText)
+          ? "The atomic billing approval function is not installed. No transfer was approved."
+          : isConflict
+            ? "This transfer is no longer pending or its details are invalid. No subscription was activated."
+            : "The bank transfer could not be approved. The database transaction was rolled back.",
       });
-      evaluatedSub = evaluateSubscriptionState(activated.row);
+    }
+
+    const result = await approveRes.json().catch(() => null);
+    const subscriptionRow = result?.subscription;
+    if (!subscriptionRow || subscriptionRow.school_id !== payment.school_id) {
+      return sendJson(res, 502, {
+        error: "The approval result could not be confirmed. Please inspect the billing record before retrying.",
+      });
     }
 
     return sendJson(res, 200, {
       updated: true,
-      status: nextStatus,
+      status: "verified",
       reference,
-      subscription: evaluatedSub,
+      subscription: evaluateSubscriptionState(subscriptionRow),
     });
   } catch (err) {
     return sendJson(res, err?.statusCode || 500, {

@@ -922,8 +922,17 @@ export async function handleBankTransferApproveRequest(req, res) {
     }
 
     const result = await approveRes.json().catch(() => null);
+    const approvedPayment = result?.payment;
     const subscriptionRow = result?.subscription;
-    if (!subscriptionRow || subscriptionRow.school_id !== payment.school_id) {
+    if (
+      !approvedPayment ||
+      approvedPayment.id !== payment.id ||
+      approvedPayment.reference !== reference ||
+      approvedPayment.status !== "verified" ||
+      !subscriptionRow ||
+      subscriptionRow.school_id !== payment.school_id ||
+      subscriptionRow.last_payment_reference !== reference
+    ) {
       return sendJson(res, 502, {
         error: "The approval result could not be confirmed. Please inspect the billing record before retrying.",
       });

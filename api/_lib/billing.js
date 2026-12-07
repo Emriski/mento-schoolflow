@@ -647,7 +647,6 @@ export async function handleBillingVerifyRequest(req, res) {
       String(tx.metadata?.school_id || "") !== String(caller.schoolId) ||
       String(tx.metadata?.submitted_by || "") !== String(caller.userId) ||
       plan.code !== payment.plan_code ||
-      plan.code !== payment.plan_code ||
       Number(payment.amount_ngn) !== plan.priceNgn
     ) {
       return sendJson(res, 403, { error: "The verified transaction details do not match this SchoolFlow payment attempt." });

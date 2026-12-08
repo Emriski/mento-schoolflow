@@ -510,7 +510,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = 'public', 'pg_temp'
 AS $$
-  SELECT private.schoolflow_subscription_access_allowed(p_school_id)
+  SELECT private.schoolflow_current_user_subscription_access_allowed(p_school_id)
     AND EXISTS (
       SELECT 1
       FROM public.students s

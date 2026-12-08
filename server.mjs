@@ -15,6 +15,7 @@ import {
   handleBillingCheckoutRequest,
   handleBillingStatusRequest,
   handleBillingVerifyRequest,
+  handlePaystackWebhookRequest,
 } from "./api/_lib/billing.js";
 import { handleAcademicsBoardRequest } from "./api/_lib/academics-board.js";
 import { handleFeeTransferProofRequest } from "./api/_lib/fees-proof.js";
@@ -118,6 +119,9 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/billing/verify") {
       return await handleBillingVerifyRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/billing/webhook") {
+      return await handlePaystackWebhookRequest(req, res);
     }
     if (reqUrl.pathname === "/api/billing/bank-transfer") {
       return await handleBankTransferSubmitRequest(req, res);

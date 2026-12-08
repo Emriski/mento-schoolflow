@@ -127,6 +127,26 @@ export async function authenticateSupabaseRequest(req) {
     const rows = await profileRes.json().catch(() => []);
     const profile = Array.isArray(rows) ? rows[0] : null;
     if (profile && STAFF_ROLES.has(String(profile.role || "").toLowerCase())) {
+      // Memberships are the new multi-organisation identity layer. Keep schoolId
+      // as the legacy default until each API route accepts a validated workspace.
+      let memberships = [];
+      try {
+        const membershipsRes = await fetch(
+          `${url}/rest/v1/rpc/schoolflow_my_school_memberships`,
+          {
+            method: "POST",
+            headers: { ...authHeaders, "Content-Type": "application/json" },
+            body: "{}",
+          }
+        );
+        if (membershipsRes.ok) {
+          const membershipRows = await membershipsRes.json().catch(() => []);
+          memberships = Array.isArray(membershipRows) ? membershipRows : [];
+        }
+      } catch {
+        // Preserve legacy portal availability if membership enrichment is unavailable.
+      }
+
       return {
         userId,
         email: user.email || "",
@@ -134,6 +154,7 @@ export async function authenticateSupabaseRequest(req) {
         role: String(profile.role).toLowerCase(),
         schoolId: profile.school_id || null,
         fullName: profile.full_name || "",
+        memberships,
       };
     }
   }

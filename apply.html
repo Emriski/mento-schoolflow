@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Online Student Admission · SchoolFlow</title>
+<meta name="description" content="Submit an online student admission application directly to your school via SchoolFlow.">
+<meta name="theme-color" content="#1e3a8a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="SchoolFlow">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/schoolflow.css">
+</head>
+<body>
+<main class="shell sf-public-apply-shell">
+  <header class="top topbar">
+    <div class="top-left">
+      <a class="brand school-identity" href="/apply.html">
+        <div class="logo" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>
+        </div>
+        <span class="brand-text">
+          <span class="brand-name" id="applyHeaderSchool">SchoolFlow</span>
+          <span class="brand-tagline">Online Admissions</span>
+        </span>
+      </a>
+    </div>
+    <div class="top-actions">
+      <a href="/parent.html" class="secondary btn-sm" style="text-decoration:none;display:inline-flex;align-items:center">Parent Portal (Free)</a>
+    </div>
+  </header>
+
+  <section class="sf-public-apply-wrap">
+    <div id="applyLoading" class="panel" style="text-align:center;padding:36px 24px">
+      <p class="muted" style="margin:0">Loading school admission form…</p>
+    </div>
+
+    <div id="applyErrorPanel" class="panel hidden" style="padding:28px">
+      <h2 style="margin-top:0">Admission link unavailable</h2>
+      <p id="applyErrorText" class="muted"></p>
+      <p class="notice" style="margin-top:12px">Ask your school administrator to share their official SchoolFlow admission link from their Admissions tab.</p>
+    </div>
+
+    <div id="applyFormPanel" class="panel sf-apply-card hidden">
+      <div class="sf-apply-hero-band">
+        <div class="auth-kicker">Online Student Application</div>
+        <h1 id="applySchoolTitle">Apply for Admission</h1>
+        <p class="sf-apply-hero-sub">Submit your child's details directly to the school office. Once admitted, parents receive <strong>100% free</strong> access to attendance, report cards, timetables, and fee receipts.</p>
+        <div class="sf-apply-steps">
+          <span><strong>01.</strong> Complete student &amp; guardian details</span>
+          <span aria-hidden="true">·</span>
+          <span><strong>02.</strong> Receive instant reference code</span>
+          <span aria-hidden="true">·</span>
+          <span><strong>03.</strong> School office reviews &amp; admits</span>
+        </div>
+      </div>
+
+      <div class="sf-apply-card-body">
+        <div id="applyMessage" class="message hidden" role="status" style="margin-bottom:14px"></div>
+
+      <form id="publicApplyForm" class="grid">
+        <div class="field">
+          <label for="pubFullName">Student full name *</label>
+          <input id="pubFullName" required maxlength="160" placeholder="e.g. Chidinma Okafor">
+        </div>
+        <div class="field">
+          <label for="pubClass">Class applying for *</label>
+          <select id="pubClass" required><option value="">Choose a class</option></select>
+        </div>
+        <div class="field">
+          <label for="pubDob">Date of birth (optional)</label>
+          <input id="pubDob" type="date">
+        </div>
+        <div class="field">
+          <label for="pubGuardianName">Parent / Guardian full name *</label>
+          <input id="pubGuardianName" required maxlength="160" placeholder="e.g. Mrs. Ngozi Okafor">
+        </div>
+        <div class="field">
+          <label for="pubGuardianPhone">Parent / Guardian WhatsApp or phone *</label>
+          <input id="pubGuardianPhone" type="tel" required maxlength="40" placeholder="e.g. 0803 000 0000">
+        </div>
+        <div class="field">
+          <label for="pubGuardianEmail">Parent / Guardian email (optional — for free Parent Portal invite)</label>
+          <input id="pubGuardianEmail" type="email" maxlength="254" placeholder="parent@example.com">
+        </div>
+        <!-- Honeypot anti-spam field -->
+        <div style="position:absolute;left:-9999px;opacity:0;pointer-events:none" aria-hidden="true">
+          <label for="pubWebsite">Website</label>
+          <input id="pubWebsite" type="text" tabindex="-1" autocomplete="off">
+        </div>
+        <div class="field" style="grid-column:1/-1;margin-bottom:0">
+          <button id="pubSubmitBtn" type="submit" class="auth-submit-btn">Submit Admission Application</button>
+        </div>
+      </form>
+      </div>
+    </div>
+
+    <div id="applySuccessPanel" class="panel hidden" style="padding:32px">
+      <span class="status">Application Received</span>
+      <h2 style="margin:12px 0 6px">Thank you! Your application has been submitted.</h2>
+      <p id="applySuccessSummary" class="muted"></p>
+      <div class="sf-apply-ref-box">
+        <span>Application Reference</span>
+        <strong id="applySuccessRef" class="sf-mono">—</strong>
+      </div>
+      <p class="notice">Save this reference number. Once the school reviews and approves your child's admission, you can track attendance, results, timetable, and fees free of charge in the <a href="/parent.html">Parent Portal</a>.</p>
+      <button id="applyAnotherBtn" type="button" class="secondary" style="margin-top:8px">Submit another child's application</button>
+    </div>
+  </section>
+</main>
+<script type="module" src="/assets/apply.js"></script>
+</body>
+</html>

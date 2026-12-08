@@ -43,7 +43,7 @@ LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $fn$
   SELECT (SELECT auth.uid()) IS NOT NULL
     AND private.schoolflow_subscription_access_allowed(p_school_id)
     AND (
@@ -71,7 +71,7 @@ AS $
         )
       )
     );
-$;
+$fn$;
 
 REVOKE ALL ON FUNCTION private.schoolflow_current_user_subscription_access_allowed(uuid)
   FROM PUBLIC, anon;
@@ -183,7 +183,7 @@ CREATE POLICY subscription_access_student_guardians
     private.schoolflow_current_user_subscription_access_allowed(school_id)
     OR guardian_user_id = (SELECT auth.uid())
   )
-  WITH CHECK (private.schoolflow_subscription_access_allowed(school_id));
+  WITH CHECK (private.schoolflow_current_user_subscription_access_allowed(school_id));
 
 DROP POLICY IF EXISTS subscription_access_attendance_records ON public.attendance_records;
 CREATE POLICY subscription_access_attendance_records

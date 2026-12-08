@@ -90,7 +90,7 @@ AS $$
     SELECT 1
     FROM public.students s
     WHERE s.id = p_student_id
-      AND private.schoolflow_subscription_access_allowed(s.school_id)
+      AND private.schoolflow_current_user_subscription_access_allowed(s.school_id)
   );
 $$;
 
@@ -105,7 +105,7 @@ AS $$
     SELECT 1
     FROM public.school_conversations c
     WHERE c.id = p_conversation_id
-      AND private.schoolflow_subscription_access_allowed(c.school_id)
+      AND private.schoolflow_current_user_subscription_access_allowed(c.school_id)
   );
 $$;
 

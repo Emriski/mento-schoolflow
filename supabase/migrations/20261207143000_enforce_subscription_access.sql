@@ -32,9 +32,50 @@ AS $$
     );
 $$;
 
+-- Keep the raw subscription-period check internal. Authenticated users receive
+-- only a caller-bound wrapper, so they cannot probe arbitrary school IDs.
 REVOKE ALL ON FUNCTION private.schoolflow_subscription_access_allowed(uuid)
+  FROM PUBLIC, anon, authenticated;
+
+CREATE OR REPLACE FUNCTION private.schoolflow_current_user_subscription_access_allowed(p_school_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $
+  SELECT (SELECT auth.uid()) IS NOT NULL
+    AND private.schoolflow_subscription_access_allowed(p_school_id)
+    AND (
+      EXISTS (
+        SELECT 1
+        FROM public.profiles p
+        WHERE p.id = (SELECT auth.uid())
+          AND p.school_id = p_school_id
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM public.student_guardians g
+        WHERE g.guardian_user_id = (SELECT auth.uid())
+          AND g.school_id = p_school_id
+      )
+      OR (
+        NOT EXISTS (
+          SELECT 1 FROM public.profiles p
+          WHERE p.id = (SELECT auth.uid())
+        )
+        AND EXISTS (
+          SELECT 1 FROM public.schools sc
+          WHERE sc.id = p_school_id
+            AND sc.created_by = (SELECT auth.uid())
+        )
+      )
+    );
+$;
+
+REVOKE ALL ON FUNCTION private.schoolflow_current_user_subscription_access_allowed(uuid)
   FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION private.schoolflow_subscription_access_allowed(uuid)
+GRANT EXECUTE ON FUNCTION private.schoolflow_current_user_subscription_access_allowed(uuid)
   TO authenticated;
 
 -- Resolve school ownership for rows that do not carry school_id directly.
@@ -107,7 +148,7 @@ BEGIN
       table_name
     );
     EXECUTE format(
-      'CREATE POLICY %I ON public.%I AS RESTRICTIVE FOR ALL TO authenticated USING (private.schoolflow_subscription_access_allowed(school_id)) WITH CHECK (private.schoolflow_subscription_access_allowed(school_id))',
+      'CREATE POLICY %I ON public.%I AS RESTRICTIVE FOR ALL TO authenticated USING (private.schoolflow_current_user_subscription_access_allowed(school_id)) WITH CHECK (private.schoolflow_current_user_subscription_access_allowed(school_id))',
       'subscription_access_' || table_name,
       table_name
     );
@@ -125,9 +166,9 @@ CREATE POLICY subscription_access_profiles
   TO authenticated
   USING (
     id = (SELECT auth.uid())
-    OR private.schoolflow_subscription_access_allowed(school_id)
+    OR private.schoolflow_current_user_subscription_access_allowed(school_id)
   )
-  WITH CHECK (private.schoolflow_subscription_access_allowed(school_id));
+  WITH CHECK (private.schoolflow_current_user_subscription_access_allowed(school_id));
 
 -- Parents may still read only their own guardian link after expiry. This keeps
 -- parent authentication/context resolution working; student records and activity
@@ -139,7 +180,7 @@ CREATE POLICY subscription_access_student_guardians
   FOR ALL
   TO authenticated
   USING (
-    private.schoolflow_subscription_access_allowed(school_id)
+    private.schoolflow_current_user_subscription_access_allowed(school_id)
     OR guardian_user_id = (SELECT auth.uid())
   )
   WITH CHECK (private.schoolflow_subscription_access_allowed(school_id));
@@ -185,14 +226,9 @@ DECLARE
   school_id_value uuid;
   old_school_id_value uuid;
 BEGIN
-  -- Let PostgreSQL's nested foreign-key cascade actions complete. The parent
-  -- row's own trigger has already enforced the subscription before the cascade.
-  IF pg_trigger_depth() > 1 THEN
-    IF TG_OP = 'DELETE' THEN
-      RETURN OLD;
-    END IF;
-    RETURN NEW;
-  END IF;
+  -- Do not bypass subscription enforcement based on trigger depth. Cascaded
+  -- operations are checked normally; permitted parent operations already run
+  -- under the same active-subscription rule.
 
   IF TG_TABLE_NAME = 'schools' AND TG_OP = 'INSERT' THEN
     IF (SELECT auth.uid()) IS NOT NULL

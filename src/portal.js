@@ -101,14 +101,16 @@ function logAuthSessionMetadata(stage,{session=null,authUser=null,profileRecord=
 async function applyStaffFeatureFlags(){
  const flags=await fetchFeatureFlags();
  const inApp=Boolean(user&&profile&&!$('appView')?.classList.contains('hidden'));
- $('openStaffAssistant')?.classList.toggle('hidden',!(inApp&&flags.aiChat));
+ $('openStaffAssistant')?.classList.toggle('hidden',!flags.aiChat);
  $('financeSearchAssistantBtn')?.classList.toggle('hidden',!(inApp&&flags.aiChat));
  $('voiceAttendance')?.classList.toggle('hidden',!(inApp&&flags.aiTranscribe));
  $('dictateRemarkBtn')?.classList.toggle('hidden',!flags.aiTranscribe);
  $('dictateRemarkStatus')?.classList.toggle('hidden',!flags.aiTranscribe);
  $('dictateStaffChatBtn')?.classList.toggle('hidden',!flags.aiTranscribe);
- if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.setMicEnabled==='function'){
-  staffAssistant.setMicEnabled(Boolean(flags.aiTranscribe));
+ if(typeof staffAssistant!=='undefined'){
+  if(typeof staffAssistant.setMicEnabled==='function')staffAssistant.setMicEnabled(Boolean(flags.aiTranscribe));
+  if(typeof staffAssistant.setVisible==='function')staffAssistant.setVisible(Boolean(flags.aiChat));
+  if(typeof staffAssistant.setStorageKey==='function')staffAssistant.setStorageKey(user?.id?'staff-'+user.id:'staff-guest');
  }
  return flags;
 }
@@ -393,18 +395,16 @@ function show(view){
  }
   closeTopUserMenu();
   if(!inApp){
-   $('openStaffAssistant')?.classList.add('hidden');
    $('financeSearchAssistantBtn')?.classList.add('hidden');
    $('voiceAttendance')?.classList.add('hidden');
    closeMobileSidebar();
    if(typeof closeQuickAddModal==='function')closeQuickAddModal(true);
    if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();
-  }else{
-   applyStaffFeatureFlags().catch(()=>{});
   }
+  applyStaffFeatureFlags().catch(()=>{});
 }
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','academics','classes','staff','parents','reports','messages','finance','billing'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'&&['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'))}
+function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','academics','classes','staff','parents','reports','messages','finance','billing'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'&&['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'))}
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
 
 let staffActiveConversation=null,staffChatChannel=null,staffPendingMessageId=null;
@@ -4514,41 +4514,84 @@ db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){reco
 attachMicDictationButton($('dictateRemarkBtn'),$('resultRemarks'),{context:'remarks',statusEl:$('dictateRemarkStatus'),append:true});
 attachMicDictationButton($('dictateStaffChatBtn'),$('staffChatBody'),{context:'general',statusEl:$('staffChatStatus'),append:true});
 
-/* Slide-over Staff Gemini Assistant (role-aware + Live Google Search grounding) */
+/* Slide-over Context-Aware Gemini Support & Staff Assistant */
 const staffAssistant=mountGeminiAssistant({
  portal:'staff',
  title:'SchoolFlow Assistant',
- subtitle:'Role-aware school assistant with optional Live Google Search.',
+ subtitle:'Context-aware support & school copilot with conversation memory.',
  allowSearch:true,
+ showFloatingButton:true,
+ floatingLabel:'Support Chat',
+ storageKey:'staff-guest',
  triggerButtons:[$('openStaffAssistant')],
- getContext:()=>({
-  role:profile?.role||'staff',
-  fullName:profile?.full_name||'',
-  schoolName:schoolDisplayName,
-  activeTab,
-  totalStudents:students.filter(s=>s.active!==false).length,
-  totalClasses:classes.length,
-  pendingAdmissions:students.filter(s=>(s.admission_status||'admitted')==='pending').length,
-  selectedRegisterClass:classes.find(c=>c.id===$('registerClass')?.value)?.name||'',
-  attendanceMarkedToday:Object.values(marks).filter(Boolean).length,
-  feeRecordsCount:feeRecords.length,
-  outstandingFeeNaira:feeRecords.reduce((s,r)=>s+Math.max(0,Number(r.amount_due||0)-Number(r.amount_paid||0)),0)
- }),
+ getPortal:()=>(user&&profile?'staff':'support'),
+ getContextLabel:()=>{
+  if(!user||!profile){
+   const onSetup=!$('setupView')?.classList.contains('hidden');
+   return onSetup?'Context: School Onboarding & Setup':'Context: Staff Sign-In & Support';
+  }
+  const tabName=TAB_LABELS[activeTab]||'Dashboard';
+  const clsName=activeTab==='attendance'?(classes.find(c=>c.id===$('registerClass')?.value)?.name||''):'';
+  const schoolLabel=profile?.schools?.name||schoolDisplayName||'School Workspace';
+  return 'Context: '+schoolLabel+' · '+tabName+(clsName?' · '+clsName:'');
+ },
+ getContext:()=>{
+  if(!user||!profile){
+   const onSetup=!$('setupView')?.classList.contains('hidden');
+   return {
+    page:'staff_portal',
+    screen:onSetup?'school_setup_or_invite':'sign_in_or_register',
+    signedIn:Boolean(user),
+    online:typeof navigator==='undefined'?true:navigator.onLine!==false,
+    pricingSummary:'Schools subscribe for portal access; invited teachers and linked parents use SchoolFlow free of charge.'
+   };
+  }
+  return {
+   role:profile?.role||'staff',
+   fullName:profile?.full_name||'',
+   schoolName:profile?.schools?.name||schoolDisplayName,
+   activeTab,
+   activeTabLabel:TAB_LABELS[activeTab]||'Dashboard',
+   online:typeof navigator==='undefined'?true:navigator.onLine!==false,
+   totalStudents:students.filter(s=>s.active!==false).length,
+   totalClasses:classes.length,
+   pendingAdmissions:students.filter(s=>(s.admission_status||'admitted')==='pending').length,
+   selectedRegisterClass:classes.find(c=>c.id===$('registerClass')?.value)?.name||'',
+   selectedRegisterDate:$('registerDate')?.value||'',
+   attendanceMarkedToday:Object.values(marks).filter(Boolean).length,
+   feeRecordsCount:feeRecords.length,
+   outstandingFeeNaira:feeRecords.reduce((s,r)=>s+Math.max(0,Number(r.amount_due||0)-Number(r.amount_paid||0)),0),
+   featuresAvailable:['QR badge attendance scanner','Printable student QR badges','Offline attendance queue','CSV exports','Branded report cards','Timetable & homework board']
+  };
+ },
+ getWelcomeCopy:()=>{
+  if(!user||!profile){
+   return 'Need help setting up your school, accepting a staff invite, or troubleshooting sign-in? Pick a quick option above or describe what you need — I remember every step of our conversation.';
+  }
+  return 'Ask me to troubleshoot a workflow, walk you through QR attendance or admissions, draft circulars/lesson notes, or check live education updates. I remember our conversation across steps.';
+ },
  getQuickPrompts:()=>{
+  if(!user||!profile){
+   return [
+    {label:'Set up a new school',prompt:'Walk me step-by-step through creating a new school workspace on SchoolFlow as the first administrator.',useSearch:false},
+    {label:'Accept teacher invite',prompt:'I was invited by my school as a teacher. How do I create my account and accept the invitation?',useSearch:false},
+    {label:'Troubleshoot sign-in',prompt:'I am having trouble signing in to my SchoolFlow staff account. Help me troubleshoot step by step.',useSearch:false},
+    {label:'How pricing works',prompt:'Explain how SchoolFlow billing works for schools, teachers, and parents.',useSearch:false}
+   ];
+  }
   if(profile?.role==='teacher'){
    return [
+    {label:'QR attendance guide',prompt:'Walk me through printing student QR badges and scanning attendance quickly in my class, including when internet drops offline.',useSearch:false},
     {label:'Draft lesson note',prompt:'Draft a structured 40-minute lesson note aligned with the Nigerian NERDC curriculum for my class. Include objectives, starter activity, teaching steps, and quick classwork.',useSearch:false},
     {label:'Parent message',prompt:'Draft a warm, concise message to a parent celebrating their child\'s progress while gently noting areas to practice at home.',useSearch:false},
-    {label:'Report card remarks',prompt:'Write 6 varied, encouraging teacher report card remarks covering A, B, C, and students who need extra support.',useSearch:false},
     {label:'Live: WAEC / BECE dates',prompt:'Look up current WAEC, NECO, and BECE exam dates and Nigerian public holidays for the current academic year.',useSearch:true}
    ];
   }
   return [
+   {label:'Troubleshoot a workflow',prompt:'I need help troubleshooting something in the '+(TAB_LABELS[activeTab]||'Dashboard')+' section. Ask me what issue I am seeing so we can solve it step by step.',useSearch:false},
    {label:'Draft school circular',prompt:'Draft a polite school-wide circular to parents about morning resumption punctuality, school uniform standards, and mid-term test dates.',useSearch:false},
    {label:'Fee follow-up message',prompt:'Draft a courteous fee balance reminder message for parents with part-paid or unpaid term balances.',useSearch:false},
-   {label:'Attendance action plan',prompt:'Based on our school workspace overview, suggest practical steps for improving morning punctuality and following up with absent students.',useSearch:false},
-   {label:'Live: School calendar & holidays',prompt:'Search for current Nigerian federal and state school term dates, public holidays, and WAEC/NECO exam timetable notices.',useSearch:true},
-   {label:'Live: Budget & statutory info',prompt:'Look up current Nigerian school statutory compliance reminders and practical benchmark prices for budgeting utilities, diesel, and stationery.',useSearch:true}
+   {label:'Live: School calendar & holidays',prompt:'Search for current Nigerian federal and state school term dates, public holidays, and WAEC/NECO exam timetable notices.',useSearch:true}
   ];
  }
 });

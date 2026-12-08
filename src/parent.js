@@ -187,17 +187,22 @@ function subscribeParentAttendanceRealtime(){
 }
 async function applyParentFeatureFlags(){
  featureFlags=await fetchFeatureFlags();
- $('openParentAssistant')?.classList.toggle('hidden',!featureFlags.aiChat||!user);
+ $('openParentAssistant')?.classList.toggle('hidden',!featureFlags.aiChat);
  $('dictateParentChatBtn')?.classList.toggle('hidden',!featureFlags.aiTranscribe);
+ if(typeof parentAssistant!=='undefined'){
+  if(typeof parentAssistant.setVisible==='function')parentAssistant.setVisible(Boolean(featureFlags.aiChat));
+  if(typeof parentAssistant.setMicEnabled==='function')parentAssistant.setMicEnabled(Boolean(featureFlags.aiTranscribe));
+  if(typeof parentAssistant.setStorageKey==='function')parentAssistant.setStorageKey(user?.id?'parent-'+user.id:'parent-guest');
+ }
 }
 async function load(){
  if(recoveryMode)return;
  closeParentAttendanceChannel();
- user=(await db.auth.getUser()).data.user;if(!user){showApp(false);$('openParentAssistant')?.classList.add('hidden');return}showApp(false);
+ user=(await db.auth.getUser()).data.user;if(!user){showApp(false);await applyParentFeatureFlags();return}showApp(false);
  // Staff accounts must use the staff portal, even if a guardian link exists.
  const staffProfile=await db.from('profiles').select('id,role').eq('id',user.id).maybeSingle();
  if(staffProfile.error)throw staffProfile.error;
- if(staffProfile.data){await db.auth.signOut();user=null;showApp(false);message('This account is registered as '+staffProfile.data.role.replace('_',' ')+'. Please sign in through the Staff Portal.','error');return}
+ if(staffProfile.data){await db.auth.signOut();user=null;showApp(false);await applyParentFeatureFlags();message('This account is registered as '+staffProfile.data.role.replace('_',' ')+'. Please sign in through the Staff Portal.','error');return}
  // Parent access requires an explicit guardian link for this authenticated account.
  const g=await db.from('student_guardians').select('student_id,school_id,guardian_name').eq('guardian_user_id',user.id);
  if(g.error)throw g.error;
@@ -426,20 +431,43 @@ $('forgotPasswordBtn').addEventListener('click',async()=>{const email=$('email')
 $('recoveryForm').addEventListener('submit',async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button[type="submit"]');b.disabled=true;try{const password=$('recoveryPassword').value;if(password.length<8)throw new Error('Use at least 8 characters for your new password.');const {error}=await db.auth.updateUser({password});if(error)throw error;recoveryMode=false;$('recoveryView').classList.add('hidden');$('recoveryForm').reset();message('Your password has been updated. You can now use it to sign in.','success');await load()}catch(e){message(e.message||'Could not update your password. Please reopen the reset link and try again.','error')}finally{b.disabled=false}});
 $('login').addEventListener('submit',async e=>{e.preventDefault();try{const {error}=await db.auth.signInWithPassword({email:$('email').value.trim().toLowerCase(),password:$('password').value});if(error)throw error;message('Signed in successfully.','success');await load()}catch(e){message(e.message||'Unable to sign in.','error')}});
 $('signup').addEventListener('submit',async e=>{e.preventDefault();try{const email=$('newEmail').value.trim().toLowerCase();const {data,error}=await db.auth.signUp({email,password:$('newPassword').value,options:{emailRedirectTo:parentPortalRedirectUrl()}});if(error)throw error;if(data.session){message('Account created. Loading your dashboard.','success');await load()}else message('Account created for '+email+'. Check your email to verify your address, then sign in so the school can link your account.','success')}catch(e){message(e.message||'Unable to create account.','error')}});
-$('signOut').addEventListener('click',async()=>{closeParentUserMenu();closeChatChannel();closeParentAttendanceChannel();resetMapsAvailabilityCache();await db.auth.signOut();user=null;$('openParentAssistant')?.classList.add('hidden');showApp(false);message('You have signed out.')});
+$('signOut').addEventListener('click',async()=>{closeParentUserMenu();closeChatChannel();closeParentAttendanceChannel();resetMapsAvailabilityCache();await db.auth.signOut();user=null;showApp(false);applyParentFeatureFlags().catch(()=>{});message('You have signed out.')});
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setParentTab(b.dataset.tab)));
 
 /* Gemini voice dictation for Parent Messages */
 attachMicDictationButton($('dictateParentChatBtn'),$('chatBody'),{context:'general',statusEl:$('chatStatus'),append:true});
 
-/* Slide-over Gemini Family Assistant */
-mountGeminiAssistant({
+/* Slide-over Context-Aware Gemini Family Support Assistant */
+const parentAssistant=mountGeminiAssistant({
  portal:'parent',
  title:'Family Assistant',
- subtitle:'Ask plain-language questions about your children\'s attendance, results, or fees.',
+ subtitle:'Context-aware support that remembers your conversation.',
  allowSearch:false,
+ showFloatingButton:true,
+ floatingLabel:'Family Help',
+ storageKey:'parent-guest',
  triggerButtons:[$('openParentAssistant')],
+ getPortal:()=>(user?'parent':'support'),
+ getContextLabel:()=>{
+  if(!user)return 'Context: Parent Portal Sign-In & Linking Help';
+  const count=children.length;
+  return 'Context: Family Portal · '+count+' linked child'+(count===1?'':'ren');
+ },
+ getWelcomeCopy:()=>{
+  if(!user){
+   return 'Need help signing in, resetting your password, or linking your free Parent Portal account to your child? Ask below — I remember our conversation step by step.';
+  }
+  return 'Ask about your children\'s attendance, results, homework, or school fee balances, or let me help draft a message to a teacher. I remember our conversation across turns.';
+ },
  getContext:()=>{
+  if(!user){
+   return {
+    page:'parent_portal',
+    screen:'sign_in_or_create_account',
+    signedIn:false,
+    note:'Parent Portal access is 100% free for parents once the school links their email to their child.'
+   };
+  }
   const attendanceCounts={present:0,late:0,absent:0};
   attendance.forEach(a=>{if(Object.prototype.hasOwnProperty.call(attendanceCounts,a.status))attendanceCounts[a.status]++});
   const totalBalance=fees.reduce((n,x)=>n+Math.max(0,Number(x.amount_due||0)-Number(x.amount_paid||0)),0);
@@ -452,12 +480,21 @@ mountGeminiAssistant({
    feeItems:fees.slice(0,8).map(f=>({student:childName(f.student_id),term:f.term,year:f.academic_year,due:f.amount_due,paid:f.amount_paid,status:f.payment_status}))
   };
  },
- getQuickPrompts:()=>[
-  {label:'Explain results',prompt:'Summarize my linked child\'s recent academic results in plain language and highlight strengths plus subjects to support at home.'},
-  {label:'Check attendance',prompt:'Summarize my child\'s attendance summary and suggest simple home routines to keep punctuality strong.'},
-  {label:'Check fee balance',prompt:'Explain my current school fee balances and help me draft a polite question to the school office about payment options.'},
-  {label:'Message teacher',prompt:'Help me draft a polite, concise message to my child\'s class teacher asking for an update on their classwork.'}
- ]
+ getQuickPrompts:()=>{
+  if(!user){
+   return [
+    {label:'Link my child',prompt:'How do I create my free Parent Portal account and get linked to my child\'s school records?'},
+    {label:'Reset password',prompt:'I forgot my Parent Portal password. Walk me through resetting it step by step.'},
+    {label:'Is it free for parents?',prompt:'Do parents have to pay anything to use the SchoolFlow Parent Portal?'}
+   ];
+  }
+  return [
+   {label:'Explain results',prompt:'Summarize my linked child\'s recent academic results in plain language and highlight strengths plus subjects to support at home.'},
+   {label:'Check attendance',prompt:'Summarize my child\'s attendance summary and suggest simple home routines to keep punctuality strong.'},
+   {label:'Check fee balance',prompt:'Explain my current school fee balances and help me draft a polite question to the school office about payment options.'},
+   {label:'Message teacher',prompt:'Help me draft a polite, concise message to my child\'s class teacher asking for an update on their classwork.'}
+  ];
+ }
 });
 
 /* Google Maps Platform: School Campus & Directions */
@@ -707,7 +744,7 @@ if(typeof navigator!=='undefined'&&navigator.onLine===false){
  showToast('You are currently offline. Live school updates will resume once internet returns.',{type:'warning',title:'Offline mode',key:'parent-net-status'});
 }
 
-db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(recoveryMode)return;if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else{closeParentAttendanceChannel();closeChatChannel();resetMapsAvailabilityCache();user=null;$('openParentAssistant')?.classList.add('hidden');showApp(false)}});
+db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(recoveryMode)return;if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else{closeParentAttendanceChannel();closeChatChannel();resetMapsAvailabilityCache();user=null;showApp(false);applyParentFeatureFlags().catch(()=>{})}});
 mountPwaInstallPrompt($('installParentPwaBtn'),{onInstalled:()=>message('SchoolFlow Parent App installed on your device.','success')});
 applyParentFeatureFlags().catch(()=>{});
 load().catch(e=>message(e.message||'Unable to load parent data. Database permissions may not be configured yet.','error'))

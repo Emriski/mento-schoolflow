@@ -1,11 +1,15 @@
 import { registerSchoolFlowServiceWorker } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
+import { mountGeminiAssistant, fetchFeatureFlags } from "./ai-helpers.js";
 
 registerSchoolFlowServiceWorker();
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(window.location.search);
 const schoolId = (params.get("school") || "").trim();
+let loadedSchoolName = "";
+let loadedClasses = [];
+let submittedReference = "";
 
 function showError(text) {
   $("applyLoading")?.classList.add("hidden");
@@ -45,6 +49,8 @@ async function init() {
     }
     const schoolName = json.school?.name || "School";
     const classes = Array.isArray(json.classes) ? json.classes : [];
+    loadedSchoolName = schoolName;
+    loadedClasses = classes.map((c) => c.name);
     document.title = `${schoolName} · Online Admission · SchoolFlow`;
     if ($("applyHeaderSchool")) $("applyHeaderSchool").textContent = schoolName;
     if ($("applySchoolTitle")) $("applySchoolTitle").textContent = `Apply to ${schoolName}`;
@@ -67,6 +73,7 @@ async function init() {
     }
     $("applyLoading")?.classList.add("hidden");
     $("applyFormPanel")?.classList.remove("hidden");
+    admissionsAssistant.refreshPrompts();
   } catch {
     showError("Could not connect to the admission service. Please check your internet connection and try again.");
   }
@@ -102,10 +109,12 @@ $("publicApplyForm")?.addEventListener("submit", async (e) => {
     }
     $("applyFormPanel")?.classList.add("hidden");
     $("applySuccessPanel")?.classList.remove("hidden");
-    if ($("applySuccessRef")) $("applySuccessRef").textContent = json.reference || "Submitted";
+    submittedReference = json.reference || "Submitted";
+    if ($("applySuccessRef")) $("applySuccessRef").textContent = submittedReference;
     if ($("applySuccessSummary")) {
       $("applySuccessSummary").textContent = `${json.studentName || payload.fullName} has been submitted to ${json.schoolName || "the school"} (${json.className || "selected class"}) for admissions review.`;
     }
+    admissionsAssistant.refreshPrompts();
     showToast(`Application submitted! Reference: ${json.reference || "Confirmed"}.`, {
       type: "success",
       title: "Application received",
@@ -122,9 +131,60 @@ $("publicApplyForm")?.addEventListener("submit", async (e) => {
 });
 
 $("applyAnotherBtn")?.addEventListener("click", () => {
+  submittedReference = "";
   $("applySuccessPanel")?.classList.add("hidden");
   $("applyFormPanel")?.classList.remove("hidden");
   showMsg("");
+  admissionsAssistant.refreshPrompts();
 });
+
+const admissionsAssistant = mountGeminiAssistant({
+  portal: "apply",
+  title: "Admissions Guide",
+  subtitle: "Step-by-step help with your student admission application.",
+  allowSearch: false,
+  showFloatingButton: true,
+  floatingLabel: "Admissions Help",
+  storageKey: `apply-${schoolId || "public"}`,
+  getContextLabel: () =>
+    loadedSchoolName
+      ? `Context: Admissions · ${loadedSchoolName}`
+      : "Context: Online Student Admissions",
+  getWelcomeCopy: () =>
+    "Need help choosing the right class, checking required details, or understanding what happens after you submit? Ask below — I remember our conversation across steps.",
+  getContext: () => {
+    const classSel = $("pubClass");
+    const selectedClassName =
+      classSel && classSel.selectedIndex > 0
+        ? classSel.options[classSel.selectedIndex]?.text || ""
+        : "";
+    return {
+      page: "public_admissions",
+      schoolName: loadedSchoolName || "School",
+      availableClasses: loadedClasses,
+      selectedClass: selectedClassName,
+      hasSubmittedApplication: Boolean(submittedReference),
+      applicationReference: submittedReference,
+    };
+  },
+  getQuickPrompts: () => [
+    {
+      label: "Walk me through applying",
+      prompt: "Walk me step by step through filling out this online admission application.",
+    },
+    {
+      label: "What happens next?",
+      prompt: "What happens after I submit my child's admission form and receive a reference code?",
+    },
+    {
+      label: "Free Parent Portal?",
+      prompt: "How does the free Parent Portal work once my child is admitted?",
+    },
+  ],
+});
+
+fetchFeatureFlags()
+  .then((flags) => admissionsAssistant.setVisible(Boolean(flags.aiChat)))
+  .catch(() => {});
 
 init();

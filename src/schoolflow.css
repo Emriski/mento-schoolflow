@@ -8097,6 +8097,204 @@ input[readonly] {
   }
 }
 
+/* ============================================================================
+ * Context-Aware Gemini Support Chatbot Enhancements
+ * ============================================================================ */
+.ai-fab {
+  position: fixed;
+  right: max(20px, env(safe-area-inset-right));
+  bottom: max(20px, env(safe-area-inset-bottom));
+  z-index: 75;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 16px;
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: var(--sf-accent, #1e3a8a);
+  color: #ffffff;
+  font-family: var(--sf-font-display, ui-sans-serif, system-ui, sans-serif);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  box-shadow: 0 10px 26px -6px rgba(15, 23, 42, 0.28), 0 2px 6px rgba(15, 23, 42, 0.12);
+  cursor: pointer;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease, opacity 0.16s ease;
+}
 
+.ai-fab:hover {
+  background: var(--sf-accent-hover, #172554);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 30px -6px rgba(15, 23, 42, 0.34), 0 4px 10px rgba(15, 23, 42, 0.14);
+}
 
+.ai-fab:active {
+  transform: translateY(0);
+}
 
+.ai-fab.is-open {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(8px);
+}
+
+.ai-drawer {
+  height: 100dvh;
+}
+
+.ai-context-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 18px;
+  background: var(--sf-accent-soft, #eef2ff);
+  border-bottom: 1px solid var(--sf-border, #e2e8f0);
+  font-size: 12px;
+  color: var(--sf-ink-secondary, #334155);
+}
+
+.ai-context-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #16a34a;
+  flex-shrink: 0;
+}
+
+.ai-context-text {
+  font-weight: 600;
+  color: var(--sf-ink, #0f172a);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.ai-memory-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sf-accent, #1e3a8a);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ai-msg-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.ai-msg-meta-row .ai-msg-meta {
+  margin-bottom: 0;
+}
+
+.ai-copy-btn {
+  background: transparent;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  color: var(--sf-muted, #64748b);
+  border-radius: 6px;
+  padding: 2px 7px;
+  min-height: 22px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ai-copy-btn:hover {
+  background: var(--sf-surface-subtle, #f8fafc);
+  color: var(--sf-ink, #0f172a);
+  border-color: var(--sf-border-strong, #cbd5e1);
+}
+
+.ai-inline-code {
+  font-family: var(--sf-font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  background: rgba(15, 23, 42, 0.06);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.ai-olist {
+  list-style: decimal;
+}
+
+.ai-compose-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ai-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 2px;
+}
+
+.ai-typing span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sf-muted, #64748b);
+  animation: ai-dot-bounce 1.2s infinite ease-in-out both;
+}
+
+.ai-typing span:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.ai-typing span:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+.ai-stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 14px;
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  background: var(--sf-accent, #1e3a8a);
+  animation: ai-cursor-blink 0.9s steps(2, start) infinite;
+}
+
+@keyframes ai-dot-bounce {
+  0%, 80%, 100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes ai-cursor-blink {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .ai-fab {
+    right: 14px;
+    bottom: 14px;
+    padding: 10px 14px;
+    font-size: 13px;
+  }
+  .ai-memory-tag {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-fab,
+  .ai-typing span,
+  .ai-stream-cursor {
+    animation: none;
+    transition: none;
+  }
+}

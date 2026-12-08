@@ -32,11 +32,17 @@ function isFeatureEnabled(envName, defaultValue = false) {
   );
 }
 
+function isAiChatEnabled() {
+  return !isFeatureEnabled("DISABLE_AI_CHAT", false);
+}
+
 export function getFeatureFlagsStatus() {
   const hasGeminiKey = Boolean(String(process.env.GEMINI_API_KEY || "").trim());
   const hasMapsKey = Boolean(getMapsApiKey());
+  const aiChatEnabled = isAiChatEnabled();
   return {
-    aiChat: isFeatureEnabled("FEATURE_AI_CHAT", false) && hasGeminiKey,
+    aiChat: aiChatEnabled,
+    aiChatReady: aiChatEnabled && hasGeminiKey,
     aiTranscribe: isFeatureEnabled("FEATURE_AI_TRANSCRIBE", false) && hasGeminiKey,
     maps: isFeatureEnabled("FEATURE_MAPS", false) && hasMapsKey,
   };
@@ -46,7 +52,7 @@ function getAiClient() {
   const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
   if (!apiKey) {
     const err = new Error(
-      "GEMINI_API_KEY is not configured. Add a Gemini API key in your server environment settings."
+      "Gemini API key is not configured yet. Add GEMINI_API_KEY in Settings > Secrets to activate live replies."
     );
     err.statusCode = 503;
     throw err;
@@ -172,13 +178,35 @@ function buildSystemInstruction(portal, role, context, useSearch) {
     context && typeof context === "object"
       ? { ...context, role }
       : { role };
-  const ctxSummary = JSON.stringify(safeContext).slice(0, 3500);
+  const ctxSummary = JSON.stringify(safeContext).slice(0, 4000);
   const currencyNote = buildCurrencyNote(safeContext);
+
+  if (portal === "apply") {
+    return [
+      "You are SchoolFlow Admissions Guide, a warm, structured support assistant helping parents complete an online student admission application.",
+      "Guide the parent step by step through selecting the right class, checking required fields (student full name, class, guardian name, phone/WhatsApp, optional date of birth and email), and understanding what happens after submission (instant application reference code, review by the school office, and 100% free Parent Portal access once admitted).",
+      "Remember details the parent shares earlier in this conversation (such as child's name, age, or preferred class) so you can help smoothly across multiple turns.",
+      "Only reference the school name and published classes present in the provided context snapshot; never invent tuition amounts, exam dates, or policies not in the snapshot.",
+      "Keep replies clear, friendly, and practical (under 200 words unless asked for more detail).",
+      `Current admissions page context: ${ctxSummary}`,
+    ].join("\n");
+  }
+
+  if (portal === "support") {
+    return [
+      "You are SchoolFlow Support Agent, a context-aware product specialist and troubleshooting guide for Mento SchoolFlow.",
+      "Remember previous turns in this conversation so you can walk users step-by-step through multi-step tasks such as: creating a new school workspace, accepting a staff invitation, troubleshooting sign-in or password recovery, linking a parent account to a child, using the QR badge attendance scanner, working offline with queued marks, printing report cards, or understanding pricing (schools subscribe; teachers and parents use the portal free).",
+      "Ask one clear follow-up question when troubleshooting an issue whose cause is not yet known, and give concrete click-by-click steps matching the page the user is currently on.",
+      "Never fabricate private student records or claim to have modified the database directly—guide the user to the exact control in the interface.",
+      "Keep replies concise, structured with short bullets or numbered steps when helpful (under 220 words unless more detail is requested).",
+      `Current page context: ${ctxSummary}`,
+    ].join("\n");
+  }
 
   if (portal === "parent") {
     return [
-      "You are SchoolFlow Family Assistant, a calm, helpful guide for parents using Mento SchoolFlow.",
-      "Help parents understand their linked children's attendance, term results, school fee balances, and draft polite messages to teachers or school administrators.",
+      "You are SchoolFlow Family Assistant, a calm, context-aware support guide for parents using Mento SchoolFlow.",
+      "Remember the full conversation so you can help across multi-step tasks: understanding linked children's attendance, term results, timetables, homework, school fee balances, troubleshooting portal issues, or drafting polite messages to teachers or the school office.",
       "Only reference facts present in the provided parent workspace snapshot; never invent grades, fee balances, or attendance dates that are not in the snapshot.",
       `Keep replies clear, concise, and practical (under 220 words unless asked for more detail). ${currencyNote}`,
       `Current parent workspace snapshot: ${ctxSummary}`,
@@ -188,40 +216,98 @@ function buildSystemInstruction(portal, role, context, useSearch) {
   const normalizedRole = String(role || "staff").toLowerCase();
   const roleGuidance =
     normalizedRole === "teacher"
-      ? "The signed-in user is a Teacher. Prioritize helping them draft structured curriculum lesson notes, clear parent messages, personalized report card remarks, and classroom attendance follow-ups."
+      ? "The signed-in user is a Teacher. Prioritize helping them take attendance (including QR badge scanning and offline queueing), draft structured curriculum lesson notes, write personalized report card remarks, post homework, and compose clear parent messages."
       : normalizedRole === "admin" || normalizedRole === "head_teacher"
-      ? "The signed-in user is a School Administrator / Headteacher. Prioritize helping them summarize attendance trends, draft professional school-wide circulars, organize fee collection follow-ups, and plan school operations/budgets."
-      : "The signed-in user is a school staff member on Mento SchoolFlow. Help with admissions, attendance, academics, parent communications, and everyday school operations.";
+      ? "The signed-in user is a School Administrator / Headteacher. Prioritize helping them troubleshoot school setup, admissions workflows, staff invitations, attendance trends, QR badge printing, professional school-wide circulars, fee collection follow-ups, CSV exports, and operations/budgets."
+      : "The signed-in user is a school staff member on Mento SchoolFlow. Help with admissions, attendance, QR badge scanning, academics, parent communications, troubleshooting, and everyday school operations.";
 
   const searchNote = useSearch
     ? "Live Google Search grounding is enabled for this request. Use verified up-to-date information for exam timetables, public holidays, ministry term calendars, curriculum references, statutory guidelines, or benchmark costs, and keep citations accurate."
-    : "Do not invent current exam dates or policy announcements from memory—if the user needs live dates or policy updates, remind them they can enable the Live Web Search toggle.";
+    : "Do not invent current exam dates or policy announcements from memory—if the user needs live dates or policy updates, remind them they can enable the Live Google Search toggle.";
 
   return [
-    "You are SchoolFlow Assistant, an operations and academic copilot inside Mento SchoolFlow.",
+    "You are SchoolFlow Assistant, a context-aware operations, academic, and troubleshooting agent inside Mento SchoolFlow.",
+    "Remember earlier turns in this conversation so you can guide multi-step workflows (such as onboarding a new class, reviewing admissions, troubleshooting attendance or fees, or refining a drafted circular).",
     roleGuidance,
     searchNote,
     "Only cite workspace figures that appear in the provided snapshot; never fabricate student records or financial totals.",
-    `Format responses cleanly with short headings or bullet points when drafting circulars, lesson notes, or summaries. ${currencyNote}`,
+    `Format responses cleanly with short headings, numbered steps, or bullet points when drafting circulars, troubleshooting, or summarizing. ${currencyNote}`,
     `Current staff workspace snapshot: ${ctxSummary}`,
   ].join("\n");
 }
 
-function handleApiError(res, routeLabel, error) {
+function classifyGeminiClientError(error) {
   const rawStatus = Number(error?.statusCode || error?.status) || 500;
+  const rawMsg = String(error?.message || "");
+  const upper = rawMsg.toUpperCase();
+
+  if (
+    rawStatus === 403 ||
+    upper.includes("API_KEY_INVALID") ||
+    upper.includes("PERMISSION_DENIED") ||
+    upper.includes("API KEY NOT VALID")
+  ) {
+    return {
+      status: 503,
+      message:
+        "Gemini could not authenticate this request. Please check your GEMINI_API_KEY in Settings > Secrets.",
+    };
+  }
+  if (rawStatus === 429 || upper.includes("RESOURCE_EXHAUSTED") || upper.includes("QUOTA")) {
+    return {
+      status: 429,
+      message:
+        "The assistant has reached its current Gemini usage limit. Wait a moment and try again, or check your API key quota in Settings > Secrets.",
+    };
+  }
+  if (rawStatus === 404 || upper.includes("NOT_FOUND")) {
+    return {
+      status: 502,
+      message:
+        "The configured Gemini model could not be reached. Please try again in a moment.",
+    };
+  }
   const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+  const message =
+    status >= 500 && status !== 503
+      ? "The assistant could not complete this request right now. Please try again."
+      : rawMsg || "Invalid request.";
+  return { status, message };
+}
+
+function isTransientUpstreamError(error) {
+  const status = Number(error?.statusCode || error?.status) || 0;
+  if (status === 502 || status === 503 || status === 504) return true;
+  const msg = String(error?.message || "").toLowerCase();
+  return msg.includes("fetch failed") || msg.includes("econnreset") || msg.includes("etimedout");
+}
+
+function extractGroundingSources(responseLike) {
+  const rawChunks =
+    responseLike?.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+  const seen = new Set();
+  const sources = [];
+  for (const chunk of rawChunks) {
+    const uri = sanitizeSafeHttpUrl(chunk?.web?.uri);
+    if (!uri || seen.has(uri)) continue;
+    seen.add(uri);
+    sources.push({
+      title: String(chunk?.web?.title || uri).slice(0, 140),
+      uri,
+    });
+  }
+  return sources;
+}
+
+function handleApiError(res, routeLabel, error) {
+  const mapped = classifyGeminiClientError(error);
   console.error(`[API ${routeLabel}]`, error?.message || error);
 
   const extraHeaders = {};
-  if (status === 429 && error?.retryAfterSec) {
+  if (mapped.status === 429 && error?.retryAfterSec) {
     extraHeaders["Retry-After"] = String(error.retryAfterSec);
   }
-
-  const clientMessage =
-    status >= 500 && status !== 503
-      ? "The service could not complete this request right now. Please try again."
-      : error?.message || "Invalid request.";
-  return sendJson(res, status, { error: clientMessage }, extraHeaders);
+  return sendJson(res, mapped.status, { error: mapped.message }, extraHeaders);
 }
 
 export async function handleFeaturesConfigRequest(req, res) {
@@ -320,52 +406,98 @@ export async function handleTranscribeRequest(req, res) {
   }
 }
 
+function normalizeChatHistory(rawMessages) {
+  const cleaned = (Array.isArray(rawMessages) ? rawMessages : [])
+    .slice(-24)
+    .filter(
+      (m) =>
+        m &&
+        (m.role === "user" || m.role === "model") &&
+        typeof m.text === "string" &&
+        m.text.trim().length > 0
+    )
+    .map((m) => ({
+      role: m.role,
+      text: m.text.trim().slice(0, 4000),
+    }));
+
+  // Ensure the history begins with a user turn and merges consecutive same-role messages cleanly
+  const normalized = [];
+  for (const item of cleaned) {
+    if (!normalized.length && item.role !== "user") continue;
+    const prev = normalized[normalized.length - 1];
+    if (prev && prev.role === item.role) {
+      prev.text = `${prev.text}\n${item.text}`.slice(0, 4000);
+    } else {
+      normalized.push({ role: item.role, text: item.text });
+    }
+  }
+  return normalized;
+}
+
+function writeSseEvent(res, payload) {
+  if (res.writableEnded) return;
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
 export async function handleChatRequest(req, res) {
   if (req.method !== "POST") {
     return sendJson(res, 405, { error: "Method not allowed." });
   }
   try {
-    if (!isFeatureEnabled("FEATURE_AI_CHAT", false)) {
+    if (!isAiChatEnabled()) {
       return sendJson(res, 503, { error: "SchoolFlow Assistant is currently disabled." });
     }
-    const auth = await authenticateSupabaseRequest(req);
-    enforceRateLimit({
-      bucket: "ai-chat-user",
-      key: auth.userId,
-      limit: Number(process.env.AI_CHAT_RATE_LIMIT) || 30,
-      windowMs: 15 * 60 * 1000,
-    });
-    enforceRateLimit({
-      bucket: "ai-chat-ip",
-      key: getClientIp(req),
-      limit: 90,
-      windowMs: 15 * 60 * 1000,
-    });
+
+    const clientIp = getClientIp(req);
+    const hasAuthHeader = Boolean(String(req.headers.authorization || "").trim());
+    let auth = null;
+
+    if (hasAuthHeader) {
+      auth = await authenticateSupabaseRequest(req);
+      enforceRateLimit({
+        bucket: "ai-chat-user",
+        key: auth.userId,
+        limit: Number(process.env.AI_CHAT_RATE_LIMIT) || 35,
+        windowMs: 15 * 60 * 1000,
+      });
+      enforceRateLimit({
+        bucket: "ai-chat-ip",
+        key: clientIp,
+        limit: 90,
+        windowMs: 15 * 60 * 1000,
+      });
+    } else {
+      // Guest support / public admissions mode — strictly rate-limited per IP and zero private data access
+      enforceRateLimit({
+        bucket: "ai-chat-guest-ip",
+        key: clientIp,
+        limit: Number(process.env.AI_CHAT_GUEST_RATE_LIMIT) || 25,
+        windowMs: 15 * 60 * 1000,
+      });
+    }
 
     const body = await readJsonBody(req, MAX_CHAT_BODY_BYTES);
-    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
-    const messages = rawMessages
-      .slice(-24)
-      .filter(
-        (m) =>
-          m &&
-          (m.role === "user" || m.role === "model") &&
-          typeof m.text === "string" &&
-          m.text.trim().length > 0
-      )
-      .map((m) => ({
-        role: m.role,
-        parts: [{ text: m.text.trim().slice(0, 4000) }],
-      }));
-
-    if (!messages.length || messages[messages.length - 1].role !== "user") {
+    const normalized = normalizeChatHistory(body.messages);
+    if (!normalized.length || normalized[normalized.length - 1].role !== "user") {
       return sendJson(res, 400, { error: "Please enter a message to send." });
     }
 
-    // Derive portal, role, and search permission strictly from the verified Supabase account.
-    const portal = auth.portal;
-    const role = auth.role;
-    const useSearch = Boolean(body.useSearch) && portal === "staff";
+    const latestUserMessage = normalized[normalized.length - 1].text;
+    const priorHistory = normalized.slice(0, -1).map((m) => ({
+      role: m.role,
+      parts: [{ text: m.text }],
+    }));
+
+    // Derive portal, role, and search permission strictly from the verified Supabase account (or guest scope).
+    const requestedPortal = String(body.portal || "").trim().toLowerCase();
+    const portal = auth
+      ? auth.portal
+      : requestedPortal === "apply"
+      ? "apply"
+      : "support";
+    const role = auth ? auth.role : "guest";
+    const useSearch = Boolean(body.useSearch) && Boolean(auth) && portal === "staff";
     const speed = body.mode === "fast" && !useSearch ? "fast" : "general";
 
     const generalModel = String(process.env.GEMINI_CHAT_MODEL || "gemini-4-hydrogen").trim();
@@ -385,26 +517,82 @@ export async function handleChatRequest(req, res) {
       config.tools = [{ googleSearch: {} }];
     }
 
-    const response = await ai.models.generateContent({
-      model,
-      contents: messages,
-      config,
-    });
+    const wantsStream =
+      Boolean(body.stream) ||
+      String(req.headers.accept || "").toLowerCase().includes("text/event-stream");
 
-    const rawChunks =
-      response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-    const seen = new Set();
-    const sources = [];
-    for (const chunk of rawChunks) {
-      const uri = sanitizeSafeHttpUrl(chunk?.web?.uri);
-      if (!uri || seen.has(uri)) continue;
-      seen.add(uri);
-      sources.push({
-        title: String(chunk?.web?.title || uri).slice(0, 140),
-        uri,
+    const createChat = () =>
+      ai.chats.create({
+        model,
+        history: priorHistory,
+        config,
       });
+
+    if (wantsStream) {
+      let streamIterator;
+      try {
+        streamIterator = await createChat().sendMessageStream({
+          message: latestUserMessage,
+        });
+      } catch (firstErr) {
+        if (!isTransientUpstreamError(firstErr)) throw firstErr;
+        await new Promise((r) => setTimeout(r, 450));
+        streamIterator = await createChat().sendMessageStream({
+          message: latestUserMessage,
+        });
+      }
+
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-store, must-revalidate",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "strict-origin-when-cross-origin",
+        "Permissions-Policy": "camera=(self), geolocation=(self), microphone=(self), payment=()",
+      });
+
+      let fullText = "";
+      let sources = [];
+      try {
+        for await (const chunk of streamIterator) {
+          const piece = typeof chunk?.text === "string" ? chunk.text : "";
+          if (piece) {
+            fullText += piece;
+            writeSseEvent(res, { type: "delta", text: piece });
+          }
+          const chunkSources = extractGroundingSources(chunk);
+          if (chunkSources.length) {
+            sources = chunkSources;
+          }
+        }
+        writeSseEvent(res, {
+          type: "done",
+          text: fullText.trim(),
+          sources,
+          model,
+          grounded: useSearch && sources.length > 0,
+        });
+      } catch (streamErr) {
+        const mapped = classifyGeminiClientError(streamErr);
+        console.error("[API /api/ai/chat stream]", streamErr?.message || streamErr);
+        writeSseEvent(res, { type: "error", error: mapped.message });
+      } finally {
+        if (!res.writableEnded) res.end();
+      }
+      return;
     }
 
+    let response;
+    try {
+      response = await createChat().sendMessage({ message: latestUserMessage });
+    } catch (firstErr) {
+      if (!isTransientUpstreamError(firstErr)) throw firstErr;
+      await new Promise((r) => setTimeout(r, 450));
+      response = await createChat().sendMessage({ message: latestUserMessage });
+    }
+
+    const sources = extractGroundingSources(response);
     return sendJson(res, 200, {
       text: (response.text || "").trim(),
       sources,

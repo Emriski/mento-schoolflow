@@ -2,6 +2,7 @@
 // Used identically by Vercel Serverless Functions (/api/*) and local Node dev (server.mjs).
 
 import { GoogleGenAI } from "@google/genai";
+import { selectRelevantKnowledge } from "./support-knowledge.js";
 import { authenticateSupabaseRequest } from "./auth.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
 
@@ -169,13 +170,19 @@ function buildCurrencyNote(context) {
   return `Format monetary amounts using the school's configured currency: ${code} (${symbol}).`;
 }
 
-function buildSystemInstruction(portal, role, context, useSearch) {
+function buildSystemInstruction(portal, role, context, useSearch, messages = []) {
   const safeContext =
     context && typeof context === "object"
       ? { ...context, role }
       : { role };
   const ctxSummary = JSON.stringify(safeContext).slice(0, 4000);
   const currencyNote = buildCurrencyNote(safeContext);
+  const knowledgeBlock = selectRelevantKnowledge({
+    messages,
+    portal,
+    context: safeContext,
+    maxArticles: 5,
+  });
 
   if (portal === "apply") {
     return [
@@ -184,6 +191,7 @@ function buildSystemInstruction(portal, role, context, useSearch) {
       "Remember details the parent shares earlier in this conversation (such as child's name, age, or preferred class) so you can help smoothly across multiple turns.",
       "Only reference the school name and published classes present in the provided context snapshot; never invent tuition amounts, exam dates, or policies not in the snapshot.",
       "Keep replies clear, friendly, and practical (under 200 words unless asked for more detail).",
+      knowledgeBlock,
       `Current admissions page context: ${ctxSummary}`,
     ].join("\n");
   }
@@ -195,6 +203,7 @@ function buildSystemInstruction(portal, role, context, useSearch) {
       "Ask one clear follow-up question when troubleshooting an issue whose cause is not yet known, and give concrete click-by-click steps matching the page the user is currently on.",
       "Never fabricate private student records or claim to have modified the database directly—guide the user to the exact control in the interface.",
       "Keep replies concise, structured with short bullets or numbered steps when helpful (under 220 words unless more detail is requested).",
+      knowledgeBlock,
       `Current page context: ${ctxSummary}`,
     ].join("\n");
   }
@@ -205,6 +214,7 @@ function buildSystemInstruction(portal, role, context, useSearch) {
       "Remember the full conversation so you can help across multi-step tasks: understanding linked children's attendance, term results, timetables, homework, school fee balances, troubleshooting portal issues, or drafting polite messages to teachers or the school office.",
       "Only reference facts present in the provided parent workspace snapshot; never invent grades, fee balances, or attendance dates that are not in the snapshot.",
       `Keep replies clear, concise, and practical (under 220 words unless asked for more detail). ${currencyNote}`,
+      knowledgeBlock,
       `Current parent workspace snapshot: ${ctxSummary}`,
     ].join("\n");
   }
@@ -228,6 +238,7 @@ function buildSystemInstruction(portal, role, context, useSearch) {
     searchNote,
     "Only cite workspace figures that appear in the provided snapshot; never fabricate student records or financial totals.",
     `Format responses cleanly with short headings, numbered steps, or bullet points when drafting circulars, troubleshooting, or summarizing. ${currencyNote}`,
+    knowledgeBlock,
     `Current staff workspace snapshot: ${ctxSummary}`,
   ].join("\n");
 }
@@ -503,7 +514,8 @@ export async function handleChatRequest(req, res) {
       portal,
       role,
       body.context,
-      useSearch
+      useSearch,
+      normalized
     );
 
     const ai = getAiClient();

@@ -44,6 +44,15 @@ CREATE INDEX IF NOT EXISTS idx_school_sub_payments_school_created
 ALTER TABLE public.school_subscriptions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.school_subscription_payments ENABLE ROW LEVEL SECURITY;
 
+-- Supabase projects may have different default privileges, especially when
+-- staging was bootstrapped from a baseline. Grant only the operations needed
+-- by signed-in school users; server-side billing uses the service role.
+GRANT USAGE ON SCHEMA public TO authenticated, service_role;
+GRANT SELECT ON public.school_subscriptions TO authenticated;
+GRANT SELECT, INSERT ON public.school_subscription_payments TO authenticated;
+GRANT ALL PRIVILEGES ON public.school_subscriptions, public.school_subscription_payments
+  TO service_role;
+
 -- Staff belonging to a school can read their own school's subscription status.
 DROP POLICY IF EXISTS "school_subscriptions_staff_select" ON public.school_subscriptions;
 CREATE POLICY "school_subscriptions_staff_select"

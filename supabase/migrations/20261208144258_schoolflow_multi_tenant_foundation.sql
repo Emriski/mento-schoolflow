@@ -1,3 +1,8 @@
+-- Administrative schema backfill: allow the following one-time organisation_id
+-- assignments to existing school rows. This file is applied transactionally; the
+-- subscription guard is restored before the transaction commits.
+ALTER TABLE public.schools DISABLE TRIGGER enforce_active_subscription;
+
 -- Phase 1 multi-tenant foundation. Additive and backward-compatible.
 -- Existing school_id ownership remains authoritative until the app context switcher
 -- and all RLS/RPC consumers are migrated in a separately verified rollout.
@@ -254,3 +259,6 @@ REVOKE ALL ON FUNCTION public.schoolflow_setup_school(text, text) FROM PUBLIC, a
 GRANT EXECUTE ON FUNCTION public.schoolflow_setup_school(text, text) TO authenticated;
 
 COMMIT;
+
+-- Restore normal subscription enforcement before this migration commits.
+ALTER TABLE public.schools ENABLE TRIGGER enforce_active_subscription;

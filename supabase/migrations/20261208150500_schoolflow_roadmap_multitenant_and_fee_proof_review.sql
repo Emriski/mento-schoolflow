@@ -372,4 +372,5 @@ end;
 $function$;
 
 revoke all on function public.schoolflow_review_fee_transfer_proof(uuid,text,text) from public;
+revoke execute on function public.schoolflow_review_fee_transfer_proof(uuid,text,text) from anon;
 grant execute on function public.schoolflow_review_fee_transfer_proof(uuid,text,text) to authenticated;

@@ -295,7 +295,7 @@ declare
   v_note text;
 begin
   if auth.uid() is null then raise exception 'Authentication required'; end if;
-  if p_decision not in ('approved','rejected') then raise exception 'Decision must be approved or rejected'; end if;
+  if p_decision is null or p_decision not in ('approved','rejected') then raise exception 'Decision must be approved or rejected'; end if;
 
   select * into v_proof
   from public.student_fee_transfer_proofs

@@ -208,3 +208,8 @@ The following additive changes have now been applied to the Staging database and
 The staff-portal code and database context are now wired for workspace switching, but a full browser-based end-to-end test with real school users has not been run. Staging has no populated school dataset, and the GitHub repository did not report an automated workflow run for the latest branch commit. Existing Supabase warnings remain for intentionally callable SECURITY DEFINER RPCs and the pre-existing leaked-password-protection setting; these need a separate security review.
 
 The current subscription tables remain school-scoped. Consolidated organisation billing is deliberately deferred to its own reviewed phase. Production, `main`, and Vercel have not been changed.
+
+
+### Additional scope note
+
+The workspace selector and active-school context are implemented in the staff portal. The separate parent portal still needs its own multi-school child/workspace selector and browser-level verification. Parent guardian links remain protected by their existing student-link RLS rules; this Phase 1 rollout does not claim that the parent-facing UI is multi-school complete.

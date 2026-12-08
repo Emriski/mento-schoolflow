@@ -1,5 +1,6 @@
 import { build } from "esbuild";
-import { cp, mkdir, rm } from "node:fs/promises";
+import { cp, mkdir, readdir, rm, stat } from "node:fs/promises";
+import path from "node:path";
 
 await rm("dist", { recursive: true, force: true });
 await mkdir("dist/assets", { recursive: true });
@@ -54,9 +55,33 @@ const commonBuildOptions = {
     __SCHOOLFLOW_SUPABASE_ANON_KEY__: buildSupabaseAnonKey,
   }
 };
-await Promise.all([
+
+async function fileExists(p) {
+  try {
+    await stat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const bundles = [
   build({ ...commonBuildOptions, entryPoints: ["src/portal.js"], outfile: "dist/assets/portal.js" }),
-  build({ ...commonBuildOptions, entryPoints: ["src/parent.js"], outfile: "dist/assets/parent.js" })
-]);
-for (const file of ["index.html", "portal.html", "parent.html"]) await cp(file, "dist/" + file);
+  build({ ...commonBuildOptions, entryPoints: ["src/parent.js"], outfile: "dist/assets/parent.js" }),
+];
+if (await fileExists("src/apply.js")) {
+  bundles.push(build({ ...commonBuildOptions, entryPoints: ["src/apply.js"], outfile: "dist/assets/apply.js" }));
+}
+await Promise.all(bundles);
+
+for (const file of ["index.html", "portal.html", "parent.html", "apply.html"]) {
+  if (await fileExists(file)) await cp(file, "dist/" + file);
+}
 await cp("src/schoolflow.css", "dist/assets/schoolflow.css");
+
+if (await fileExists("public")) {
+  const publicEntries = await readdir("public");
+  for (const entry of publicEntries) {
+    await cp(path.join("public", entry), path.join("dist", entry), { recursive: true });
+  }
+}

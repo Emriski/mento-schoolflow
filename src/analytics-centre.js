@@ -1735,7 +1735,48 @@ export function createAnalyticsCentre(ctx) {
       }
 
       if (seq !== state.renderSeq) return;
-      stage.innerHTML = html;
+      const AC_SECTION_GUIDES = {
+        overview: {
+          title: "How to read Executive Overview",
+          body: "Combines live school-wide attendance, academic scores, fee collection, and operational alerts. Exceptions trigger automatically when a class misses today's register, a student drops below 80% attendance, or a student averages below 50%.",
+        },
+        attendance: {
+          title: "How Attendance Analytics is calculated",
+          body: "Attendance Rate = (Present + Late) ÷ Total Marked Students. Punctuality Rate = Present ÷ (Present + Late). Students below 80% across ≥3 marked days appear on the Chronic Watchlist for early parent outreach.",
+        },
+        academics: {
+          title: "How Academic Analytics is calculated",
+          body: "Scores combine Continuous Assessment (CA) and Exam marks into percentages on the standard Nigerian scale: A (70–100%), B (60–69%), C (50–59% Pass), D (45–49%), E (40–44%), F (0–39%). Students averaging <50% or failing ≥2 subjects are flagged for support.",
+        },
+        financial: {
+          title: "How Financial Analytics is calculated",
+          body: "Collection Rate = Total Paid ÷ Total Billed for the active term or year. Outstanding Balance reflects remaining unpaid student fee obligations; approve parent bank-transfer proofs in Fees & Payments to update collections live.",
+        },
+        enrolment: {
+          title: "How Enrolment & Admissions is calculated",
+          body: "Tracks active admitted students, class capacity balance, and incoming applications (including submissions from your public shareable admission link) before approval into active registers.",
+        },
+        staff: {
+          title: "How Staff Analytics is calculated",
+          body: "Summarizes active teachers, administrators, class assignments, and student-to-teacher ratios across your school. Invited teachers and staff always access SchoolFlow free of charge.",
+        },
+        communication: {
+          title: "How Communication Analytics is calculated",
+          body: "Measures active parent–teacher, parent–admin, and school-wide messaging threads within the selected date window so leadership can spot response gaps early.",
+        },
+        operations: {
+          title: "How Operations & Compliance is calculated",
+          body: "Audits daily register submission compliance, parent portal activation rate (linked guardians ÷ total guardians), and overall workspace data completeness.",
+        },
+      };
+      const guide = AC_SECTION_GUIDES[state.activeSection] || AC_SECTION_GUIDES.overview;
+      const guideHtml =
+        `<div class="sf-insight-strip sf-insight-strip--ac" role="note">` +
+        `<div class="sf-insight-inner">` +
+        `<span class="sf-insight-tag">${esc(guide.title)}</span>` +
+        `<p>${esc(guide.body)}</p>` +
+        `</div></div>`;
+      stage.innerHTML = guideHtml + html;
       bindDashboardChartTooltips(stage);
 
       const truncBanner = $("acTruncationNotice");

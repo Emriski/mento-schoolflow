@@ -78,18 +78,20 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}) {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), geolocation=(self), microphone=(self), payment=()",
     ...extraHeaders,
   };
   res.writeHead(statusCode, headers);
   res.end(body);
 }
 
-export async function readJsonBody(req, maxBytes) {
+export async function readJsonBody(req, maxBytes = 64 * 1024) {
+  const safeMaxBytes = Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0 ? Number(maxBytes) : 64 * 1024;
   // Vercel Node runtime may pre-parse req.body
   if (req.body !== undefined && req.body !== null) {
     if (typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
       const serialized = JSON.stringify(req.body);
-      if (Buffer.byteLength(serialized, "utf8") > maxBytes) {
+      if (Buffer.byteLength(serialized, "utf8") > safeMaxBytes) {
         const err = new Error("Request payload is too large.");
         err.statusCode = 413;
         throw err;
@@ -97,7 +99,7 @@ export async function readJsonBody(req, maxBytes) {
       return req.body;
     }
     const rawStr = Buffer.isBuffer(req.body) ? req.body.toString("utf8") : String(req.body);
-    if (Buffer.byteLength(rawStr, "utf8") > maxBytes) {
+    if (Buffer.byteLength(rawStr, "utf8") > safeMaxBytes) {
       const err = new Error("Request payload is too large.");
       err.statusCode = 413;
       throw err;
@@ -116,7 +118,7 @@ export async function readJsonBody(req, maxBytes) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > maxBytes) {
+    if (total > safeMaxBytes) {
       const err = new Error("Request payload is too large.");
       err.statusCode = 413;
       throw err;

@@ -53,6 +53,7 @@ const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 // In-memory preview fallback strictly for local/staging testing before the SQL migration is applied.
 const fallbackSubscriptions = new Map();
 const fallbackPayments = new Map();
+const verifiedPaymentReferences = new Set();
 
 function getServiceRoleKey() {
   return String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
@@ -310,6 +311,50 @@ async function loadPaymentsFromDb(req, schoolId, canSeePayments, migrationApplie
   return Array.isArray(rows) ? rows : [];
 }
 
+async function isPaymentReferenceAlreadyVerified(req, schoolId, reference) {
+  const ref = String(reference || "").trim();
+  if (!ref) return false;
+  if (verifiedPaymentReferences.has(ref)) return true;
+
+  const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
+  if (usedServiceRole) {
+    try {
+      const [payRes, subRes] = await Promise.all([
+        fetch(
+          `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(ref)}&status=eq.verified&select=id,reference&limit=1`,
+          { method: "GET", headers }
+        ),
+        fetch(
+          `${url}/rest/v1/school_subscriptions?school_id=eq.${encodeURIComponent(schoolId)}&last_payment_reference=eq.${encodeURIComponent(ref)}&select=school_id,last_payment_reference&limit=1`,
+          { method: "GET", headers }
+        ),
+      ]);
+      if (payRes.ok) {
+        const payRows = await payRes.json().catch(() => []);
+        if (Array.isArray(payRows) && payRows.length > 0) {
+          verifiedPaymentReferences.add(ref);
+          return true;
+        }
+      }
+      if (subRes.ok) {
+        const subRows = await subRes.json().catch(() => []);
+        if (Array.isArray(subRows) && subRows.length > 0) {
+          verifiedPaymentReferences.add(ref);
+          return true;
+        }
+      }
+    } catch {
+      // Fall through to in-memory checks
+    }
+  }
+
+  const fallbackSub = fallbackSubscriptions.get(schoolId);
+  if (fallbackSub?.last_payment_reference === ref) return true;
+  const fallbackList = fallbackPayments.get(schoolId) || [];
+  if (fallbackList.some((p) => p.reference === ref && p.status === "verified")) return true;
+  return false;
+}
+
 async function activatePaidSubscription(req, { schoolId, planCode, paymentMethod, reference, verifiedBy = null }) {
   const plan = BILLING_PLANS[planCode];
   if (!plan || planCode === "trial") {
@@ -425,6 +470,7 @@ export async function handleBillingStatusRequest(req, res) {
       isPlatformOwner,
       migrationApplied,
       cardCheckoutConfigured: Boolean(getPaystackSecretKey()),
+      webhookPath: "/api/billing/webhook",
       bankDetails: getBankTransferConfig(),
       suggestedTransferRef: makePaymentReference(caller.schoolId, "SFTR"),
       plans: [BILLING_PLANS.monthly, BILLING_PLANS.annual],
@@ -447,13 +493,12 @@ export async function handleBillingCheckoutRequest(req, res) {
     if (caller.portal !== "staff" || caller.role !== "admin" || !caller.schoolId) {
       return sendJson(res, 403, { error: "Only school administrators can manage billing payments." });
     }
-    const rl = enforceRateLimit(`billing-checkout:${caller.userId}:${getClientIp(req)}`, {
+    enforceRateLimit({
+      bucket: "billing-checkout",
+      key: `${caller.userId}:${getClientIp(req)}`,
       limit: 12,
       windowMs: 10 * 60 * 1000,
     });
-    if (!rl.allowed) {
-      return sendJson(res, 429, { error: "Too many checkout attempts. Please wait a few minutes and try again." });
-    }
 
     const body = await readJsonBody(req, 16 * 1024);
     const planCode = String(body?.planCode || "").trim().toLowerCase();
@@ -564,6 +609,12 @@ export async function handleBillingVerifyRequest(req, res) {
     if (caller.portal !== "staff" || caller.role !== "admin" || !caller.schoolId) {
       return sendJson(res, 403, { error: "Only school administrators can verify card payments." });
     }
+    enforceRateLimit({
+      bucket: "billing-verify",
+      key: `${caller.userId}:${getClientIp(req)}`,
+      limit: 20,
+      windowMs: 15 * 60 * 1000,
+    });
     const body = await readJsonBody(req, 8 * 1024);
     const reference = String(body?.reference || "").trim();
     if (!REFERENCE_PATTERN.test(reference)) {
@@ -572,6 +623,18 @@ export async function handleBillingVerifyRequest(req, res) {
     const paystackSecret = getPaystackSecretKey();
     if (!paystackSecret) {
       return sendJson(res, 503, { error: "Paystack verification is not configured on this server." });
+    }
+
+    // Prevent replay attacks: if this reference was already redeemed, return existing subscription without re-extending.
+    if (await isPaymentReferenceAlreadyVerified(req, caller.schoolId, reference)) {
+      const schoolRow = await fetchSchoolRecord(req, caller.schoolId);
+      const { row } = await loadSubscriptionFromDb(req, caller.schoolId, schoolRow);
+      return sendJson(res, 200, {
+        verified: true,
+        alreadyVerified: true,
+        reference,
+        subscription: evaluateSubscriptionState(row),
+      });
     }
 
     const verifyRes = await fetch(
@@ -611,21 +674,42 @@ export async function handleBillingVerifyRequest(req, res) {
       reference,
       verifiedBy: caller.userId,
     });
+    verifiedPaymentReferences.add(reference);
 
     const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
     if (usedServiceRole) {
-      await fetch(
+      const nowIso = new Date().toISOString();
+      const patchRes = await fetch(
         `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}`,
         {
           method: "PATCH",
-          headers,
+          headers: { ...headers, Prefer: "return=representation" },
           body: JSON.stringify({
             status: "verified",
-            verified_at: new Date().toISOString(),
+            verified_at: nowIso,
             verified_by: caller.userId,
           }),
         }
-      ).catch(() => {});
+      ).catch(() => null);
+      const patched = patchRes?.ok ? await patchRes.json().catch(() => []) : [];
+      if (!Array.isArray(patched) || patched.length === 0) {
+        await fetch(`${url}/rest/v1/school_subscription_payments`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            school_id: caller.schoolId,
+            plan_code: plan.code,
+            amount_ngn: plan.priceNgn,
+            payment_method: "card",
+            provider: "paystack",
+            reference,
+            status: "verified",
+            submitted_by: caller.userId,
+            verified_by: caller.userId,
+            verified_at: nowIso,
+          }),
+        }).catch(() => {});
+      }
     }
 
     return sendJson(res, 200, {
@@ -649,13 +733,12 @@ export async function handleBankTransferSubmitRequest(req, res) {
     if (caller.portal !== "staff" || caller.role !== "admin" || !caller.schoolId) {
       return sendJson(res, 403, { error: "Only school administrators can submit bank transfer details." });
     }
-    const rl = enforceRateLimit(`billing-transfer:${caller.userId}:${getClientIp(req)}`, {
+    enforceRateLimit({
+      bucket: "billing-transfer",
+      key: `${caller.userId}:${getClientIp(req)}`,
       limit: 10,
       windowMs: 15 * 60 * 1000,
     });
-    if (!rl.allowed) {
-      return sendJson(res, 429, { error: "Too many transfer submissions. Please wait a few minutes." });
-    }
 
     const body = await readJsonBody(req, 16 * 1024);
     const planCode = String(body?.planCode || "").trim().toLowerCase();
@@ -763,6 +846,12 @@ export async function handleBankTransferApproveRequest(req, res) {
         error: "Only authorized SchoolFlow billing administrators can approve bank transfers.",
       });
     }
+    enforceRateLimit({
+      bucket: "billing-approve",
+      key: `${caller.userId}:${getClientIp(req)}`,
+      limit: 30,
+      windowMs: 15 * 60 * 1000,
+    });
     const body = await readJsonBody(req, 8 * 1024);
     const reference = String(body?.reference || "").trim();
     const decision = String(body?.decision || "approve").trim().toLowerCase();
@@ -810,11 +899,11 @@ export async function handleBankTransferApproveRequest(req, res) {
     const nowIso = new Date().toISOString();
 
     if (usingDb && usedServiceRole) {
-      await fetch(
-        `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}`,
+      const updRes = await fetch(
+        `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}&status=eq.pending`,
         {
           method: "PATCH",
-          headers,
+          headers: { ...headers, Prefer: "return=representation" },
           body: JSON.stringify({
             status: nextStatus,
             verified_by: caller.userId,
@@ -822,9 +911,22 @@ export async function handleBankTransferApproveRequest(req, res) {
           }),
         }
       );
+      if (!updRes.ok) {
+        return sendJson(res, 502, { error: "Could not update transfer payment status." });
+      }
+      const updatedRows = await updRes.json().catch(() => []);
+      if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+        return sendJson(res, 409, { error: "This bank transfer has already been processed." });
+      }
     } else {
+      if (payment.status !== "pending") {
+        return sendJson(res, 409, { error: `This transfer has already been marked ${payment.status}.` });
+      }
       payment.status = nextStatus;
       payment.verified_at = nowIso;
+    }
+    if (decision === "approve") {
+      verifiedPaymentReferences.add(payment.reference);
     }
 
     let evaluatedSub = null;
@@ -851,3 +953,153 @@ export async function handleBankTransferApproveRequest(req, res) {
     });
   }
 }
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function readRawBody(req, maxBytes = 128 * 1024) {
+  if (Buffer.isBuffer(req.rawBody)) return req.rawBody;
+  if (Buffer.isBuffer(req.body)) return req.body;
+  if (typeof req.body === "string") return Buffer.from(req.body, "utf8");
+  if (req.body && typeof req.body === "object" && req.readableEnded) {
+    return Buffer.from(JSON.stringify(req.body), "utf8");
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      const err = new Error("Webhook payload too large.");
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+export function verifyPaystackSignature(rawBuffer, signatureHeader, secret) {
+  if (!secret || !signatureHeader || !Buffer.isBuffer(rawBuffer)) return false;
+  const provided = String(signatureHeader).trim().toLowerCase();
+  if (!/^[0-9a-f]{128}$/.test(provided)) return false;
+  const expected = crypto
+    .createHmac("sha512", secret)
+    .update(rawBuffer)
+    .digest("hex")
+    .toLowerCase();
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(provided, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export async function handlePaystackWebhookRequest(req, res) {
+  if (req.method !== "POST") {
+    return sendJson(res, 405, { error: "Method not allowed." });
+  }
+  try {
+    const paystackSecret = getPaystackSecretKey();
+    if (!paystackSecret) {
+      return sendJson(res, 503, { error: "Paystack webhook is not configured on this server." });
+    }
+    const rawBuffer = await readRawBody(req, 128 * 1024);
+    const sigHeader = req.headers["x-paystack-signature"];
+    if (!verifyPaystackSignature(rawBuffer, sigHeader, paystackSecret)) {
+      return sendJson(res, 401, { error: "Invalid Paystack webhook signature." });
+    }
+
+    let eventPayload;
+    try {
+      eventPayload = JSON.parse(rawBuffer.toString("utf8"));
+    } catch {
+      return sendJson(res, 400, { error: "Invalid JSON payload." });
+    }
+
+    if (eventPayload?.event !== "charge.success") {
+      return sendJson(res, 200, { received: true, ignored: true });
+    }
+
+    const tx = eventPayload?.data;
+    if (!tx || tx.status !== "success") {
+      return sendJson(res, 200, { received: true, ignored: true });
+    }
+
+    const reference = String(tx.reference || "").trim();
+    const planCode = String(tx.metadata?.plan_code || "").trim().toLowerCase();
+    const schoolId = String(tx.metadata?.school_id || "").trim();
+    const plan = BILLING_PLANS[planCode];
+
+    if (!REFERENCE_PATTERN.test(reference) || !plan || planCode === "trial" || !UUID_PATTERN.test(schoolId)) {
+      return sendJson(res, 200, { received: true, ignored: true, reason: "non_schoolflow_charge" });
+    }
+    if (String(tx.currency || "").toUpperCase() !== "NGN" || Number(tx.amount) < plan.amountKobo) {
+      return sendJson(res, 400, { error: "Charge amount or currency does not match the selected plan." });
+    }
+
+    // Idempotency / replay protection: if Paystack retries or a webhook is replayed, do not extend again.
+    if (await isPaymentReferenceAlreadyVerified(req, schoolId, reference)) {
+      return sendJson(res, 200, {
+        received: true,
+        alreadyVerified: true,
+        activated: false,
+        reference,
+        planCode: plan.code,
+      });
+    }
+
+    const activated = await activatePaidSubscription(req, {
+      schoolId,
+      planCode: plan.code,
+      paymentMethod: "card",
+      reference,
+      verifiedBy: null,
+    });
+    verifiedPaymentReferences.add(reference);
+
+    const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
+    if (usedServiceRole) {
+      const nowIso = new Date().toISOString();
+      const patchRes = await fetch(
+        `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}`,
+        {
+          method: "PATCH",
+          headers: { ...headers, Prefer: "return=representation" },
+          body: JSON.stringify({
+            status: "verified",
+            verified_at: nowIso,
+          }),
+        }
+      ).catch(() => null);
+      const patched = patchRes?.ok ? await patchRes.json().catch(() => []) : [];
+      if (!Array.isArray(patched) || patched.length === 0) {
+        await fetch(`${url}/rest/v1/school_subscription_payments`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            school_id: schoolId,
+            plan_code: plan.code,
+            amount_ngn: plan.priceNgn,
+            payment_method: "card",
+            provider: "paystack",
+            reference,
+            status: "verified",
+            verified_at: nowIso,
+          }),
+        }).catch(() => {});
+      }
+    }
+
+    return sendJson(res, 200, {
+      received: true,
+      activated: true,
+      reference,
+      planCode: plan.code,
+      persistedToDb: Boolean(activated?.persistedToDb),
+    });
+  } catch (err) {
+    return sendJson(res, err?.statusCode || 500, {
+      error: err?.message || "Could not process Paystack webhook.",
+    });
+  }
+}
+

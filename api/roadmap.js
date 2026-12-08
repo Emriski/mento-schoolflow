@@ -1,3 +1,4 @@
+import { blockReadOnlyPreviewMutation } from "./_lib/preview-guard.js";
 import { handleAcademicsBoardRequest } from "./_lib/academics-board.js";
 import { handleFeeTransferProofRequest } from "./_lib/fees-proof.js";
 import {
@@ -7,6 +8,7 @@ import {
 import { sendJson } from "./_lib/gemini.js";
 
 export default async function handler(req, res) {
+  if (blockReadOnlyPreviewMutation(req, res, { allowReadMethods: true })) return;
   let route = "";
   try {
     route = new URL(req.url || "/", "http://localhost").searchParams.get("route") || "";

@@ -76,6 +76,7 @@ begin
   elsif v_payment.plan_code='annual' then v_days:=365;v_grace:=10;v_amount:=70000;
   else raise exception 'Invalid plan or amount on bank transfer'; end if;
   if v_payment.amount_ngn<>v_amount then raise exception 'Invalid plan or amount on bank transfer'; end if;
+  if v_payment.status='rejected' then raise exception 'Bank transfer was rejected'; end if;
 
   select * into v_subscription from public.school_subscriptions where school_id=v_payment.school_id for update;
   if found and v_subscription.last_payment_reference=p_reference then

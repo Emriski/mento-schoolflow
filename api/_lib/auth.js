@@ -178,10 +178,12 @@ export async function authenticateSupabaseRequest(req) {
     }
   }
 
-  // Otherwise verify whether the user is an authenticated linked parent.
+  // Otherwise verify every school linked to this authenticated parent.
+  // A requested workspace is accepted only when the caller has a guardian link
+  // in that school; the header is a selector, never an authorization claim.
   const guardianUrl = `${url}/rest/v1/student_guardians?guardian_user_id=eq.${encodeURIComponent(
     userId
-  )}&select=school_id,student_id&limit=1`;
+  )}&select=school_id,student_id&order=school_id.asc,student_id.asc`;
   const guardianRes = await fetch(guardianUrl, {
     method: "GET",
     headers: authHeaders,
@@ -189,14 +191,24 @@ export async function authenticateSupabaseRequest(req) {
 
   if (guardianRes.ok) {
     const gRows = await guardianRes.json().catch(() => []);
-    const link = Array.isArray(gRows) ? gRows[0] : null;
-    if (link) {
+    const links = Array.isArray(gRows) ? gRows.filter((row) => row?.school_id && row?.student_id) : [];
+    const schoolIds = [...new Set(links.map((row) => row.school_id))];
+    const studentIds = [...new Set(links.map((row) => row.student_id))];
+    if (schoolIds.length) {
+      const requestedSchoolId = String(
+        req?.headers?.["x-schoolflow-school-id"] || req?.headers?.["X-SchoolFlow-School-Id"] || ""
+      ).trim();
+      if (requestedSchoolId && !schoolIds.includes(requestedSchoolId)) {
+        throw httpError(403, "You are not linked to a child in the selected school.");
+      }
       return {
         userId,
         email: user.email || "",
         portal: "parent",
         role: "parent",
-        schoolId: link.school_id || null,
+        schoolId: requestedSchoolId || schoolIds[0],
+        schoolIds,
+        studentIds,
         fullName: user.user_metadata?.full_name || "",
       };
     }

@@ -78,7 +78,7 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}) {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
-    "Permissions-Policy": "camera=(), geolocation=(self), microphone=(self), payment=()",
+    "Permissions-Policy": "camera=(self), geolocation=(self), microphone=(self), payment=()",
     ...extraHeaders,
   };
   res.writeHead(statusCode, headers);

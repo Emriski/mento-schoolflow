@@ -914,6 +914,11 @@
               <select id="registerSavedDateJump" aria-label="Jump to a previously saved attendance date" style="flex:1;min-width:190px">
                 <option value="">Jump to a saved register date…</option>
               </select>
+              <button type="button" class="btn-sm sf-qr-launch-btn" id="openQrScannerBtn" title="Scan student QR badges with camera or barcode scanner">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-3"/><path d="M14 20h6"/></svg>
+                <span>Scan QR badge</span>
+              </button>
+              <button type="button" class="secondary btn-sm" id="openQrBadgesBtn" title="Generate and print unique QR ID badges for this class">Print QR badges</button>
               <button type="button" class="secondary btn-sm" id="allPresent">Mark all present</button>
               <button type="button" class="secondary btn-sm" id="allAbsent">Mark all absent</button>
             </div>
@@ -2112,6 +2117,105 @@
       <div class="sf-modal-foot sf-debug-foot">
         <button id="printFeeReceiptBtn" type="button">Print / Save PDF</button>
         <button type="button" class="secondary" data-receipt-close>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR Code Attendance Scanner Modal -->
+  <div id="qrScannerBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="qrScannerModal" class="sf-modal sf-qr-modal" role="dialog" aria-modal="true" aria-labelledby="qrScannerTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="qrScannerTitle">QR badge attendance scanner</h2>
+          <p class="muted" id="qrScannerSub">Point your camera at a student's unique QR badge to mark them immediately.</p>
+        </div>
+        <button id="closeQrScannerBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close QR scanner">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="sf-qr-modal-body">
+        <div class="sf-qr-top-meta">
+          <div id="qrScannerContext" class="sf-qr-context">Class · Date</div>
+          <div class="sf-seg-control sf-qr-mode-seg" role="group" aria-label="Mark scanned students as">
+            <button type="button" class="sf-seg-btn is-active" data-qr-status="present" aria-pressed="true">Mark Present</button>
+            <button type="button" class="sf-seg-btn" data-qr-status="late" aria-pressed="false">Mark Late</button>
+          </div>
+        </div>
+
+        <div class="sf-qr-layout">
+          <div class="sf-qr-camera-col">
+            <div id="qrViewport" class="sf-qr-viewport">
+              <video id="qrVideo" playsinline muted></video>
+              <div class="sf-qr-reticle" aria-hidden="true">
+                <span class="sf-qr-corner tl"></span>
+                <span class="sf-qr-corner tr"></span>
+                <span class="sf-qr-corner bl"></span>
+                <span class="sf-qr-corner br"></span>
+                <span class="sf-qr-scanline"></span>
+              </div>
+              <div id="qrCameraOverlay" class="sf-qr-overlay">
+                <p id="qrCameraStateText">Starting camera…</p>
+              </div>
+            </div>
+
+            <div class="sf-qr-controls-row">
+              <button type="button" id="qrToggleCamBtn" class="secondary btn-sm">Pause camera</button>
+              <button type="button" id="qrSwitchCamBtn" class="secondary btn-sm">Switch camera</button>
+              <label class="secondary btn-sm sf-qr-file-btn" for="qrPhotoFileInput">
+                <span>Scan from photo</span>
+                <input id="qrPhotoFileInput" type="file" accept="image/*" capture="environment" class="sr-only">
+              </label>
+              <button type="button" id="qrSoundToggleBtn" class="secondary btn-sm" aria-pressed="true" title="Toggle scan confirmation chime">Sound: On</button>
+            </div>
+
+            <form id="qrManualCodeForm" class="sf-qr-manual-form">
+              <label for="qrManualCodeInput" class="sr-only">Scan with USB scanner or enter student badge code / admission number</label>
+              <input id="qrManualCodeInput" type="text" autocomplete="off" placeholder="USB barcode scanner or type Admission ID / SF1 badge code…">
+              <button type="submit" class="btn-sm">Mark</button>
+            </form>
+          </div>
+
+          <div class="sf-qr-feed-col">
+            <div class="sf-qr-progress-row">
+              <strong id="qrMarkedProgress">0 / 0 marked</strong>
+              <button type="button" id="qrOpenBadgesFromScannerBtn" class="link-action">View &amp; print class badges →</button>
+            </div>
+            <div id="qrLastScanBanner" class="sf-qr-last-scan hidden" role="status" aria-live="polite"></div>
+            <div class="sf-qr-log-head">
+              <span>Scanned this session</span>
+              <span id="qrSessionCount" class="muted">0 scanned</span>
+            </div>
+            <div id="qrScanLog" class="sf-qr-log-list">
+              <p class="muted" style="margin:0;font-size:13px">No badges scanned yet. Hold a student's SchoolFlow QR badge in front of the camera or enter their admission ID.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sf-modal-foot sf-debug-foot">
+        <span class="muted" style="font-size:12.5px;margin-right:auto">Works offline too — scanned marks queue locally when connection drops.</span>
+        <button type="button" id="qrDoneBtn">Done scanning</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Printable Student QR Badges Modal -->
+  <div id="qrBadgesBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="qrBadgesModal" class="sf-modal sf-qr-badges-modal" role="dialog" aria-modal="true" aria-labelledby="qrBadgesTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="qrBadgesTitle">Class student QR badges</h2>
+          <p class="muted" id="qrBadgesSub">Each student has a unique scannable SchoolFlow badge. Print and laminate at zero cost.</p>
+        </div>
+        <button id="closeQrBadgesBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close QR badges">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="qrBadgesGrid" class="sf-qr-badges-grid"></div>
+      <div class="sf-modal-foot sf-debug-foot">
+        <button id="printQrBadgesBtn" type="button">Print / Save PDF badges</button>
+        <button type="button" class="secondary" data-qr-badges-close>Close</button>
       </div>
     </div>
   </div>

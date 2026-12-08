@@ -174,7 +174,7 @@ async function handleRequest(req, res) {
       "Cache-Control": "no-cache",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "strict-origin-when-cross-origin",
-      "Permissions-Policy": "camera=(), geolocation=(self), microphone=(self), payment=()",
+      "Permissions-Policy": "camera=(self), geolocation=(self), microphone=(self), payment=()",
     };
     if (isHttps) {
       responseHeaders["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";

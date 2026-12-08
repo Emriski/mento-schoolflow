@@ -2,6 +2,15 @@ import { createClient } from "@supabase/supabase-js";
 import { createAudioRecorder, attachMicDictationButton, mountGeminiAssistant, setAiAuthTokenProvider, fetchFeatureFlags } from "./ai-helpers.js";
 import { mountPwaInstallPrompt } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
+import {
+ buildStudentQrPayload,
+ matchStudentFromQr,
+ playScanTone,
+ generateStudentQrDataUrl,
+ decodeQrFromImageFile,
+ createCameraQrScanner,
+ printHtmlInHiddenIframe,
+} from "./qr-attendance.js";
 import { renderTermScoreTrendHtml } from "./score-trend-chart.js";
 import {
  buildAttendanceSeries,
@@ -4481,7 +4490,7 @@ $('signInForm').addEventListener('submit',async e=>{e.preventDefault();const f=e
 $('signUpForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);clearMsg();try{const {data,error}=await db.auth.signUp({email:$('newEmail').value.trim().toLowerCase(),password:$('newPassword').value,options:{data:{full_name:$('newName').value.trim()},emailRedirectTo:staffPortalRedirectUrl()}});if(error)throw error;if(!data.session){msg('Account created. Check your email to confirm it, then sign in. After sign-in, use the first-administrator setup option only if you are creating a new school.','success')}else{user=data.user;if($('firstAdmin').checked){show('setupView');$('setupFullName').value=$('newName').value.trim()}else{const {error:inviteError}=await db.rpc('schoolflow_accept_invite',{p_full_name:$('newName').value.trim()});if(inviteError){show('authView');msg('Account was created, but the invitation could not be accepted: '+inviteError.message+'. Confirm that the invitation exists for this exact email, then sign in again.','error')}else{await loadProfile(data.session)}}}}catch(e){msg(e.message,'error')}finally{busy(f,false)}});
 $('setupForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);try{const {data,error}=await db.rpc('schoolflow_setup_school',{p_school_name:$('schoolName').value.trim(),p_full_name:$('setupFullName').value.trim()});if(error)throw error;await loadProfile();msg('School workspace created.','success')}catch(e){msg(e.message,'error')}finally{busy(f,false)}});
 $('acceptInviteBtn').addEventListener('click',async()=>{const b=$('acceptInviteBtn');b.disabled=true;try{const fullName=$('setupFullName').value.trim();if(!fullName)throw new Error('Enter your full name first.');const {error}=await db.rpc('schoolflow_accept_invite',{p_full_name:fullName});if(error)throw error;await loadProfile();msg('Staff invitation accepted.','success')}catch(e){msg(e.message,'error')}finally{b.disabled=false}});
-$('signOutBtn').addEventListener('click',async()=>{closeTopUserMenu();if(typeof closeSessionDebugModal==='function')closeSessionDebugModal();if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();teardownAllAttendanceRealtime();resetMapsAvailabilityCache();await db.auth.signOut();user=null;profile=null;lastWorkspaceError=null;currentRegisterSession=null;marks={};markRecordIds.clear();resetWorkspaceState();show('authView');msg('Signed out.','success')});
+$('signOutBtn').addEventListener('click',async()=>{closeTopUserMenu();if(typeof closeSessionDebugModal==='function')closeSessionDebugModal();if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();if(typeof closeQrScannerModal==='function')closeQrScannerModal();if(typeof closeQrBadgesModal==='function')closeQrBadgesModal();teardownAllAttendanceRealtime();resetMapsAvailabilityCache();await db.auth.signOut();user=null;profile=null;lastWorkspaceError=null;currentRegisterSession=null;marks={};markRecordIds.clear();resetWorkspaceState();show('authView');msg('Signed out.','success')});
 const analyticsCentre=createAnalyticsCentre(()=>({
  db,
  user,
@@ -7597,6 +7606,412 @@ $('acadHomeworkList')?.addEventListener('click',async e=>{
   await loadAcademicsBoard();
   msg('Homework assignment deleted.','');
  }catch(err){msg(err.message||'Could not delete homework.','error');btn.disabled=false}
+});
+
+// --- QR Code Attendance Scanner & Printable Student QR Badges ---
+let qrScannerController=null;
+let qrScannerOpen=false;
+let qrScanStatus='present';
+let qrSoundEnabled=true;
+let qrSessionScans=[];
+const qrScanCooldowns=new Map();
+const QR_SCAN_COOLDOWN_MS=2500;
+let qrViewportFlashTimer=null;
+let qrBadgesRenderSeq=0;
+let qrLastRenderedBadges=[];
+
+function getQrSelectedClassInfo(){
+ const classId=$('registerClass')?.value||'';
+ const date=$('registerDate')?.value||today();
+ const cls=classes.find(c=>c.id===classId)||null;
+ const classStudents=getRegisterStudents(classId);
+ const schoolName=(profile?.schools?.name||$('schoolTitle')?.textContent||'SchoolFlow').trim();
+ return {classId,date,cls,className:cls?.name||'Selected class',classStudents,schoolName};
+}
+
+function updateQrProgressUi(){
+ const {classId,date,className,classStudents}=getQrSelectedClassInfo();
+ const ctxEl=$('qrScannerContext');
+ if(ctxEl)ctxEl.textContent=className+' · '+date;
+ const total=classStudents.length;
+ const markedCount=classStudents.reduce((acc,s)=>acc+(marks[s.id]?1:0),0);
+ const progEl=$('qrMarkedProgress');
+ if(progEl)progEl.textContent=markedCount+' / '+total+' marked';
+ const countEl=$('qrSessionCount');
+ if(countEl)countEl.textContent=qrSessionScans.length+' scanned';
+ const logEl=$('qrScanLog');
+ if(logEl){
+  if(!qrSessionScans.length){
+   logEl.innerHTML='<p class="muted" style="margin:0;font-size:13px">No badges scanned yet. Hold a student\'s SchoolFlow QR badge in front of the camera or enter their admission ID.</p>';
+  }else{
+   logEl.innerHTML=qrSessionScans.map(item=>`<div class="sf-qr-log-item is-${esc(item.tone)}"><div><div class="sf-qr-log-name">${esc(item.name)}</div><div class="sf-qr-log-meta">${esc(item.meta)}</div></div><span class="sf-qr-log-badge">${esc(item.badge)}</span></div>`).join('');
+  }
+ }
+ return {classId,total,markedCount};
+}
+
+function flashQrViewport(kind){
+ const vp=$('qrViewport');
+ if(!vp)return;
+ vp.classList.remove('is-flash-success','is-flash-error');
+ void vp.offsetWidth;
+ vp.classList.add(kind==='error'?'is-flash-error':'is-flash-success');
+ if(qrViewportFlashTimer)clearTimeout(qrViewportFlashTimer);
+ qrViewportFlashTimer=setTimeout(()=>{
+  vp.classList.remove('is-flash-success','is-flash-error');
+ },520);
+}
+
+function setQrLastScanBanner(tone,title,detail=''){
+ const banner=$('qrLastScanBanner');
+ if(!banner)return;
+ banner.className='sf-qr-last-scan is-'+tone;
+ banner.innerHTML=`<strong>${esc(title)}</strong>${detail?`<span>${esc(detail)}</span>`:''}`;
+ banner.classList.remove('hidden');
+}
+
+function updateQrCameraOverlay(state,message){
+ const overlay=$('qrCameraOverlay');
+ const textEl=$('qrCameraStateText');
+ const toggleBtn=$('qrToggleCamBtn');
+ const vp=$('qrViewport');
+ if(textEl&&message)textEl.textContent=message;
+ if(overlay)overlay.classList.toggle('is-hidden',state==='scanning');
+ if(vp)vp.classList.toggle('is-scanning',state==='scanning');
+ if(toggleBtn){
+  toggleBtn.textContent=state==='scanning'?'Pause camera':'Resume camera';
+ }
+}
+
+function formatScanTime(){
+ try{
+  return new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+ }catch(_e){
+  return '';
+ }
+}
+
+async function handleDecodedQrValue(rawValue,{source='camera',bypassCooldown=false}={}){
+ const cleaned=String(rawValue||'').trim();
+ if(!cleaned)return;
+ const now=Date.now();
+ const dedupeKey=cleaned.toLowerCase();
+ if(!bypassCooldown){
+  const lastAt=qrScanCooldowns.get(dedupeKey)||0;
+  if(now-lastAt<QR_SCAN_COOLDOWN_MS)return;
+ }
+ qrScanCooldowns.set(dedupeKey,now);
+ // Prune old entries so map stays tiny during long sessions
+ if(qrScanCooldowns.size>120){
+  for(const [k,ts] of qrScanCooldowns.entries()){
+   if(now-ts>QR_SCAN_COOLDOWN_MS*4)qrScanCooldowns.delete(k);
+  }
+ }
+
+ const {className,classStudents,date}=getQrSelectedClassInfo();
+ const activeSchoolStudents=students.filter(s=>s.active&&(s.admission_status||'admitted')==='admitted');
+ const match=matchStudentFromQr(cleaned,classStudents,activeSchoolStudents);
+ const timeStr=formatScanTime();
+
+ if(match.status==='matched'&&match.student){
+  const stu=match.student;
+  const targetStatus=qrScanStatus==='late'?'late':'present';
+  const targetLabel=formatAttStatusLabel(targetStatus);
+  const currentStatus=marks[stu.id];
+  const codeTag=stu.student_code?' · '+stu.student_code:'';
+
+  if(currentStatus===targetStatus){
+   flashQrViewport('success');
+   if(qrSoundEnabled)playScanTone('info');
+   setQrLastScanBanner('info',stu.full_name+' already marked '+targetLabel,'Scanned at '+timeStr+codeTag);
+   showToast(stu.full_name+' is already marked '+targetLabel+'.',{type:'info',title:'Already marked',key:'qr-scan'});
+   return;
+  }
+
+  flashQrViewport('success');
+  if(qrSoundEnabled)playScanTone('success');
+  setQrLastScanBanner('success',stu.full_name+' marked '+targetLabel,(navigator.onLine===false?'Queued offline · ':'Saved · ')+timeStr+codeTag);
+  qrSessionScans.unshift({
+   studentId:stu.id,
+   name:stu.full_name,
+   meta:(stu.student_code?stu.student_code+' · ':'')+timeStr+(source==='photo'?' · Photo':source==='manual'?' · Manual':''),
+   badge:targetLabel,
+   tone:targetStatus==='late'?'late':'present',
+  });
+  if(qrSessionScans.length>60)qrSessionScans.length=60;
+  updateQrProgressUi();
+  await saveSingleAttendanceMark(stu.id,targetStatus);
+  updateQrProgressUi();
+  return;
+ }
+
+ if(match.status==='wrong_class'&&match.student){
+  const stu=match.student;
+  const otherCls=classes.find(c=>c.id===stu.class_id)?.name||'another class';
+  flashQrViewport('error');
+  if(qrSoundEnabled)playScanTone('error');
+  setQrLastScanBanner('error',stu.full_name+' belongs to '+otherCls,'Currently scanning '+className+' ('+date+'). Switch class to mark this student.');
+  showToast(stu.full_name+' is in '+otherCls+', not '+className+'.',{type:'warning',title:'Wrong class badge',key:'qr-scan'});
+  return;
+ }
+
+ flashQrViewport('error');
+ if(qrSoundEnabled)playScanTone('error');
+ setQrLastScanBanner('error','Unrecognized student badge','No active student in '+className+' matched "'+cleaned.slice(0,36)+'".');
+ showToast('No active student in '+className+' matched that badge code.',{type:'error',title:'Badge not found',key:'qr-scan'});
+}
+
+function ensureQrScannerController(){
+ if(qrScannerController)return qrScannerController;
+ qrScannerController=createCameraQrScanner({
+  videoEl:$('qrVideo'),
+  onDecode:(value)=>{
+   if(!qrScannerOpen)return;
+   handleDecodedQrValue(value,{source:'camera'}).catch(err=>{
+    showToast(err?.message||'Could not process scanned QR code.',{type:'error',title:'Scan error',key:'qr-scan'});
+   });
+  },
+  onStateChange:({state,message})=>{
+   updateQrCameraOverlay(state,message);
+  },
+ });
+ return qrScannerController;
+}
+
+function closeQrScannerModal(){
+ qrScannerOpen=false;
+ if(qrScannerController)qrScannerController.stop();
+ const bd=$('qrScannerBackdrop');
+ if(bd){
+  bd.classList.add('hidden');
+  bd.setAttribute('aria-hidden','true');
+ }
+}
+
+async function openQrScannerModal(){
+ const {classId,classStudents}=getQrSelectedClassInfo();
+ if(!classId){
+  showToast('Choose a class in the Attendance register before opening the QR scanner.',{type:'warning',title:'Select a class',key:'qr-open'});
+  return;
+ }
+ if(!classStudents.length){
+  showToast('This class has no active admitted students yet. Add students first to scan badges.',{type:'warning',title:'No students in class',key:'qr-open'});
+  return;
+ }
+ closeQrBadgesModal();
+ qrScannerOpen=true;
+ qrSessionScans=[];
+ qrScanCooldowns.clear();
+ const banner=$('qrLastScanBanner');
+ if(banner)banner.classList.add('hidden');
+ const manualInput=$('qrManualCodeInput');
+ if(manualInput)manualInput.value='';
+ updateQrProgressUi();
+
+ const bd=$('qrScannerBackdrop');
+ if(bd){
+  bd.classList.remove('hidden');
+  bd.setAttribute('aria-hidden','false');
+ }
+ updateQrCameraOverlay('starting','Requesting camera access…');
+ const scanner=ensureQrScannerController();
+ await scanner.start('environment');
+}
+
+function closeQrBadgesModal(){
+ const bd=$('qrBadgesBackdrop');
+ if(bd){
+  bd.classList.add('hidden');
+  bd.setAttribute('aria-hidden','true');
+ }
+}
+
+async function openQrBadgesModal(){
+ const {classId,className,classStudents,schoolName}=getQrSelectedClassInfo();
+ if(!classId){
+  showToast('Choose a class in the Attendance register to view its student QR badges.',{type:'warning',title:'Select a class',key:'qr-badges'});
+  return;
+ }
+ if(!classStudents.length){
+  showToast('This class has no active admitted students yet.',{type:'warning',title:'No students in class',key:'qr-badges'});
+  return;
+ }
+ closeQrScannerModal();
+ const bd=$('qrBadgesBackdrop');
+ const grid=$('qrBadgesGrid');
+ const titleEl=$('qrBadgesTitle');
+ const subEl=$('qrBadgesSub');
+ if(titleEl)titleEl.textContent=className+' — Student QR Badges';
+ if(subEl)subEl.textContent=classStudents.length+' unique scannable badge'+(classStudents.length===1?'':'s')+' for '+schoolName+'. Print and laminate at zero cost.';
+ if(grid)grid.innerHTML='<p class="muted" style="grid-column:1/-1;margin:8px 0">Generating crisp QR badges…</p>';
+ if(bd){
+  bd.classList.remove('hidden');
+  bd.setAttribute('aria-hidden','false');
+ }
+
+ const seq=++qrBadgesRenderSeq;
+ try{
+  const badgeItems=await Promise.all(classStudents.map(async stu=>{
+   const dataUrl=await generateStudentQrDataUrl(stu);
+   return {
+    id:stu.id,
+    name:stu.full_name||'Student',
+    code:stu.student_code||'',
+    payload:buildStudentQrPayload(stu),
+    shortId:'SF1:'+String(stu.id||'').slice(0,8).toUpperCase(),
+    dataUrl,
+   };
+  }));
+  if(seq!==qrBadgesRenderSeq)return;
+  qrLastRenderedBadges=badgeItems;
+  if(grid){
+   grid.innerHTML=badgeItems.map(item=>`
+    <article class="sf-qr-badge-card">
+      <div class="sf-qr-badge-school">${esc(schoolName)}</div>
+      <div class="sf-qr-badge-img-wrap">
+        <img src="${item.dataUrl}" alt="QR badge for ${esc(item.name)}" width="152" height="152">
+      </div>
+      <div class="sf-qr-badge-name">${esc(item.name)}</div>
+      <div class="sf-qr-badge-meta">${esc(className)}${item.code?' · '+esc(item.code):''}</div>
+      <div class="sf-qr-badge-code">${esc(item.shortId)}</div>
+    </article>`).join('');
+  }
+ }catch(err){
+  if(seq!==qrBadgesRenderSeq)return;
+  if(grid)grid.innerHTML='<p class="muted" style="grid-column:1/-1">Could not generate QR badges. Please try again.</p>';
+  showToast(err?.message||'Could not generate class QR badges.',{type:'error',title:'QR badge error'});
+ }
+}
+
+function printRenderedQrBadges(){
+ if(!qrLastRenderedBadges.length){
+  showToast('Generate a class badge sheet first before printing.',{type:'warning',title:'Nothing to print'});
+  return;
+ }
+ const {className,schoolName}=getQrSelectedClassInfo();
+ const stylesCss=`
+  @page{size:A4 portrait;margin:10mm}
+  *{box-sizing:border-box}
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a;margin:0;padding:0;background:#fff}
+  .sheet-head{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1.5px solid #cbd5e1;padding-bottom:8px;margin-bottom:14px}
+  .sheet-head h1{font-size:16px;margin:0}
+  .sheet-head span{font-size:12px;color:#475569}
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .card{border:1.5px dashed #94a3b8;border-radius:12px;padding:12px 10px;text-align:center;break-inside:avoid;page-break-inside:avoid}
+  .school{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#1e3a8a;margin-bottom:6px}
+  .card img{width:138px;height:138px;display:block;margin:0 auto 8px}
+  .name{font-size:14px;font-weight:700;color:#0f172a;margin-bottom:2px}
+  .meta{font-size:11.5px;color:#475569;margin-bottom:4px}
+  .code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;color:#334155;background:#f1f5f9;display:inline-block;padding:2px 6px;border-radius:4px}
+ `;
+ const bodyHtml=`
+  <div class="sheet-head">
+   <h1>${esc(schoolName)} — ${esc(className)} QR Attendance Badges</h1>
+   <span>Cut along dashed borders &amp; laminate</span>
+  </div>
+  <div class="grid">
+   ${qrLastRenderedBadges.map(item=>`
+    <div class="card">
+     <div class="school">${esc(schoolName)}</div>
+     <img src="${item.dataUrl}" alt="${esc(item.name)}">
+     <div class="name">${esc(item.name)}</div>
+     <div class="meta">${esc(className)}${item.code?' · '+esc(item.code):''}</div>
+     <div class="code">${esc(item.shortId)}</div>
+    </div>`).join('')}
+  </div>`;
+ const ok=printHtmlInHiddenIframe(schoolName+' - '+className+' QR Badges',stylesCss,bodyHtml);
+ if(!ok){
+  showToast('Your browser blocked printing. Try exporting from a desktop or mobile browser.',{type:'error',title:'Print unavailable'});
+ }
+}
+
+$('openQrScannerBtn')?.addEventListener('click',()=>{openQrScannerModal().catch(e=>showToast(e?.message||'Could not open QR scanner.',{type:'error',title:'QR scanner'}))});
+$('openQrBadgesBtn')?.addEventListener('click',()=>{openQrBadgesModal().catch(e=>showToast(e?.message||'Could not open QR badges.',{type:'error',title:'QR badges'}))});
+$('qrOpenBadgesFromScannerBtn')?.addEventListener('click',()=>{openQrBadgesModal().catch(e=>showToast(e?.message||'Could not open QR badges.',{type:'error',title:'QR badges'}))});
+$('closeQrScannerBtn')?.addEventListener('click',closeQrScannerModal);
+$('qrDoneBtn')?.addEventListener('click',closeQrScannerModal);
+$('qrScannerBackdrop')?.addEventListener('click',e=>{if(e.target===$('qrScannerBackdrop'))closeQrScannerModal()});
+$('closeQrBadgesBtn')?.addEventListener('click',closeQrBadgesModal);
+document.querySelectorAll('[data-qr-badges-close]').forEach(btn=>btn.addEventListener('click',closeQrBadgesModal));
+$('qrBadgesBackdrop')?.addEventListener('click',e=>{if(e.target===$('qrBadgesBackdrop'))closeQrBadgesModal()});
+$('printQrBadgesBtn')?.addEventListener('click',printRenderedQrBadges);
+
+document.querySelectorAll('[data-qr-status]').forEach(btn=>{
+ btn.addEventListener('click',()=>{
+  const nextStatus=btn.dataset.qrStatus==='late'?'late':'present';
+  qrScanStatus=nextStatus;
+  document.querySelectorAll('[data-qr-status]').forEach(b=>{
+   const active=b.dataset.qrStatus===nextStatus;
+   b.classList.toggle('is-active',active);
+   b.setAttribute('aria-pressed',active?'true':'false');
+  });
+  showToast('Scanned badges will now mark students as '+formatAttStatusLabel(nextStatus)+'.',{type:'info',title:'Scan mode updated',key:'qr-mode'});
+ });
+});
+
+$('qrToggleCamBtn')?.addEventListener('click',async()=>{
+ const scanner=ensureQrScannerController();
+ if(scanner.isRunning()){
+  scanner.stop();
+ }else{
+  await scanner.start(scanner.getFacingMode());
+ }
+});
+
+$('qrSwitchCamBtn')?.addEventListener('click',async()=>{
+ const scanner=ensureQrScannerController();
+ await scanner.toggleCamera();
+});
+
+$('qrSoundToggleBtn')?.addEventListener('click',()=>{
+ qrSoundEnabled=!qrSoundEnabled;
+ const btn=$('qrSoundToggleBtn');
+ if(btn){
+  btn.textContent=qrSoundEnabled?'Sound: On':'Sound: Off';
+  btn.setAttribute('aria-pressed',qrSoundEnabled?'true':'false');
+ }
+});
+
+$('qrPhotoFileInput')?.addEventListener('change',async e=>{
+ const input=e.currentTarget;
+ const file=input.files?.[0];
+ input.value='';
+ if(!file)return;
+ try{
+  const decoded=await decodeQrFromImageFile(file);
+  await handleDecodedQrValue(decoded,{source:'photo',bypassCooldown:true});
+ }catch(err){
+  flashQrViewport('error');
+  if(qrSoundEnabled)playScanTone('error');
+  setQrLastScanBanner('error','Photo scan failed',err?.message||'No readable QR code found in the selected photo.');
+  showToast(err?.message||'No readable QR code found in that photo.',{type:'error',title:'Photo scan failed',key:'qr-scan'});
+ }
+});
+
+$('qrManualCodeForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();
+ const input=$('qrManualCodeInput');
+ const raw=String(input?.value||'').trim();
+ if(!raw)return;
+ if(input)input.value='';
+ try{
+  await handleDecodedQrValue(raw,{source:'manual',bypassCooldown:true});
+ }finally{
+  input?.focus();
+ }
+});
+
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'){
+  if(qrScannerOpen)closeQrScannerModal();
+  if($('qrBadgesBackdrop')&&!$('qrBadgesBackdrop').classList.contains('hidden'))closeQrBadgesModal();
+ }
+});
+
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden&&qrScannerOpen&&qrScannerController?.isRunning()){
+  qrScannerController.stop();
+ }
 });
 
 window.__schoolflowModuleReady = true;

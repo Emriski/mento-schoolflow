@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { attachMicDictationButton, mountGeminiAssistant, setAiAuthTokenProvider, fetchFeatureFlags } from "./ai-helpers.js";
 import { mountPwaInstallPrompt } from "./pwa-helper.js";
+import { showToast } from "./toast.js";
 import { renderTermScoreTrendHtml } from "./score-trend-chart.js";
 import { renderParentChildInsightsHtml } from "./analytics-centre.js";
 import { renderMiniStripHtml } from "./analytics-charts.js";
@@ -34,7 +35,13 @@ let featureFlags={aiChat:false,aiTranscribe:false,maps:false};
 const $=id=>document.getElementById(id);let user=null,children=[],results=[],fees=[],feeProofs=[],attendance=[],timetables=[],homework=[],schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],pendingChatMessageId=null,recoveryMode=false,activeProofFeeId=null;
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=v=>'₦'+Number(v||0).toLocaleString('en-NG');
-function message(t,type=''){ $('message').textContent=t;$('message').className='message '+type;$('message').classList.remove('hidden');}
+function message(t,type='',toastOpts={}){
+ const el=$('message');
+ if(el){el.textContent=t;el.className='message '+type;el.classList.remove('hidden');}
+ if(t&&toastOpts?.toast!==false){
+  showToast(t,{type:type||'info',...(toastOpts||{})});
+ }
+}
 function setParentAuthTab(mode){
  const isSignup=mode==='signup';
  $('parentAuthTabLogin')?.classList.toggle('active',!isSignup);
@@ -658,6 +665,47 @@ $('useMyLocationBtn')?.addEventListener('click',()=>{
 });
 $('getDirectionsBtn')?.addEventListener('click',()=>calculateParentDirections());
 $('parentTravelMode')?.addEventListener('change',()=>{if(parentOrigin)calculateParentDirections()});
+
+function updateParentNetworkStatusIndicator(){
+ const btn=$('parentNetworkStatusBtn');
+ const lbl=$('parentNetworkStatusLabel');
+ if(!btn||!lbl)return;
+ const offline=typeof navigator!=='undefined'&&navigator.onLine===false;
+ btn.classList.remove('is-online','is-offline');
+ if(offline){
+  btn.classList.add('is-offline');
+  lbl.textContent='Offline';
+  const tip='Offline — showing cached portal pages until your internet connection returns.';
+  btn.title=tip;
+  btn.setAttribute('aria-label',tip);
+ }else{
+  btn.classList.add('is-online');
+  lbl.textContent='Online';
+  const tip='Connected to SchoolFlow — live school updates are active.';
+  btn.title=tip;
+  btn.setAttribute('aria-label',tip);
+ }
+}
+$('parentNetworkStatusBtn')?.addEventListener('click',()=>{
+ const offline=typeof navigator!=='undefined'&&navigator.onLine===false;
+ if(offline){
+  showToast('You are currently offline. Live attendance, fees, and messages will refresh automatically once internet returns.',{type:'warning',title:'Offline mode',key:'parent-net-status'});
+ }else{
+  showToast('Connected to SchoolFlow. Live attendance, report cards, and fee updates are active.',{type:'success',title:'Online',key:'parent-net-status'});
+ }
+});
+window.addEventListener('offline',()=>{
+ updateParentNetworkStatusIndicator();
+ showToast('You are offline. Live school updates are paused until your connection returns.',{type:'warning',title:'Offline mode',key:'parent-net-status'});
+});
+window.addEventListener('online',()=>{
+ updateParentNetworkStatusIndicator();
+ showToast('Connection restored. Live school updates are active again.',{type:'success',title:'Back online',key:'parent-net-status'});
+});
+updateParentNetworkStatusIndicator();
+if(typeof navigator!=='undefined'&&navigator.onLine===false){
+ showToast('You are currently offline. Live school updates will resume once internet returns.',{type:'warning',title:'Offline mode',key:'parent-net-status'});
+}
 
 db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(recoveryMode)return;if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else{closeParentAttendanceChannel();closeChatChannel();resetMapsAvailabilityCache();user=null;$('openParentAssistant')?.classList.add('hidden');showApp(false)}});
 mountPwaInstallPrompt($('installParentPwaBtn'),{onInstalled:()=>message('SchoolFlow Parent App installed on your device.','success')});

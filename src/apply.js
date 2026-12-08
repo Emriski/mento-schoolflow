@@ -1,4 +1,5 @@
 import { registerSchoolFlowServiceWorker } from "./pwa-helper.js";
+import { showToast } from "./toast.js";
 
 registerSchoolFlowServiceWorker();
 
@@ -15,15 +16,19 @@ function showError(text) {
 
 function showMsg(text, type = "") {
   const el = $("applyMessage");
-  if (!el) return;
-  if (!text) {
-    el.classList.add("hidden");
-    el.textContent = "";
-    return;
+  if (el) {
+    if (!text) {
+      el.classList.add("hidden");
+      el.textContent = "";
+    } else {
+      el.textContent = text;
+      el.className = "message" + (type ? " " + type : "");
+      el.classList.remove("hidden");
+    }
   }
-  el.textContent = text;
-  el.className = "message" + (type ? " " + type : "");
-  el.classList.remove("hidden");
+  if (text && (type === "success" || type === "error" || type === "warning")) {
+    showToast(text, { type, title: type === "error" ? "Application error" : "Admissions" });
+  }
 }
 
 async function init() {
@@ -101,6 +106,10 @@ $("publicApplyForm")?.addEventListener("submit", async (e) => {
     if ($("applySuccessSummary")) {
       $("applySuccessSummary").textContent = `${json.studentName || payload.fullName} has been submitted to ${json.schoolName || "the school"} (${json.className || "selected class"}) for admissions review.`;
     }
+    showToast(`Application submitted! Reference: ${json.reference || "Confirmed"}.`, {
+      type: "success",
+      title: "Application received",
+    });
     $("publicApplyForm").reset();
   } catch (err) {
     showMsg(err.message || "Could not submit application.", "error");

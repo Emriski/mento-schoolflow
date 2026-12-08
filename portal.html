@@ -451,21 +451,10 @@
         </div>
       </div>
 
-      <section class="sf-dashboard-visual" aria-label="SchoolFlow welcome">
-        <div class="sf-dashboard-visual-copy">
-          <span class="sf-dashboard-visual-eyebrow">SCHOOLFLOW • LEARN · MANAGE · SUCCEED</span>
-          <h2>Every learner. Every milestone.</h2>
-          <p>Keep your school community connected and moving forward.</p>
-        </div>
-        <img src="/assets/schoolflow-dashboard-illustration.svg" alt="Illustration of students learning together in a school community" width="560" height="180" fetchpriority="high">
-        <span class="sf-dashboard-visual-orb" aria-hidden="true"></span>
-      </section>
-
       <div id="overviewMetrics" class="kpi-grid-5" aria-live="polite"></div>
 
-      <div class="dashboard-main-grid">
-        <div class="dashboard-left-stack">
-          <div class="dash-card dash-card-chart">
+      <div class="sf-ai-dashboard-top-grid" aria-label="School overview analytics">
+<div class="dash-card dash-card-chart sf-ai-card-attendance">
             <div class="dash-card-head">
               <div>
                 <h2>Attendance Overview</h2>
@@ -485,42 +474,7 @@
             <div id="overviewAttendanceChart" class="dash-chart-wrap" aria-live="polite"></div>
             <div id="attendanceInsightStrip" class="sf-insight-strip" aria-live="polite"></div>
           </div>
-
-          <div class="dash-card dash-card-actions">
-            <div class="dash-card-head dash-card-head-tight">
-              <div>
-                <h2>Quick Actions</h2>
-              </div>
-            </div>
-            <div id="overviewActions" class="quick-actions-grid"></div>
-          </div>
-
-          <div class="dash-card dash-card-snapshot hidden" aria-hidden="true">
-            <div class="dash-subhead">
-              <h3>Workspace Snapshot</h3>
-              <span class="status-meta">Live Supabase counts</span>
-            </div>
-            <div id="overviewSnapshot" class="overview-snapshot"></div>
-          </div>
-        </div>
-
-        <div class="dashboard-side-stack">
-          <div class="dash-card dash-card-activities">
-            <div class="dash-card-head dash-card-head-tight">
-              <h2>Recent Activities</h2>
-              <button type="button" class="link-action" data-open-tab="reports">View All</button>
-            </div>
-            <div id="overviewRecentActivities" class="activity-feed" aria-live="polite"></div>
-          </div>
-
-          <div class="dash-card dash-card-calendar">
-            <div id="overviewSchoolCalendar"></div>
-          </div>
-        </div>
-      </div>
-
-      <div class="dashboard-analytics-grid">
-        <div class="dash-card dash-card-performance">
+<div class="dash-card dash-card-performance sf-ai-card-performance">
           <div class="dash-card-head">
             <div>
               <h2>Student Performance Analytics</h2>
@@ -543,8 +497,25 @@
           <div id="overviewPerformanceChart" class="dash-chart-wrap" aria-live="polite"></div>
           <div id="performanceInsightStrip" class="sf-insight-strip" aria-live="polite"></div>
         </div>
+<div class="dash-card dash-card-activities sf-ai-card-activities">
+            <div class="dash-card-head dash-card-head-tight">
+              <h2>Recent Activities</h2>
+              <button type="button" class="link-action" data-open-tab="reports">View All</button>
+            </div>
+            <div id="overviewRecentActivities" class="activity-feed" aria-live="polite"></div>
+          </div>
+      </div>
 
-        <div class="dash-card dash-card-fees">
+      <div class="sf-ai-dashboard-bottom-grid" aria-label="School management overview">
+<div class="dash-card dash-card-actions sf-ai-card-actions">
+            <div class="dash-card-head dash-card-head-tight">
+              <div>
+                <h2>Quick Actions</h2>
+              </div>
+            </div>
+            <div id="overviewActions" class="quick-actions-grid"></div>
+          </div>
+<div class="dash-card dash-card-fees sf-ai-card-fees">
           <div class="dash-card-head">
             <div>
               <h2>School Fees Analytics</h2>
@@ -562,8 +533,18 @@
           <div id="overviewFeesChart" class="dash-chart-wrap" aria-live="polite"></div>
           <div id="feesInsightStrip" class="sf-insight-strip" aria-live="polite"></div>
         </div>
+<div class="dash-card dash-card-calendar sf-ai-card-calendar">
+            <div id="overviewSchoolCalendar"></div>
+          </div>
       </div>
 
+<div class="dash-card dash-card-snapshot hidden" aria-hidden="true">
+            <div class="dash-subhead">
+              <h3>Workspace Snapshot</h3>
+              <span class="status-meta">Live Supabase counts</span>
+            </div>
+            <div id="overviewSnapshot" class="overview-snapshot"></div>
+          </div>
       <p class="overview-footnote">All dashboard figures, analytical takeaways, charts, and activity entries are calculated live from school records accessible to your role.</p>
     </section>
 

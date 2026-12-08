@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 180" role="img" aria-labelledby="title desc">
+<title id="title">Students learning together</title><desc id="desc">A friendly illustration of three students and a school building, in SchoolFlow navy and blue.</desc>
+<defs><linearGradient id="sky" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#dbeafe"/><stop offset="1" stop-color="#eff6ff"/></linearGradient><linearGradient id="uniform" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#315fc5"/><stop offset="1" stop-color="#173b83"/></linearGradient></defs>
+<circle cx="456" cy="34" r="23" fill="#bfdbfe"/><path d="M355 65h177v95H355z" fill="#d7e8ff"/><path d="M342 66 444 20l102 46" fill="#7da7e8"/><path d="M370 82h24v30h-24zm42 0h24v30h-24zm42 0h24v30h-24zm42 0h24v30h-24z" fill="#fff" opacity=".9"/><path d="M348 124h194v36H348z" fill="#a9c9f4"/>
+<g stroke="#173b83" stroke-width="2"><path d="M25 160c18-26 39-30 62-8m-28 8c13-28 35-39 58-17" fill="none" stroke="#78a6e8" stroke-width="5" stroke-linecap="round"/></g>
+<g><circle cx="178" cy="52" r="25" fill="#9b6547"/><path d="M153 48q4-31 31-25 19 5 20 28-17-12-51-3" fill="#182b49"/><path d="M143 160q0-64 35-68 39-3 49 68" fill="url(#uniform)"/><path d="m170 94 9 25 12-25" fill="#fff"/><path d="m178 118 9 0-4 16z" fill="#f59e0b"/></g>
+<g><circle cx="274" cy="42" r="28" fill="#7d4b35"/><path d="M246 43q-2-33 28-35 31 2 29 37-12-17-57-2" fill="#101f39"/><path d="M231 160q2-70 43-75 42 4 49 75" fill="url(#uniform)"/><path d="m260 88 14 31 14-31" fill="#fff"/><path d="m269 120 10 0-5 18z" fill="#f59e0b"/></g>
+<g><circle cx="368" cy="62" r="23" fill="#a66d4e"/><path d="M345 60q2-27 26-27 23 3 23 30-17-15-49-3" fill="#182b49"/><path d="M336 160q2-57 34-60 35 1 43 60" fill="#254d9b"/><path d="m357 101 13 24 12-24" fill="#fff"/><path d="m365 126 10 0-5 16z" fill="#f59e0b"/></g>
+<path d="M116 160h324" stroke="#8bb4ed" stroke-width="3" stroke-linecap="round"/><path d="M84 36h31m-15-15v31" stroke="#93b8ed" stroke-width="4" stroke-linecap="round" opacity=".7"/>
+</svg>

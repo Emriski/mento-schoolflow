@@ -1,4 +1,7 @@
 const READ_ONLY_RPC_ALLOWLIST = new Set([
+  // This SECURITY DEFINER RPC is scoped to the caller's JWT session
+  // and checks active school membership before updating that user's context row.
+  "schoolflow_set_active_school",
   "schoolflow_my_school_memberships",
   "schoolflow_my_school_id",
   "schoolflow_my_role",

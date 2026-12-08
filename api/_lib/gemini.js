@@ -2,9 +2,9 @@
 // Used identically by Vercel Serverless Functions (/api/*) and local Node dev (server.mjs).
 
 import { GoogleGenAI } from "@google/genai";
+import { selectRelevantKnowledge } from "./support-knowledge.js";
 import { authenticateSupabaseRequest } from "./auth.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
-import { selectRelevantKnowledge } from "./support-knowledge.js";
 
 const MAX_CHAT_BODY_BYTES = 512 * 1024; // 512 KB
 const MAX_AUDIO_BODY_BYTES = 15 * 1024 * 1024; // 15 MB
@@ -36,9 +36,10 @@ function isFeatureEnabled(envName, defaultValue = false) {
 export function getFeatureFlagsStatus() {
   const hasGeminiKey = Boolean(String(process.env.GEMINI_API_KEY || "").trim());
   const hasMapsKey = Boolean(getMapsApiKey());
+  const aiChatEnabled = isFeatureEnabled("FEATURE_AI_CHAT", false);
   return {
-    aiChat: true,
-    aiChatReady: hasGeminiKey,
+    aiChat: aiChatEnabled,
+    aiChatReady: aiChatEnabled && hasGeminiKey,
     aiTranscribe: isFeatureEnabled("FEATURE_AI_TRANSCRIBE", false) && hasGeminiKey,
     maps: isFeatureEnabled("FEATURE_MAPS", false) && hasMapsKey,
   };
@@ -192,19 +193,19 @@ function buildSystemInstruction(portal, role, context, useSearch, messages = [])
       "Keep replies clear, friendly, and practical (under 200 words unless asked for more detail).",
       knowledgeBlock,
       `Current admissions page context: ${ctxSummary}`,
-    ].join("\n\n");
+    ].join("\n");
   }
 
   if (portal === "support") {
     return [
       "You are SchoolFlow Support Agent, a context-aware product specialist and troubleshooting guide for Mento SchoolFlow.",
       "Remember previous turns in this conversation so you can walk users step-by-step through multi-step tasks such as: creating a new school workspace, accepting a staff invitation, troubleshooting sign-in or password recovery, linking a parent account to a child, using the QR badge attendance scanner, working offline with queued marks, printing report cards, or understanding pricing (schools subscribe; teachers and parents use the portal free).",
-      "Ask one clear follow-up question when troubleshooting an issue whose cause is not yet known, and give concrete click-by-click steps matching the exact button names in the knowledge base below.",
+      "Ask one clear follow-up question when troubleshooting an issue whose cause is not yet known, and give concrete click-by-click steps matching the page the user is currently on.",
       "Never fabricate private student records or claim to have modified the database directly—guide the user to the exact control in the interface.",
       "Keep replies concise, structured with short bullets or numbered steps when helpful (under 220 words unless more detail is requested).",
       knowledgeBlock,
       `Current page context: ${ctxSummary}`,
-    ].join("\n\n");
+    ].join("\n");
   }
 
   if (portal === "parent") {
@@ -215,7 +216,7 @@ function buildSystemInstruction(portal, role, context, useSearch, messages = [])
       `Keep replies clear, concise, and practical (under 220 words unless asked for more detail). ${currencyNote}`,
       knowledgeBlock,
       `Current parent workspace snapshot: ${ctxSummary}`,
-    ].join("\n\n");
+    ].join("\n");
   }
 
   const normalizedRole = String(role || "staff").toLowerCase();
@@ -239,7 +240,7 @@ function buildSystemInstruction(portal, role, context, useSearch, messages = [])
     `Format responses cleanly with short headings, numbered steps, or bullet points when drafting circulars, troubleshooting, or summarizing. ${currencyNote}`,
     knowledgeBlock,
     `Current staff workspace snapshot: ${ctxSummary}`,
-  ].join("\n\n");
+  ].join("\n");
 }
 
 function classifyGeminiClientError(error) {
@@ -449,6 +450,9 @@ function writeSseEvent(res, payload) {
 export async function handleChatRequest(req, res) {
   if (req.method !== "POST") {
     return sendJson(res, 405, { error: "Method not allowed." });
+  }
+  if (!isFeatureEnabled("FEATURE_AI_CHAT", false)) {
+    return sendJson(res, 503, { error: "AI chat is currently disabled for this SchoolFlow environment." });
   }
   try {
     const clientIp = getClientIp(req);

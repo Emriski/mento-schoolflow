@@ -57,7 +57,7 @@ async function resolveParentStudentIds(req, auth) {
   if (auth.portal !== "parent") return [];
   const { url, headers } = buildHeaders(req, { useServiceRole: true });
   const guardRes = await fetch(
-    `${url}/rest/v1/student_guardians?select=student_id,school_id&guardian_user_id=eq.${encodeURIComponent(auth.userId)}`,
+    `${url}/rest/v1/student_guardians?select=student_id,school_id&school_id=eq.${encodeURIComponent(auth.schoolId)}&guardian_user_id=eq.${encodeURIComponent(auth.userId)}`,
     { headers }
   );
   if (!guardRes.ok) return [];
@@ -180,8 +180,24 @@ export async function handleFeeTransferProofRequest(req, res) {
     if (!UUID_RE.test(studentId) || !actor.studentIds.includes(studentId)) {
       return sendJson(res, 403, { error: "You can only submit payment proof for your linked child." });
     }
-    if (feeRecordId && !UUID_RE.test(feeRecordId)) {
-      return sendJson(res, 400, { error: "Invalid fee record reference." });
+    if (!feeRecordId || !UUID_RE.test(feeRecordId)) {
+      return sendJson(res, 400, { error: "Select the outstanding fee record this transfer is paying." });
+    }
+    const feeCheckRes = await fetch(
+      `${url}/rest/v1/school_fee_records?select=id,amount_due,amount_paid&id=eq.${encodeURIComponent(feeRecordId)}&school_id=eq.${encodeURIComponent(actor.schoolId)}&student_id=eq.${encodeURIComponent(studentId)}&limit=1`,
+      { headers }
+    ).catch(() => null);
+    if (!feeCheckRes?.ok) {
+      return sendJson(res, 502, { error: "Could not verify the selected fee record. Please try again." });
+    }
+    const feeRows = await feeCheckRes.json().catch(() => []);
+    const feeRow = Array.isArray(feeRows) ? feeRows[0] : null;
+    if (!feeRow) {
+      return sendJson(res, 404, { error: "The selected fee record does not belong to this child and school." });
+    }
+    const outstanding = Number(feeRow.amount_due || 0) - Number(feeRow.amount_paid || 0);
+    if (!Number.isFinite(outstanding) || outstanding <= 0 || amountNgn > outstanding) {
+      return sendJson(res, 400, { error: "The transfer amount exceeds the outstanding balance for this fee." });
     }
     if (!academicYear || !term) {
       return sendJson(res, 400, { error: "Academic year and term are required." });
@@ -231,15 +247,13 @@ export async function handleFeeTransferProofRequest(req, res) {
         });
       }
       const errText = await insertRes.text().catch(() => "");
-      if (!isMissingTableError(insertRes.status, errText)) {
-        return sendJson(res, 502, { error: "Could not save bank transfer proof." });
+      if (isMissingTableError(insertRes.status, errText)) {
+        return sendJson(res, 503, { error: "Bank-transfer proof storage is not installed yet. Please contact the school administrator." });
       }
+      return sendJson(res, 502, { error: "Could not save bank transfer proof." });
     } catch {
-      // Fallback below
+      return sendJson(res, 502, { error: "Could not reach the payment database. No proof was submitted." });
     }
-
-    saveFallbackProof(actor.schoolId, record);
-    return sendJson(res, 201, { proof: record, storage: "preview_fallback" });
   }
 
   if (action === "review") {
@@ -263,50 +277,44 @@ export async function handleFeeTransferProofRequest(req, res) {
       reviewed_at: new Date().toISOString(),
     };
 
-    try {
-      const updRes = await fetch(
-        `${url}/rest/v1/student_fee_transfer_proofs?id=eq.${encodeURIComponent(proofId)}&school_id=eq.${encodeURIComponent(actor.schoolId)}&status=eq.pending`,
-        {
-          method: "PATCH",
-          headers: { ...headers, Prefer: "return=representation" },
-          body: JSON.stringify(patch),
-        }
-      );
-      if (updRes.ok) {
-        const rows = await updRes.json().catch(() => []);
-        if (!Array.isArray(rows) || !rows.length) {
-          // Check whether the proof exists but was already reviewed
-          const checkRes = await fetch(
-            `${url}/rest/v1/student_fee_transfer_proofs?id=eq.${encodeURIComponent(proofId)}&school_id=eq.${encodeURIComponent(actor.schoolId)}&select=id,status&limit=1`,
-            { headers }
-          ).catch(() => null);
-          const existingRows = checkRes?.ok ? await checkRes.json().catch(() => []) : [];
-          if (Array.isArray(existingRows) && existingRows[0]) {
-            return sendJson(res, 409, {
-              error: `This transfer proof has already been ${existingRows[0].status}.`,
-            });
-          }
-          return sendJson(res, 404, { error: "Transfer proof not found in this school." });
-        }
-        return sendJson(res, 200, { proof: rows[0], storage: "supabase" });
-      }
-      const errText = await updRes.text().catch(() => "");
-      if (!isMissingTableError(updRes.status, errText)) {
-        return sendJson(res, 502, { error: "Could not update transfer proof status." });
-      }
-    } catch {
-      // Fallback below
+    // The database RPC performs the status transition and fee-ledger posting atomically.
+    // Use the caller JWT (not the service-role key) so auth.uid() and membership checks apply.
+    const caller = buildHeaders(req);
+    const reviewRes = await fetch(`${caller.url}/rest/v1/rpc/schoolflow_review_fee_transfer_proof`, {
+      method: "POST",
+      headers: { ...caller.headers, Prefer: "return=representation" },
+      body: JSON.stringify({
+        p_proof_id: proofId,
+        p_decision: decision,
+        p_review_note: reviewNote,
+      }),
+    }).catch(() => null);
+
+    if (!reviewRes) {
+      return sendJson(res, 502, { error: "Could not reach the payment database. No review was recorded." });
+    }
+    if (!reviewRes.ok) {
+      const payload = await reviewRes.json().catch(() => ({}));
+      const detail = String(payload?.message || payload?.details || payload?.hint || "");
+      const message = detail || "Could not review this transfer proof.";
+      const status = /already been reviewed|already reviewed/i.test(message) ? 409
+        : /only an administrator|not authorized/i.test(message) ? 403
+        : /not found/i.test(message) ? 404
+        : /linked to a fee record|outstanding fee balance|fee record does not match/i.test(message) ? 400
+        : 502;
+      return sendJson(res, status, { error: message });
     }
 
-    const list = getFallbackList(actor.schoolId);
-    const idx = list.findIndex((p) => p.id === proofId);
-    if (idx < 0) return sendJson(res, 404, { error: "Transfer proof not found." });
-    if (list[idx].status !== "pending") {
-      return sendJson(res, 409, { error: `This transfer proof has already been ${list[idx].status}.` });
+    const result = await reviewRes.json().catch(() => null);
+    const proofRes = await fetch(
+      `${url}/rest/v1/student_fee_transfer_proofs?select=*&id=eq.${encodeURIComponent(proofId)}&school_id=eq.${encodeURIComponent(actor.schoolId)}&limit=1`,
+      { headers }
+    ).catch(() => null);
+    const proofRows = proofRes?.ok ? await proofRes.json().catch(() => []) : [];
+    if (!Array.isArray(proofRows) || !proofRows[0]) {
+      return sendJson(res, 200, { result, storage: "supabase" });
     }
-    list[idx] = { ...list[idx], ...patch };
-    fallbackProofsBySchool.set(actor.schoolId, list);
-    return sendJson(res, 200, { proof: list[idx], storage: "preview_fallback" });
+    return sendJson(res, 200, { proof: proofRows[0], result, storage: "supabase" });
   }
 
   return sendJson(res, 400, { error: "Unsupported transfer proof action." });

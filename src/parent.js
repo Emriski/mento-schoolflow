@@ -33,6 +33,7 @@ setAiAuthTokenProvider(getSessionAccessToken);
 setMapsAuthTokenProvider(getSessionAccessToken);
 let featureFlags={aiChat:false,aiTranscribe:false,maps:false};
 const $=id=>document.getElementById(id);let user=null,children=[],results=[],fees=[],feeProofs=[],attendance=[],timetables=[],homework=[],schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],pendingChatMessageId=null,recoveryMode=false,activeProofFeeId=null;
+let parentSchools=[],preferredParentSchoolId=null;
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=v=>'₦'+Number(v||0).toLocaleString('en-NG');
 function message(t,type='',toastOpts={}){
@@ -154,7 +155,7 @@ function closeParentAttendanceChannel(){
 async function refreshParentAttendance(){
  const ids=children.map(c=>c.id);
  if(!ids.length){attendance=[];render();return}
- const a=await db.from('attendance_records').select('id,student_id,status,marked_at,session_id').in('student_id',ids).order('marked_at',{ascending:false});
+ const a=await db.from('attendance_records').select('id,student_id,status,marked_at,session_id').eq('school_id',schoolId).in('student_id',ids).order('marked_at',{ascending:false});
  if(a.error)throw a.error;
  let next=a.data||[];
  const sessionIds=[...new Set(next.map(x=>x.session_id).filter(Boolean))];
@@ -195,6 +196,25 @@ async function applyParentFeatureFlags(){
   if(typeof parentAssistant.setStorageKey==='function')parentAssistant.setStorageKey(user?.id?'parent-'+user.id:'parent-guest');
  }
 }
+function renderParentWorkspaceSwitcher(){
+ const wrap=$('parentWorkspaceSwitcherWrap');
+ const select=$('parentWorkspaceSwitcher');
+ if(!wrap||!select)return;
+ select.innerHTML=parentSchools.map(s=>'<option value="'+esc(s.school_id)+'">'+esc(s.school_name||'School workspace')+' · '+Number(s.student_count||0)+' '+(Number(s.student_count||0)===1?'child':'children')+'</option>').join('');
+ select.value=schoolId||'';
+ wrap.classList.toggle('hidden',parentSchools.length<2);
+}
+$('parentWorkspaceSwitcher')?.addEventListener('change',async()=>{
+ const select=$('parentWorkspaceSwitcher');
+ const next=parentSchools.find(s=>s.school_id===select.value);
+ if(!next||next.school_id===schoolId)return;
+ preferredParentSchoolId=next.school_id;
+ select.disabled=true;
+ try{await load();}
+ catch(error){message(error.message||'Could not switch school workspace.','error');}
+ finally{select.disabled=false;}
+});
+
 async function load(){
  if(recoveryMode)return;
  closeParentAttendanceChannel();
@@ -206,14 +226,30 @@ async function load(){
  // Parent access requires an explicit guardian link for this authenticated account.
  const g=await db.from('student_guardians').select('student_id,school_id,guardian_name').eq('guardian_user_id',user.id);
  if(g.error)throw g.error;
+ const {data:schoolRows,error:schoolRowsError}=await db.rpc('schoolflow_my_parent_schools');
+ if(schoolRowsError)throw schoolRowsError;
+ parentSchools=Array.isArray(schoolRows)?schoolRows:[];
+ const availableSchoolIds=new Set(parentSchools.map(s=>s.school_id));
+ if(!availableSchoolIds.size){
+  schoolId=null;children=[];results=[];fees=[];attendance=[];feeProofs=[];timetables=[];homework=[];
+  renderParentWorkspaceSwitcher();showApp(true);await applyParentFeatureFlags();render();
+  message('No children are linked to '+(user.email||'this account')+' yet. Ask the school administrator to link your parent account.','');
+  return;
+ }
+ schoolId=preferredParentSchoolId&&availableSchoolIds.has(preferredParentSchoolId)
+  ? preferredParentSchoolId
+  : (availableSchoolIds.has(schoolId)?schoolId:parentSchools[0].school_id);
+ preferredParentSchoolId=schoolId;
+ renderParentWorkspaceSwitcher();
+ const activeGuardianRows=(g.data||[]).filter(x=>x.school_id===schoolId);
  showApp(true);
  await applyParentFeatureFlags();
- const ids=[...new Set((g.data||[]).map(x=>x.student_id))];schoolId=g.data?.[0]?.school_id||null;
+ const ids=[...new Set(activeGuardianRows.map(x=>x.student_id))];
  if(!ids.length){children=[];results=[];fees=[];attendance=[];render();message('No children are linked to '+(user.email||'this account')+' yet. Confirm your email address is saved on your child\'s guardian record, then ask the school administrator to verify and link your parent account.','');return}
  const [s,r,f,a]=await Promise.all([
-  db.from('students').select('id,full_name,student_code,class_id,school_id,active').in('id',ids).eq('active',true),
-  db.from('student_results').select('id,student_id,academic_year,term,subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks,created_at').in('student_id',ids).order('created_at',{ascending:false}),
-  db.from('school_fee_records').select('id,student_id,academic_year,term,amount_due,amount_paid,payment_status,updated_at').in('student_id',ids).order('updated_at',{ascending:false}),
+  db.from('students').select('id,full_name,student_code,class_id,school_id,active').in('id',ids).eq('school_id',schoolId).eq('active',true),
+  db.from('student_results').select('id,student_id,academic_year,term,subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks,created_at').eq('school_id',schoolId).in('student_id',ids).order('created_at',{ascending:false}),
+  db.from('school_fee_records').select('id,student_id,academic_year,term,amount_due,amount_paid,payment_status,updated_at').eq('school_id',schoolId).in('student_id',ids).order('updated_at',{ascending:false}),
   db.from('attendance_records').select('id,student_id,status,marked_at,session_id').in('student_id',ids).order('marked_at',{ascending:false})
  ]);
  for(const x of [s,r,f,a])if(x.error)throw x.error;
@@ -228,7 +264,7 @@ async function load(){
 async function loadParentFeeProofs(){
  const token=await getSessionAccessToken();
  if(!token){feeProofs=[];return}
- const res=await fetch('/api/fees/transfer-proof',{headers:{Authorization:'Bearer '+token}});
+ const res=await fetch('/api/fees/transfer-proof',{headers:{Authorization:'Bearer '+token,'x-schoolflow-school-id':schoolId||''}});
  const json=await res.json().catch(()=>({}));
  if(res.ok&&Array.isArray(json.proofs))feeProofs=json.proofs;
  else feeProofs=[];
@@ -236,7 +272,7 @@ async function loadParentFeeProofs(){
 async function loadParentAcademics(){
  const token=await getSessionAccessToken();
  if(!token){timetables=[];homework=[];return}
- const res=await fetch('/api/academics/board',{headers:{Authorization:'Bearer '+token}});
+ const res=await fetch('/api/academics/board',{headers:{Authorization:'Bearer '+token,'x-schoolflow-school-id':schoolId||''}});
  const json=await res.json().catch(()=>({}));
  if(res.ok){
   timetables=Array.isArray(json.timetables)?json.timetables:[];
@@ -249,7 +285,7 @@ async function loadParentAcademics(){
 function chatStatus(t){$('chatStatus').textContent=t||''}
 function closeChatChannel(){if(chatChannel){db.removeChannel(chatChannel);chatChannel=null}}
 async function loadConversations(){
- const {data,error}=await db.from('school_conversations').select('id,subject,conversation_type,student_id,updated_at').order('updated_at',{ascending:false});
+ const {data,error}=await db.from('school_conversations').select('id,subject,conversation_type,student_id,updated_at').eq('school_id',schoolId).order('updated_at',{ascending:false});
  if(error)throw error;
  const rows=data||[];
  $('conversationList').innerHTML=rows.length?rows.map(x=>'<button type="button" class="chat-item '+(x.id===activeConversation?'active':'')+'" data-conversation="'+esc(x.id)+'"><strong>'+esc(x.subject)+'</strong><br><small>'+esc(x.conversation_type.replace('_',' '))+'</small></button>').join(''):'<p class="notice">No conversations yet.</p>';

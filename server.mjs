@@ -17,12 +17,12 @@ import {
   handleBillingVerifyRequest,
   handlePaystackWebhookRequest,
 } from "./api/_lib/billing.js";
+import { handleAcademicsBoardRequest } from "./api/_lib/academics-board.js";
 import { handleFeeTransferProofRequest } from "./api/_lib/fees-proof.js";
 import {
   handlePublicApplyRequest,
   handlePublicSchoolInfoRequest,
 } from "./api/_lib/public-admissions.js";
-import { handleAcademicsBoardRequest } from "./api/_lib/academics-board.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "dist");
@@ -40,7 +40,6 @@ const MIME_TYPES = {
   ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
-  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -121,14 +120,17 @@ async function handleRequest(req, res) {
     if (reqUrl.pathname === "/api/billing/verify") {
       return await handleBillingVerifyRequest(req, res);
     }
+    if (reqUrl.pathname === "/api/billing/webhook") {
+      return await handlePaystackWebhookRequest(req, res);
+    }
     if (reqUrl.pathname === "/api/billing/bank-transfer") {
       return await handleBankTransferSubmitRequest(req, res);
     }
     if (reqUrl.pathname === "/api/billing/approve") {
       return await handleBankTransferApproveRequest(req, res);
     }
-    if (reqUrl.pathname === "/api/billing/webhook") {
-      return await handlePaystackWebhookRequest(req, res);
+    if (reqUrl.pathname === "/api/academics/board") {
+      return await handleAcademicsBoardRequest(req, res);
     }
     if (reqUrl.pathname === "/api/fees/transfer-proof") {
       return await handleFeeTransferProofRequest(req, res);
@@ -138,9 +140,6 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/admissions/public-apply") {
       return await handlePublicApplyRequest(req, res);
-    }
-    if (reqUrl.pathname === "/api/academics/board") {
-      return await handleAcademicsBoardRequest(req, res);
     }
     return sendJson(res, 404, { error: "API route not found." });
   }
@@ -167,19 +166,13 @@ async function handleRequest(req, res) {
 
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || "application/octet-stream";
-    const isHttps = String(req.headers["x-forwarded-proto"] || "").toLowerCase().includes("https");
-    const responseHeaders = {
+    res.writeHead(200, {
       "Content-Type": contentType,
       "Content-Length": info.size,
       "Cache-Control": "no-cache",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "strict-origin-when-cross-origin",
-      "Permissions-Policy": "camera=(self), geolocation=(self), microphone=(self), payment=()",
-    };
-    if (isHttps) {
-      responseHeaders["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
-    }
-    res.writeHead(200, responseHeaders);
+    });
 
     if (req.method === "HEAD") {
       res.end();

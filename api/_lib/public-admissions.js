@@ -164,69 +164,40 @@ export async function handlePublicApplyRequest(req, res) {
   }
 
   try {
-    // Verify school + class ownership strictly on the server
-    const [schoolRes, classRes] = await Promise.all([
-      fetch(`${svc.url}/rest/v1/schools?select=id,name&id=eq.${encodeURIComponent(schoolId)}&limit=1`, {
-        headers: svc.headers,
-      }),
-      fetch(
-        `${svc.url}/rest/v1/classes?select=id,name&id=eq.${encodeURIComponent(classId)}&school_id=eq.${encodeURIComponent(schoolId)}&limit=1`,
-        { headers: svc.headers }
-      ),
-    ]);
-    const schools = schoolRes.ok ? await schoolRes.json().catch(() => []) : [];
-    const classes = classRes.ok ? await classRes.json().catch(() => []) : [];
-    if (!schools[0]) {
-      return sendJson(res, 404, { error: "School not found." });
-    }
-    if (!classes[0]) {
-      return sendJson(res, 400, { error: "Selected class does not belong to this school." });
-    }
-
+    // The database function creates the pending student and guardian row in one transaction.
+    // It also stores date of birth in student_guardians, matching the existing Staging schema.
     const admissionCode = generateAdmissionCode();
-    const studentPayload = {
-      school_id: schoolId,
-      class_id: classId,
-      full_name: fullName,
-      student_code: admissionCode,
-      admission_status: "pending",
-      active: false,
-      ...(dateOfBirth ? { date_of_birth: dateOfBirth } : {}),
-    };
-
-    const stRes = await fetch(`${svc.url}/rest/v1/students`, {
+    const applyRes = await fetch(`${svc.url}/rest/v1/rpc/schoolflow_submit_public_admission`, {
       method: "POST",
-      headers: { ...svc.headers, Prefer: "return=representation" },
-      body: JSON.stringify(studentPayload),
+      headers: svc.headers,
+      body: JSON.stringify({
+        p_school_id: schoolId,
+        p_class_id: classId,
+        p_full_name: fullName,
+        p_date_of_birth: dateOfBirth || null,
+        p_student_code: admissionCode,
+        p_guardian_name: guardianName,
+        p_guardian_phone: guardianPhone,
+        p_guardian_email: guardianEmail || null,
+      }),
     });
-    if (!stRes.ok) {
-      return sendJson(res, 502, { error: "Could not submit your application right now. Please try again." });
+    if (!applyRes.ok) {
+      const payload = await applyRes.json().catch(() => ({}));
+      const detail = String(payload?.message || "");
+      const status = /does not belong|valid parent|student name|required/i.test(detail) ? 400 : 502;
+      return sendJson(res, status, { error: detail || "Could not submit your application right now. Please try again." });
     }
-    const insertedStudents = await stRes.json().catch(() => []);
-    const createdStudent = Array.isArray(insertedStudents) ? insertedStudents[0] : null;
-    if (!createdStudent?.id) {
+    const createdRows = await applyRes.json().catch(() => []);
+    const created = Array.isArray(createdRows) ? createdRows[0] : null;
+    if (!created?.student_id) {
       return sendJson(res, 502, { error: "Application could not be confirmed." });
     }
 
-    // Insert guardian record (strictly without id or created_at)
-    const guardianPayload = {
-      school_id: schoolId,
-      student_id: createdStudent.id,
-      guardian_name: guardianName,
-      guardian_phone: guardianPhone,
-      guardian_email: guardianEmail || null,
-    };
-    await fetch(`${svc.url}/rest/v1/student_guardians`, {
-      method: "POST",
-      headers: svc.headers,
-      body: JSON.stringify(guardianPayload),
-    });
-
     return sendJson(res, 201, {
-      reference: createdStudent.student_code || admissionCode,
+      reference: created.student_code || admissionCode,
       studentName: fullName,
-      className: classes[0].name,
-      schoolName: schools[0].name,
+      className: created.class_name,
+      schoolName: created.school_name,
       status: "pending",
     });
   } catch {

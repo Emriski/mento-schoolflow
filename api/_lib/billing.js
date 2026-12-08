@@ -53,7 +53,6 @@ const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 // In-memory preview fallback strictly for local/staging testing before the SQL migration is applied.
 const fallbackSubscriptions = new Map();
 const fallbackPayments = new Map();
-const verifiedPaymentReferences = new Set();
 
 function getServiceRoleKey() {
   return String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
@@ -311,104 +310,57 @@ async function loadPaymentsFromDb(req, schoolId, canSeePayments, migrationApplie
   return Array.isArray(rows) ? rows : [];
 }
 
-async function isPaymentReferenceAlreadyVerified(req, schoolId, reference) {
-  const ref = String(reference || "").trim();
-  if (!ref) return false;
-  if (verifiedPaymentReferences.has(ref)) return true;
-
-  const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
-  if (usedServiceRole) {
-    try {
-      const [payRes, subRes] = await Promise.all([
-        fetch(
-          `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(ref)}&status=eq.verified&select=id,reference&limit=1`,
-          { method: "GET", headers }
-        ),
-        fetch(
-          `${url}/rest/v1/school_subscriptions?school_id=eq.${encodeURIComponent(schoolId)}&last_payment_reference=eq.${encodeURIComponent(ref)}&select=school_id,last_payment_reference&limit=1`,
-          { method: "GET", headers }
-        ),
-      ]);
-      if (payRes.ok) {
-        const payRows = await payRes.json().catch(() => []);
-        if (Array.isArray(payRows) && payRows.length > 0) {
-          verifiedPaymentReferences.add(ref);
-          return true;
-        }
-      }
-      if (subRes.ok) {
-        const subRows = await subRes.json().catch(() => []);
-        if (Array.isArray(subRows) && subRows.length > 0) {
-          verifiedPaymentReferences.add(ref);
-          return true;
-        }
-      }
-    } catch {
-      // Fall through to in-memory checks
-    }
-  }
-
-  const fallbackSub = fallbackSubscriptions.get(schoolId);
-  if (fallbackSub?.last_payment_reference === ref) return true;
-  const fallbackList = fallbackPayments.get(schoolId) || [];
-  if (fallbackList.some((p) => p.reference === ref && p.status === "verified")) return true;
-  return false;
-}
-
 async function activatePaidSubscription(req, { schoolId, planCode, paymentMethod, reference, verifiedBy = null }) {
   const plan = BILLING_PLANS[planCode];
-  if (!plan || planCode === "trial") {
-    const err = new Error("Invalid paid plan selected.");
+  if (!plan || planCode === "trial" || paymentMethod !== "card") {
+    const err = new Error("Invalid card payment activation request.");
     err.statusCode = 400;
     throw err;
   }
-  const now = new Date();
-  const periodStart = now.toISOString();
-  const periodEnd = new Date(now.getTime() + plan.durationDays * DAY_MS).toISOString();
-
   const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
-  const payload = {
-    school_id: schoolId,
-    plan_code: plan.code,
-    status: "active",
-    current_period_start: periodStart,
-    current_period_end: periodEnd,
-    grace_days: plan.graceDays,
-    last_payment_method: paymentMethod,
-    last_payment_reference: reference,
-    updated_at: periodStart,
-  };
-
-  if (usedServiceRole) {
-    const upsertRes = await fetch(`${url}/rest/v1/school_subscriptions?on_conflict=school_id`, {
-      method: "POST",
-      headers: {
-        ...headers,
-        Prefer: "resolution=merge-duplicates,return=representation",
-      },
-      body: JSON.stringify(payload),
-    });
-    if (upsertRes.ok) {
-      const rows = await upsertRes.json().catch(() => []);
-      return { persistedToDb: true, row: Array.isArray(rows) ? rows[0] || payload : payload };
-    }
-    const errText = await upsertRes.text().catch(() => "");
-    if (!isMissingTableError(upsertRes.status, errText)) {
-      const err = new Error("Payment verified, but saving the subscription record failed.");
-      err.statusCode = 502;
-      throw err;
-    }
+  if (!usedServiceRole) {
+    const err = new Error("Billing is not fully configured. A server-side Supabase service role key is required before payments can activate a subscription.");
+    err.statusCode = 503;
+    throw err;
   }
-
-  // Fallback for preview environments without SUPABASE_SERVICE_ROLE_KEY or before SQL migration.
-  fallbackSubscriptions.set(schoolId, {
-    ...(fallbackSubscriptions.get(schoolId) || {}),
-    ...payload,
-    verified_by: verifiedBy,
+  const response = await fetch(`${url}/rest/v1/rpc/schoolflow_activate_card_payment`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      p_school_id: schoolId,
+      p_reference: reference,
+      p_verified_by: verifiedBy,
+    }),
   });
-  return { persistedToDb: false, row: fallbackSubscriptions.get(schoolId) };
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    const detail = String(payload?.message || payload?.details || "");
+    const conflict = /already marked verified|not pending|already activated/i.test(detail);
+    const err = new Error(detail || "Payment activation failed. No subscription change was confirmed.");
+    err.statusCode = conflict ? 409 : response.status === 400 ? 400 : 502;
+    throw err;
+  }
+  const result = await response.json().catch(() => null);
+  if (
+    !result?.subscription ||
+    result.subscription.school_id !== schoolId ||
+    result.subscription.last_payment_reference !== reference ||
+    (!result.already_activated && result.subscription.status !== "active") ||
+    !result?.payment ||
+    result.payment.reference !== reference ||
+    result.payment.status !== "verified"
+  ) {
+    const err = new Error("The atomic payment activation result could not be confirmed.");
+    err.statusCode = 502;
+    throw err;
+  }
+  return {
+    persistedToDb: true,
+    row: result.subscription,
+    payment: result.payment,
+    alreadyActivated: Boolean(result.already_activated),
+  };
 }
-
 function buildSafeSameOriginCallback(req, rawCallback) {
   const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
     .split(",")[0]
@@ -470,7 +422,6 @@ export async function handleBillingStatusRequest(req, res) {
       isPlatformOwner,
       migrationApplied,
       cardCheckoutConfigured: Boolean(getPaystackSecretKey()),
-      webhookPath: "/api/billing/webhook",
       bankDetails: getBankTransferConfig(),
       suggestedTransferRef: makePaymentReference(caller.schoolId, "SFTR"),
       plans: [BILLING_PLANS.monthly, BILLING_PLANS.annual],
@@ -493,12 +444,13 @@ export async function handleBillingCheckoutRequest(req, res) {
     if (caller.portal !== "staff" || caller.role !== "admin" || !caller.schoolId) {
       return sendJson(res, 403, { error: "Only school administrators can manage billing payments." });
     }
-    enforceRateLimit({
-      bucket: "billing-checkout",
-      key: `${caller.userId}:${getClientIp(req)}`,
+    const rl = enforceRateLimit(`billing-checkout:${caller.userId}:${getClientIp(req)}`, {
       limit: 12,
       windowMs: 10 * 60 * 1000,
     });
+    if (!rl.allowed) {
+      return sendJson(res, 429, { error: "Too many checkout attempts. Please wait a few minutes and try again." });
+    }
 
     const body = await readJsonBody(req, 16 * 1024);
     const planCode = String(body?.planCode || "").trim().toLowerCase();
@@ -568,23 +520,34 @@ export async function handleBillingCheckoutRequest(req, res) {
       });
     }
 
-    // Record pending tokenized payment reference (never stores any card details).
+    // Record the pending reference before exposing the Paystack checkout URL.
     const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
-    if (usedServiceRole) {
-      await fetch(`${url}/rest/v1/school_subscription_payments`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          school_id: caller.schoolId,
-          plan_code: plan.code,
-          amount_ngn: plan.priceNgn,
-          payment_method: "card",
-          provider: "paystack",
-          reference,
-          status: "pending",
-          submitted_by: caller.userId,
-        }),
-      }).catch(() => {});
+    if (!usedServiceRole) {
+      return sendJson(res, 503, {
+        error: "Card payments are temporarily unavailable because secure billing storage is not configured.",
+      });
+    }
+    const paymentRes = await fetch(`${url}/rest/v1/school_subscription_payments`, {
+      method: "POST",
+      headers: { ...headers, Prefer: "return=minimal" },
+      body: JSON.stringify({
+        school_id: caller.schoolId,
+        plan_code: plan.code,
+        amount_ngn: plan.priceNgn,
+        payment_method: "card",
+        provider: "paystack",
+        reference,
+        status: "pending",
+        submitted_by: caller.userId,
+      }),
+    });
+    if (!paymentRes.ok) {
+      const paymentError = await paymentRes.text().catch(() => "");
+      return sendJson(res, 502, {
+        error: isMissingTableError(paymentRes.status, paymentError)
+          ? "Billing database migration has not been applied. Card checkout cannot start yet."
+          : "Could not securely record the payment attempt. Please try again or use bank transfer.",
+      });
     }
 
     return sendJson(res, 200, {
@@ -609,12 +572,6 @@ export async function handleBillingVerifyRequest(req, res) {
     if (caller.portal !== "staff" || caller.role !== "admin" || !caller.schoolId) {
       return sendJson(res, 403, { error: "Only school administrators can verify card payments." });
     }
-    enforceRateLimit({
-      bucket: "billing-verify",
-      key: `${caller.userId}:${getClientIp(req)}`,
-      limit: 20,
-      windowMs: 15 * 60 * 1000,
-    });
     const body = await readJsonBody(req, 8 * 1024);
     const reference = String(body?.reference || "").trim();
     if (!REFERENCE_PATTERN.test(reference)) {
@@ -625,16 +582,37 @@ export async function handleBillingVerifyRequest(req, res) {
       return sendJson(res, 503, { error: "Paystack verification is not configured on this server." });
     }
 
-    // Prevent replay attacks: if this reference was already redeemed, return existing subscription without re-extending.
-    if (await isPaymentReferenceAlreadyVerified(req, caller.schoolId, reference)) {
-      const schoolRow = await fetchSchoolRecord(req, caller.schoolId);
-      const { row } = await loadSubscriptionFromDb(req, caller.schoolId, schoolRow);
-      return sendJson(res, 200, {
-        verified: true,
-        alreadyVerified: true,
-        reference,
-        subscription: evaluateSubscriptionState(row),
+    const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
+    if (!usedServiceRole) {
+      return sendJson(res, 503, {
+        error: "Secure payment verification storage is not configured. Please contact support.",
       });
+    }
+
+    const paymentRes = await fetch(
+      `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}&school_id=eq.${encodeURIComponent(caller.schoolId)}&select=*`,
+      { method: "GET", headers }
+    );
+    if (!paymentRes.ok) {
+      return sendJson(res, 502, { error: "Could not confirm this payment attempt in SchoolFlow records." });
+    }
+    const paymentRows = await paymentRes.json().catch(() => []);
+    const payment = Array.isArray(paymentRows) ? paymentRows[0] : null;
+    if (!payment) {
+      return sendJson(res, 404, { error: "This payment reference is not registered to your school." });
+    }
+    if (payment.status === "rejected") {
+      return sendJson(res, 409, { error: "This payment was rejected and cannot be activated." });
+    }
+    if (!["pending", "verified"].includes(payment.status)) {
+      return sendJson(res, 409, { error: `This payment is already marked ${payment.status}.` });
+    }
+    if (
+      payment.payment_method !== "card" ||
+      payment.provider !== "paystack" ||
+      payment.submitted_by !== caller.userId
+    ) {
+      return sendJson(res, 403, { error: "This payment attempt does not belong to your account." });
     }
 
     const verifyRes = await fetch(
@@ -655,16 +633,30 @@ export async function handleBillingVerifyRequest(req, res) {
     if (tx.status !== "success") {
       return sendJson(res, 400, { error: `Payment status is "${tx.status || "unpaid"}" — not completed yet.` });
     }
+
     const planCode = String(tx.metadata?.plan_code || "").toLowerCase();
     const plan = BILLING_PLANS[planCode];
     if (!plan || planCode === "trial") {
       return sendJson(res, 400, { error: "Payment metadata is missing a valid SchoolFlow plan." });
     }
-    if (String(tx.metadata?.school_id || "") !== String(caller.schoolId)) {
-      return sendJson(res, 403, { error: "This payment reference belongs to a different school." });
+    if (
+      String(tx.reference || "") !== reference ||
+      String(tx.metadata?.school_id || "") !== String(caller.schoolId) ||
+      String(tx.metadata?.submitted_by || "") !== String(caller.userId) ||
+      plan.code !== payment.plan_code ||
+      Number(payment.amount_ngn) !== plan.priceNgn
+    ) {
+      return sendJson(res, 403, { error: "The verified transaction details do not match this SchoolFlow payment attempt." });
     }
-    if (String(tx.currency || "").toUpperCase() !== "NGN" || Number(tx.amount) < plan.amountKobo) {
-      return sendJson(res, 400, { error: "Verified payment amount does not match the selected plan." });
+    if (
+      String(tx.currency || "").toUpperCase() !== "NGN" ||
+      Number(tx.amount) !== plan.amountKobo
+    ) {
+      return sendJson(res, 400, { error: "Verified payment amount must exactly match the selected plan." });
+    }
+    const customerEmail = String(tx.customer?.email || "").trim().toLowerCase();
+    if (customerEmail && caller.email && customerEmail !== String(caller.email).trim().toLowerCase()) {
+      return sendJson(res, 403, { error: "The Paystack transaction email does not match the signed-in administrator." });
     }
 
     const activated = await activatePaidSubscription(req, {
@@ -674,48 +666,12 @@ export async function handleBillingVerifyRequest(req, res) {
       reference,
       verifiedBy: caller.userId,
     });
-    verifiedPaymentReferences.add(reference);
-
-    const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
-    if (usedServiceRole) {
-      const nowIso = new Date().toISOString();
-      const patchRes = await fetch(
-        `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}`,
-        {
-          method: "PATCH",
-          headers: { ...headers, Prefer: "return=representation" },
-          body: JSON.stringify({
-            status: "verified",
-            verified_at: nowIso,
-            verified_by: caller.userId,
-          }),
-        }
-      ).catch(() => null);
-      const patched = patchRes?.ok ? await patchRes.json().catch(() => []) : [];
-      if (!Array.isArray(patched) || patched.length === 0) {
-        await fetch(`${url}/rest/v1/school_subscription_payments`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            school_id: caller.schoolId,
-            plan_code: plan.code,
-            amount_ngn: plan.priceNgn,
-            payment_method: "card",
-            provider: "paystack",
-            reference,
-            status: "verified",
-            submitted_by: caller.userId,
-            verified_by: caller.userId,
-            verified_at: nowIso,
-          }),
-        }).catch(() => {});
-      }
-    }
 
     return sendJson(res, 200, {
       verified: true,
       reference,
       subscription: evaluateSubscriptionState(activated.row),
+      alreadyActivated: activated.alreadyActivated,
     });
   } catch (err) {
     return sendJson(res, err?.statusCode || 500, {
@@ -733,12 +689,13 @@ export async function handleBankTransferSubmitRequest(req, res) {
     if (caller.portal !== "staff" || caller.role !== "admin" || !caller.schoolId) {
       return sendJson(res, 403, { error: "Only school administrators can submit bank transfer details." });
     }
-    enforceRateLimit({
-      bucket: "billing-transfer",
-      key: `${caller.userId}:${getClientIp(req)}`,
+    const rl = enforceRateLimit(`billing-transfer:${caller.userId}:${getClientIp(req)}`, {
       limit: 10,
       windowMs: 15 * 60 * 1000,
     });
+    if (!rl.allowed) {
+      return sendJson(res, 429, { error: "Too many transfer submissions. Please wait a few minutes." });
+    }
 
     const body = await readJsonBody(req, 16 * 1024);
     const planCode = String(body?.planCode || "").trim().toLowerCase();
@@ -804,23 +761,8 @@ export async function handleBankTransferSubmitRequest(req, res) {
 
     const errText = await insRes.text().catch(() => "");
     if (isMissingTableError(insRes.status, errText)) {
-      const list = fallbackPayments.get(caller.schoolId) || [];
-      if (list.some((p) => p.reference === transferReference)) {
-        return sendJson(res, 409, { error: "This bank transfer reference has already been submitted." });
-      }
-      const saved = {
-        id: crypto.randomUUID(),
-        ...record,
-        created_at: new Date().toISOString(),
-        verified_at: null,
-      };
-      list.unshift(saved);
-      fallbackPayments.set(caller.schoolId, list);
-      return sendJson(res, 201, {
-        submitted: true,
-        payment: saved,
-        message:
-          "Bank transfer recorded for verification. Apply the subscription SQL migration to persist billing history in Supabase.",
+      return sendJson(res, 503, {
+        error: "Billing database migration has not been applied. Your transfer submission was not saved; please try again later.",
       });
     }
     if (insRes.status === 409 || errText.includes("23505")) {
@@ -846,12 +788,7 @@ export async function handleBankTransferApproveRequest(req, res) {
         error: "Only authorized SchoolFlow billing administrators can approve bank transfers.",
       });
     }
-    enforceRateLimit({
-      bucket: "billing-approve",
-      key: `${caller.userId}:${getClientIp(req)}`,
-      limit: 30,
-      windowMs: 15 * 60 * 1000,
-    });
+
     const body = await readJsonBody(req, 8 * 1024);
     const reference = String(body?.reference || "").trim();
     const decision = String(body?.decision || "approve").trim().toLowerCase();
@@ -863,89 +800,125 @@ export async function handleBankTransferApproveRequest(req, res) {
     }
 
     const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
-    let payment = null;
-    let usingDb = false;
-
-    if (usedServiceRole) {
-      const findRes = await fetch(
-        `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}&select=*&limit=1`,
-        { method: "GET", headers }
-      );
-      if (findRes.ok) {
-        const rows = await findRes.json().catch(() => []);
-        payment = Array.isArray(rows) ? rows[0] || null : null;
-        usingDb = true;
-      }
+    if (!usedServiceRole) {
+      return sendJson(res, 503, {
+        error: "Bank-transfer review is unavailable until the server-side Supabase service role key is configured.",
+      });
     }
 
-    if (!payment) {
-      for (const list of fallbackPayments.values()) {
-        const hit = list.find((p) => p.reference === reference);
-        if (hit) {
-          payment = hit;
-          break;
-        }
-      }
+    const findRes = await fetch(
+      `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}&select=id,school_id,plan_code,amount_ngn,payment_method,provider,reference,status&limit=2`,
+      { method: "GET", headers }
+    );
+    if (!findRes.ok) {
+      const errText = await findRes.text().catch(() => "");
+      return sendJson(res, isMissingTableError(findRes.status, errText) ? 503 : 502, {
+        error: isMissingTableError(findRes.status, errText)
+          ? "Billing database migration has not been applied. No transfer was reviewed."
+          : "Could not load the bank-transfer record. No changes were made.",
+      });
     }
 
-    if (!payment) {
+    const rows = await findRes.json().catch(() => []);
+    if (!Array.isArray(rows) || rows.length === 0) {
       return sendJson(res, 404, { error: "Bank transfer reference not found." });
+    }
+    if (rows.length !== 1) {
+      return sendJson(res, 409, { error: "This transfer reference is not unique. No changes were made." });
+    }
+
+    const payment = rows[0];
+    if (payment.payment_method !== "bank_transfer" || payment.provider !== "manual_transfer") {
+      return sendJson(res, 400, { error: "This reference is not a submitted bank transfer." });
     }
     if (payment.status !== "pending") {
       return sendJson(res, 409, { error: `This transfer has already been marked ${payment.status}.` });
     }
+    const plan = BILLING_PLANS[payment.plan_code];
+    if (
+      !plan ||
+      payment.plan_code === "trial" ||
+      Number(payment.amount_ngn) !== plan.priceNgn
+    ) {
+      return sendJson(res, 409, {
+        error: "The transfer record has an invalid plan or amount. No subscription was activated.",
+      });
+    }
 
-    const nextStatus = decision === "approve" ? "verified" : "rejected";
     const nowIso = new Date().toISOString();
-
-    if (usingDb && usedServiceRole) {
-      const updRes = await fetch(
-        `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}&status=eq.pending`,
+    if (decision === "reject") {
+      const rejectRes = await fetch(
+        `${url}/rest/v1/school_subscription_payments?id=eq.${encodeURIComponent(payment.id)}&status=eq.pending&payment_method=eq.bank_transfer&provider=eq.manual_transfer`,
         {
           method: "PATCH",
           headers: { ...headers, Prefer: "return=representation" },
           body: JSON.stringify({
-            status: nextStatus,
+            status: "rejected",
             verified_by: caller.userId,
             verified_at: nowIso,
           }),
         }
       );
-      if (!updRes.ok) {
-        return sendJson(res, 502, { error: "Could not update transfer payment status." });
+      if (!rejectRes.ok) {
+        return sendJson(res, 502, { error: "Could not save the rejection. No changes were confirmed." });
       }
-      const updatedRows = await updRes.json().catch(() => []);
-      if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
-        return sendJson(res, 409, { error: "This bank transfer has already been processed." });
+      const rejectedRows = await rejectRes.json().catch(() => []);
+      if (!Array.isArray(rejectedRows) || rejectedRows.length !== 1) {
+        return sendJson(res, 409, { error: "This transfer was already reviewed. No rejection was applied." });
       }
-    } else {
-      if (payment.status !== "pending") {
-        return sendJson(res, 409, { error: `This transfer has already been marked ${payment.status}.` });
-      }
-      payment.status = nextStatus;
-      payment.verified_at = nowIso;
-    }
-    if (decision === "approve") {
-      verifiedPaymentReferences.add(payment.reference);
+      return sendJson(res, 200, {
+        updated: true,
+        status: "rejected",
+        reference,
+      });
     }
 
-    let evaluatedSub = null;
-    if (decision === "approve") {
-      const activated = await activatePaidSubscription(req, {
-        schoolId: payment.school_id,
-        planCode: payment.plan_code,
-        paymentMethod: "bank_transfer",
-        reference: payment.reference,
-        verifiedBy: caller.userId,
+    // The database function locks the pending payment and updates both records atomically.
+    const approveRes = await fetch(`${url}/rest/v1/rpc/schoolflow_approve_bank_transfer`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        p_reference: reference,
+        p_verified_by: caller.userId,
+      }),
+    });
+    if (!approveRes.ok) {
+      const errText = await approveRes.text().catch(() => "");
+      const isConflict =
+        errText.toLowerCase().includes("not pending") ||
+        errText.toLowerCase().includes("not a bank transfer") ||
+        errText.toLowerCase().includes("invalid plan or amount");
+      return sendJson(res, isMissingTableError(approveRes.status, errText) ? 503 : isConflict ? 409 : 502, {
+        error: isMissingTableError(approveRes.status, errText)
+          ? "The atomic billing approval function is not installed. No transfer was approved."
+          : isConflict
+            ? "This transfer is no longer pending or its details are invalid. No subscription was activated."
+            : "The bank transfer could not be approved. The database transaction was rolled back.",
       });
-      evaluatedSub = evaluateSubscriptionState(activated.row);
+    }
+
+    const result = await approveRes.json().catch(() => null);
+    const approvedPayment = result?.payment;
+    const subscriptionRow = result?.subscription;
+    if (
+      !approvedPayment ||
+      approvedPayment.id !== payment.id ||
+      approvedPayment.reference !== reference ||
+      approvedPayment.status !== "verified" ||
+      !subscriptionRow ||
+      subscriptionRow.school_id !== payment.school_id ||
+      subscriptionRow.last_payment_reference !== reference
+    ) {
+      return sendJson(res, 502, {
+        error: "The approval result could not be confirmed. Please inspect the billing record before retrying.",
+      });
     }
 
     return sendJson(res, 200, {
       updated: true,
-      status: nextStatus,
+      status: "verified",
       reference,
-      subscription: evaluatedSub,
+      subscription: evaluateSubscriptionState(subscriptionRow),
     });
   } catch (err) {
     return sendJson(res, err?.statusCode || 500, {
@@ -953,6 +926,7 @@ export async function handleBankTransferApproveRequest(req, res) {
     });
   }
 }
+
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -978,6 +952,7 @@ export async function readRawBody(req, maxBytes = 128 * 1024) {
   return Buffer.concat(chunks);
 }
 
+
 export function verifyPaystackSignature(rawBuffer, signatureHeader, secret) {
   if (!secret || !signatureHeader || !Buffer.isBuffer(rawBuffer)) return false;
   const provided = String(signatureHeader).trim().toLowerCase();
@@ -993,113 +968,87 @@ export function verifyPaystackSignature(rawBuffer, signatureHeader, secret) {
   return crypto.timingSafeEqual(a, b);
 }
 
+
+
 export async function handlePaystackWebhookRequest(req, res) {
-  if (req.method !== "POST") {
-    return sendJson(res, 405, { error: "Method not allowed." });
-  }
+  if (req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed." });
   try {
     const paystackSecret = getPaystackSecretKey();
-    if (!paystackSecret) {
-      return sendJson(res, 503, { error: "Paystack webhook is not configured on this server." });
-    }
+    if (!paystackSecret) return sendJson(res, 503, { error: "Paystack webhook is not configured on this server." });
     const rawBuffer = await readRawBody(req, 128 * 1024);
-    const sigHeader = req.headers["x-paystack-signature"];
-    if (!verifyPaystackSignature(rawBuffer, sigHeader, paystackSecret)) {
+    const signature = req.headers["x-paystack-signature"];
+    if (!verifyPaystackSignature(rawBuffer, signature, paystackSecret)) {
       return sendJson(res, 401, { error: "Invalid Paystack webhook signature." });
     }
-
     let eventPayload;
-    try {
-      eventPayload = JSON.parse(rawBuffer.toString("utf8"));
-    } catch {
-      return sendJson(res, 400, { error: "Invalid JSON payload." });
-    }
-
-    if (eventPayload?.event !== "charge.success") {
+    try { eventPayload = JSON.parse(rawBuffer.toString("utf8")); }
+    catch { return sendJson(res, 400, { error: "Invalid JSON payload." }); }
+    if (eventPayload?.event !== "charge.success" || eventPayload?.data?.status !== "success") {
       return sendJson(res, 200, { received: true, ignored: true });
     }
 
-    const tx = eventPayload?.data;
-    if (!tx || tx.status !== "success") {
-      return sendJson(res, 200, { received: true, ignored: true });
-    }
-
+    const tx = eventPayload.data;
     const reference = String(tx.reference || "").trim();
     const planCode = String(tx.metadata?.plan_code || "").trim().toLowerCase();
     const schoolId = String(tx.metadata?.school_id || "").trim();
+    const submittedBy = String(tx.metadata?.submitted_by || "").trim();
     const plan = BILLING_PLANS[planCode];
-
-    if (!REFERENCE_PATTERN.test(reference) || !plan || planCode === "trial" || !UUID_PATTERN.test(schoolId)) {
-      return sendJson(res, 200, { received: true, ignored: true, reason: "non_schoolflow_charge" });
+    if (!REFERENCE_PATTERN.test(reference) || !plan || planCode === "trial" ||
+        !UUID_PATTERN.test(schoolId) || !UUID_PATTERN.test(submittedBy)) {
+      return sendJson(res, 200, { received: true, ignored: true, reason: "invalid_schoolflow_metadata" });
     }
-    if (String(tx.currency || "").toUpperCase() !== "NGN" || Number(tx.amount) < plan.amountKobo) {
-      return sendJson(res, 400, { error: "Charge amount or currency does not match the selected plan." });
+    if (String(tx.currency || "").toUpperCase() !== "NGN" || Number(tx.amount) !== plan.amountKobo) {
+      return sendJson(res, 200, { received: true, ignored: true, reason: "amount_or_currency_mismatch" });
     }
-
-    // Idempotency / replay protection: if Paystack retries or a webhook is replayed, do not extend again.
-    if (await isPaymentReferenceAlreadyVerified(req, schoolId, reference)) {
-      return sendJson(res, 200, {
-        received: true,
-        alreadyVerified: true,
-        activated: false,
-        reference,
-        planCode: plan.code,
-      });
-    }
-
-    const activated = await activatePaidSubscription(req, {
-      schoolId,
-      planCode: plan.code,
-      paymentMethod: "card",
-      reference,
-      verifiedBy: null,
-    });
-    verifiedPaymentReferences.add(reference);
 
     const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
-    if (usedServiceRole) {
-      const nowIso = new Date().toISOString();
-      const patchRes = await fetch(
-        `${url}/rest/v1/school_subscription_payments?reference=eq.${encodeURIComponent(reference)}`,
-        {
-          method: "PATCH",
-          headers: { ...headers, Prefer: "return=representation" },
-          body: JSON.stringify({
-            status: "verified",
-            verified_at: nowIso,
-          }),
-        }
-      ).catch(() => null);
-      const patched = patchRes?.ok ? await patchRes.json().catch(() => []) : [];
-      if (!Array.isArray(patched) || patched.length === 0) {
-        await fetch(`${url}/rest/v1/school_subscription_payments`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            school_id: schoolId,
-            plan_code: plan.code,
-            amount_ngn: plan.priceNgn,
-            payment_method: "card",
-            provider: "paystack",
-            reference,
-            status: "verified",
-            verified_at: nowIso,
-          }),
-        }).catch(() => {});
-      }
+    if (!usedServiceRole) return sendJson(res, 503, { error: "Secure billing storage is not configured." });
+    const paymentRes = await fetch(
+      `${url}/rest/v1/school_subscription_payments?school_id=eq.${encodeURIComponent(schoolId)}&reference=eq.${encodeURIComponent(reference)}&select=school_id,plan_code,amount_ngn,payment_method,provider,reference,status,submitted_by&limit=1`,
+      { headers }
+    );
+    if (!paymentRes.ok) return sendJson(res, 502, { error: "Could not confirm the registered SchoolFlow payment." });
+    const paymentRows = await paymentRes.json().catch(() => []);
+    const payment = Array.isArray(paymentRows) ? paymentRows[0] : null;
+    if (!payment) return sendJson(res, 200, { received: true, ignored: true, reason: "unregistered_payment_reference" });
+    if (
+      payment.payment_method !== "card" ||
+      payment.provider !== "paystack" ||
+      payment.plan_code !== plan.code ||
+      Number(payment.amount_ngn) !== plan.priceNgn ||
+      String(payment.submitted_by || "") !== submittedBy
+    ) {
+      return sendJson(res, 200, { received: true, ignored: true, reason: "payment_record_mismatch" });
+    }
+    if (payment.status === "rejected") return sendJson(res, 200, { received: true, ignored: true, reason: "payment_rejected" });
+    if (!["pending", "verified"].includes(payment.status)) {
+      return sendJson(res, 200, { received: true, ignored: true, reason: "payment_not_pending" });
     }
 
+    let activated;
+    try {
+      activated = await activatePaidSubscription(req, {
+        schoolId,
+        planCode: plan.code,
+        paymentMethod: "card",
+        reference,
+        verifiedBy: null,
+      });
+    } catch (err) {
+      if (err?.statusCode === 409) {
+        return sendJson(res, 200, { received: true, ignored: true, reason: "verified_payment_requires_review" });
+      }
+      throw err;
+    }
     return sendJson(res, 200, {
       received: true,
-      activated: true,
+      activated: !activated.alreadyActivated,
+      alreadyActivated: activated.alreadyActivated,
       reference,
       planCode: plan.code,
-      persistedToDb: Boolean(activated?.persistedToDb),
+      persistedToDb: true,
     });
   } catch (err) {
-    return sendJson(res, err?.statusCode || 500, {
-      error: err?.message || "Could not process Paystack webhook.",
-    });
+    return sendJson(res, err?.statusCode || 500, { error: err?.message || "Could not process Paystack webhook." });
   }
 }
-

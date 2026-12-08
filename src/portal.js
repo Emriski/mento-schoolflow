@@ -58,6 +58,7 @@ setAiAuthTokenProvider(getStaffAccessToken);
 setMapsAuthTokenProvider(getStaffAccessToken);
 const $=id=>document.getElementById(id);
 let user=null,profile=null,classes=[],students=[],staff=[],guardians=[],invitations=[],marks={},reportRows=[],activeTab='overview',recoveryMode=false;
+let workspaceMemberships=[];
 let attendanceHistorySessions=[],attendanceHistoryCounts=new Map(),attendanceHistoryRecordsBySession=new Map(),studentPreviousAttendance=new Map(),expandedHistorySessions=new Set(),attendanceHistoryError='',lastWorkspaceError=null;
 let attendanceViewMode='register',histAttendanceLens='classes',histAttendanceRange='all',expandedHistoricalStudents=new Set();
 const staffPortalRedirectUrl=()=>new URL('portal.html',window.location.origin).href;
@@ -1228,7 +1229,62 @@ async function loadFinanceAudit(){
 $('financeGrantForm').addEventListener('submit',async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button[type=submit]');b.disabled=true;try{const {error}=await db.from('school_finance_permissions').insert({school_id:profile.school_id,user_id:$('financeGrantStaff').value,permission_key:$('financeGrantPermission').value,granted_by:user.id});if(error)throw error;financeMsg('Finance permission granted.','success');await refreshFinanceAccess();await loadFinanceAudit()}catch(err){financeMsg(err.message||'Could not grant permission.','error')}finally{b.disabled=false}});
 $('financeGrantRows').addEventListener('click',async e=>{const b=e.target.closest('[data-revoke-finance]');if(!b)return;const reason=prompt('Reason for revoking this finance permission:');if(reason===null)return;b.disabled=true;try{const {error}=await db.rpc('schoolflow_revoke_finance_permission',{p_permission_id:b.dataset.revokeFinance,p_reason:reason||null});if(error)throw error;financeMsg('Finance permission revoked.','success');await refreshFinanceAccess();await loadFinanceAudit()}catch(err){financeMsg(err.message||'Could not revoke access.','error')}finally{b.disabled=false}});
 
-async function loadProfile(authSession=null){msg('Credentials accepted. Checking your account role…');const {data,error}=await db.from('profiles').select('id,school_id,full_name,role').eq('id',user.id).maybeSingle();if(error){logAuthSessionMetadata('profile_loaded',{session:authSession,authUser:user,profileRecord:null,profileError:error.message});throw new Error('Profile lookup failed: '+error.message)}profile=data;logAuthSessionMetadata('profile_loaded',{session:authSession,authUser:user,profileRecord:profile});if(!profile){const guardian=await db.from('student_guardians').select('student_id').eq('guardian_user_id',user.id).limit(1);if(guardian.error)throw new Error('Account role lookup failed: '+guardian.error.message);if(guardian.data?.length){await db.auth.signOut();user=null;show('authView');msg('This account is registered as a parent. Please sign in through the Parents Portal.','error');return}show('setupView');$('setupFullName').value=user.user_metadata?.full_name||'';clearMsg();return}if(!['admin','head_teacher','teacher'].includes(profile.role)){await db.auth.signOut();user=null;profile=null;show('authView');msg('This account does not have a staff role. Please use the portal assigned to your account.','error');return}await loadWorkspace();await refreshFinanceAccess()}
+function renderWorkspaceSwitcher(){
+ const wrap=$('workspaceSwitcherWrap');
+ const select=$('workspaceSwitcher');
+ if(!wrap||!select)return;
+ select.innerHTML=workspaceMemberships.map(m=>{
+  const label=(m.organization_name?m.organization_name+' · ':'')+(m.school_name||'School workspace');
+  return '<option value="'+esc(m.school_id)+'">'+esc(label)+'</option>';
+ }).join('');
+ select.value=profile?.school_id||'';
+ wrap.classList.toggle('hidden',workspaceMemberships.length<2);
+}
+$('workspaceSwitcher')?.addEventListener('change',async()=>{
+ const select=$('workspaceSwitcher');
+ const next=workspaceMemberships.find(m=>m.school_id===select.value);
+ if(!next||next.school_id===profile?.school_id)return;
+ select.disabled=true;
+ try{
+  const {error}=await db.rpc('schoolflow_set_active_school',{p_school_id:next.school_id});
+  if(error)throw error;
+  profile={...profile,school_id:next.school_id,role:next.school_role};
+  renderWorkspaceSwitcher();
+  await loadWorkspace();
+  await refreshFinanceAccess();
+ }catch(error){
+  select.value=profile?.school_id||'';
+  msg(error.message||'Could not switch school workspace.','error');
+ }finally{select.disabled=false}
+});
+async function loadProfile(authSession=null){
+ msg('Credentials accepted. Checking your account role…');
+ const {data,error}=await db.from('profiles').select('id,school_id,full_name,role').eq('id',user.id).maybeSingle();
+ if(error){logAuthSessionMetadata('profile_loaded',{session:authSession,authUser:user,profileRecord:null,profileError:error.message});throw new Error('Profile lookup failed: '+error.message)}
+ profile=data;
+ logAuthSessionMetadata('profile_loaded',{session:authSession,authUser:user,profileRecord:profile});
+ if(!profile){
+  const guardian=await db.from('student_guardians').select('student_id').eq('guardian_user_id',user.id).limit(1);
+  if(guardian.error)throw new Error('Account role lookup failed: '+guardian.error.message);
+  if(guardian.data?.length){await db.auth.signOut();user=null;show('authView');msg('This account is registered as a parent. Please sign in through the Parents Portal.','error');return}
+  show('setupView');$('setupFullName').value=user.user_metadata?.full_name||'';clearMsg();return;
+ }
+ const {data:memberships,error:membershipError}=await db.rpc('schoolflow_my_school_memberships');
+ if(membershipError)throw new Error('Workspace membership lookup failed: '+membershipError.message);
+ workspaceMemberships=Array.isArray(memberships)?memberships:[];
+ if(!workspaceMemberships.length)throw new Error('Your account has no active school workspace membership. Ask a school administrator to restore your access.');
+ const selected=workspaceMemberships.find(m=>m.school_id===profile.school_id)||workspaceMemberships[0];
+ const {error:contextError}=await db.rpc('schoolflow_set_active_school',{p_school_id:selected.school_id});
+ if(contextError)throw new Error('Could not activate your school workspace: '+contextError.message);
+ profile={...profile,school_id:selected.school_id,role:selected.school_role};
+ renderWorkspaceSwitcher();
+ if(!['admin','head_teacher','teacher'].includes(profile.role)){
+  await db.auth.signOut();user=null;profile=null;show('authView');
+  msg('This account does not have a staff role. Please use the portal assigned to your account.','error');return;
+ }
+ await loadWorkspace();
+ await refreshFinanceAccess();
+}
 async function workspaceStep(label,task){msg('Signed in. '+label+'…');try{return await task()}catch(error){throw new Error(label+' failed: '+(error?.message||String(error)))}}
 async function loadWorkspace(){
  if(!user||!profile){show('authView');throw new Error('Your staff profile could not be loaded. Please sign in again.')}

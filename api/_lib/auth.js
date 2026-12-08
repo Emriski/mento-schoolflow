@@ -127,21 +127,63 @@ export async function authenticateSupabaseRequest(req) {
     const rows = await profileRes.json().catch(() => []);
     const profile = Array.isArray(rows) ? rows[0] : null;
     if (profile && STAFF_ROLES.has(String(profile.role || "").toLowerCase())) {
+      // Resolve all memberships and the session-selected school using the caller JWT.
+      // The legacy profile remains a fallback for clients that have not selected a workspace.
+      let memberships = [];
+      let activeSchoolId = profile.school_id || null;
+      let activeRole = String(profile.role || "").toLowerCase();
+      try {
+        const [membershipsRes, schoolRes, roleRes] = await Promise.all([
+          fetch(`${url}/rest/v1/rpc/schoolflow_my_school_memberships`, {
+            method: "POST",
+            headers: { ...authHeaders, "Content-Type": "application/json" },
+            body: "{}",
+          }),
+          fetch(`${url}/rest/v1/rpc/schoolflow_my_school_id`, {
+            method: "POST",
+            headers: { ...authHeaders, "Content-Type": "application/json" },
+            body: "{}",
+          }),
+          fetch(`${url}/rest/v1/rpc/schoolflow_my_role`, {
+            method: "POST",
+            headers: { ...authHeaders, "Content-Type": "application/json" },
+            body: "{}",
+          }),
+        ]);
+        if (membershipsRes.ok) {
+          const membershipRows = await membershipsRes.json().catch(() => []);
+          memberships = Array.isArray(membershipRows) ? membershipRows : [];
+        }
+        if (schoolRes.ok) {
+          const resolvedSchoolId = await schoolRes.json().catch(() => null);
+          if (typeof resolvedSchoolId === "string" && resolvedSchoolId) activeSchoolId = resolvedSchoolId;
+        }
+        if (roleRes.ok) {
+          const resolvedRole = await roleRes.json().catch(() => null);
+          if (typeof resolvedRole === "string" && resolvedRole) activeRole = resolvedRole;
+        }
+      } catch {
+        // Keep legacy auth available if optional workspace resolution is unavailable.
+      }
+
       return {
         userId,
         email: user.email || "",
         portal: "staff",
-        role: String(profile.role).toLowerCase(),
-        schoolId: profile.school_id || null,
+        role: activeRole,
+        schoolId: activeSchoolId,
         fullName: profile.full_name || "",
+        memberships,
       };
     }
   }
 
-  // Otherwise verify whether the user is an authenticated linked parent.
+  // Otherwise verify every school linked to this authenticated parent.
+  // A requested workspace is accepted only when the caller has a guardian link
+  // in that school; the header is a selector, never an authorization claim.
   const guardianUrl = `${url}/rest/v1/student_guardians?guardian_user_id=eq.${encodeURIComponent(
     userId
-  )}&select=school_id,student_id&limit=1`;
+  )}&select=school_id,student_id&order=school_id.asc,student_id.asc`;
   const guardianRes = await fetch(guardianUrl, {
     method: "GET",
     headers: authHeaders,
@@ -149,14 +191,24 @@ export async function authenticateSupabaseRequest(req) {
 
   if (guardianRes.ok) {
     const gRows = await guardianRes.json().catch(() => []);
-    const link = Array.isArray(gRows) ? gRows[0] : null;
-    if (link) {
+    const links = Array.isArray(gRows) ? gRows.filter((row) => row?.school_id && row?.student_id) : [];
+    const schoolIds = [...new Set(links.map((row) => row.school_id))];
+    const studentIds = [...new Set(links.map((row) => row.student_id))];
+    if (schoolIds.length) {
+      const requestedSchoolId = String(
+        req?.headers?.["x-schoolflow-school-id"] || req?.headers?.["X-SchoolFlow-School-Id"] || ""
+      ).trim();
+      if (requestedSchoolId && !schoolIds.includes(requestedSchoolId)) {
+        throw httpError(403, "You are not linked to a child in the selected school.");
+      }
       return {
         userId,
         email: user.email || "",
         portal: "parent",
         role: "parent",
-        schoolId: link.school_id || null,
+        schoolId: requestedSchoolId || schoolIds[0],
+        schoolIds,
+        studentIds,
         fullName: user.user_metadata?.full_name || "",
       };
     }

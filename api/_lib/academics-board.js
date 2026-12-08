@@ -58,7 +58,7 @@ async function resolveParentClassIds(req, auth) {
   if (auth.portal !== "parent") return null;
   const { url, headers } = buildHeaders(req, { useServiceRole: true });
   const guardRes = await fetch(
-    `${url}/rest/v1/student_guardians?select=student_id&guardian_user_id=eq.${encodeURIComponent(auth.userId)}`,
+    `${url}/rest/v1/student_guardians?select=student_id&school_id=eq.${encodeURIComponent(auth.schoolId)}&guardian_user_id=eq.${encodeURIComponent(auth.userId)}`,
     { headers }
   );
   if (!guardRes.ok) return [];
@@ -66,7 +66,7 @@ async function resolveParentClassIds(req, auth) {
   const studentIds = [...new Set((Array.isArray(gRows) ? gRows : []).map((g) => g.student_id).filter(Boolean))];
   if (!studentIds.length) return [];
   const stRes = await fetch(
-    `${url}/rest/v1/students?select=id,class_id&id=in.(${studentIds.map(encodeURIComponent).join(",")})&active=eq.true`,
+    `${url}/rest/v1/students?select=id,class_id&id=in.(${studentIds.map(encodeURIComponent).join(",")})&school_id=eq.${encodeURIComponent(auth.schoolId)}&active=eq.true`,
     { headers }
   );
   if (!stRes.ok) return [];

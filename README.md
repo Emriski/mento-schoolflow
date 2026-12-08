@@ -1,100 +1,72 @@
 # Mento SchoolFlow
 
-Mento SchoolFlow is a full-stack school operations, academic management, and parent engagement platform built with vanilla ES Modules, esbuild, a lightweight Node.js / Vercel API server, Supabase (Auth, PostgreSQL, Row-Level Security, Realtime, RPCs), and the `@google/genai` SDK.
+A responsive school-operations prototype from Mento Solutions, designed for Nigerian primary and secondary schools.
 
-## Portals & Entry Points
+## Dashboard redesign
 
-- **`/portal.html`** — Staff Portal (Admin, Headteacher, and Teacher workspaces): Dashboard overview, Analytics Centre, daily Attendance register, QR Code Badge Scanner & Printable Class QR Badges, Offline Attendance Queue, Admissions, Classes & Students, Results & Branded Report Cards, Timetable & Homework Board, Fees & Payments, Finance Ledger, Staff Invitations, Parent Account Linking, School Messaging, CSV Exports, Subscription & Billing, and Context-Aware Gemini Assistant.
-- **`/parent.html`** — Free Parent / Guardian Portal: Live attendance updates, term results & trend charts, weekly timetable & homework board, school fee balances & transfer proof upload, direct messaging with school staff, network status indicator, and Context-Aware Gemini Family Assistant.
-- **`/apply.html`** — Public Online Admissions Portal (`?school=<school_uuid>`): Zero-friction student application form with instant reference code, honeypot spam protection, and Gemini Admissions Guide chatbot.
-- **`/index.html`** — Root entry page.
+The Overview dashboard now uses a deep-indigo school header, lavender page canvas, white rounded cards, filter controls, KPI trend strips, an attendance donut, grouped class-result bars, student spotlights, student-detail cards and circular average-score rings. Student avatars use initials rather than illustrations.
 
-## Key Features Included
+### Dashboard component renderers
 
-- **Attendance & QR Code Badge Scanner** (`src/qr-attendance.js`, `src/portal.js`): Live camera QR scanning (`jsqr`), photo upload fallback, USB/manual badge input, wrong-class protection, audio/visual feedback, printable class QR badge sheets (`qrcode`) via hidden iframe, and automatic offline queueing with background sync.
-- **Context-Aware Gemini Support Chatbot & Knowledge Base** (`api/_lib/gemini.js`, `api/_lib/support-knowledge.js`, `api/ai/chat.js`, `src/ai-helpers.js`): Server-side `@google/genai` streaming (`text/event-stream`) grounded in a structured SchoolFlow Support Knowledge Base (covering school setup, teacher invites, sign-in troubleshooting, parent linking, QR badges, offline sync, admissions, report cards, fees, and pricing), with multi-turn `ai.chats` memory and `localStorage` persistence. Add or edit Q&A guides anytime inside `api/_lib/support-knowledge.js`.
-- **Global Toast Notifications & Network Status Indicator** (`src/toast.js`, `src/portal.js`, `src/parent.js`): Real-time online/offline/syncing badge with queued attendance count and one-click sync.
-- **Finance, Fees, & School Billing** (`api/_lib/billing.js`, `api/_lib/fees-proof.js`, `supabase/migrations/`): Atomic fee records, Paystack card checkout, bank transfer proof review, school subscription billing (free for parents and invited teachers), and finance ledger workflows.
-- **PWA Support** (`public/manifest.webmanifest`, `public/sw.js`, `src/pwa-helper.js`): Installable Progressive Web App icons and service worker.
+All Overview sections are kept as separate render functions in [components/dashboard.js](components/dashboard.js):
 
-## Prerequisites
+- `renderDashboardIntro()` — dashboard title, date and primary actions
+- `renderDashboardFilters()` — class, term, assessment and session filters
+- `renderKpiCards()` — student, attendance, class and review KPIs with trend strips
+- `renderPerformanceBars()` — grouped exam-result chart, using a single-color family
+- `renderAttendanceDonut()` — consistent school-level present/late/absent totals
+- `renderSpotlightCards()` — Best in Marks, Best in Attendance and two improvement spotlights
+- `renderStudentDetails()` — academic performer, support and latest-record cards
+- `renderAverageRings()` — class average score rings
+- `renderRecentAttendance()` — recent register preview
+- `renderQuickActions()` — shortcuts to existing pages
+- `renderOverview()` — assembles the components and preserves selected filters
 
-- **Node.js** 20+ (with `npm`)
-- A **Supabase** project (with migrations from `supabase/migrations/` applied)
-- Optional: **Gemini API key** (`GEMINI_API_KEY`) for live chatbot replies, **Paystack secret key** for card billing, and **Google Maps API key** if enabling maps.
+## Theme and styles
 
-## 1. Install Dependencies
+- [`theme.css`](theme.css) is the single source of truth for colors, fonts, radii, shadows and spacing tokens.
+- [`styles.css`](styles.css) contains layout and responsive rules that reference those theme tokens.
+- [`index.html`](index.html) retains the existing app shell and non-dashboard pages.
+- [`components/dashboard.js`](components/dashboard.js) contains the dashboard section renderers.
 
-```bash
-npm install
-```
+To make a global visual adjustment, edit a token in `theme.css`. To move or resize a dashboard section, adjust the component markup in `components/dashboard.js` and its class rules in `styles.css`.
 
-## 2. Configure Environment Variables
+## Supabase staff portal (early implementation)
 
-Copy `.env.example` to `.env` (or configure the variables in your hosting provider such as Vercel) and fill in your values:
+Open [portal.html](portal.html) to use the separate staff portal backed by the `schoolflow-production` Supabase project. The main `index.html` dashboard remains the fictional-data prototype and should not be used for real records.
 
-```bash
-cp .env.example .env
-```
+The portal currently includes:
+- Email/password sign-in and first-school administrator setup
+- Staff invitation acceptance for teacher and headteacher roles
+- Class creation, optional teacher assignment and student creation
+- Date-specific attendance sessions and Present / Late / Absent marking
+- Database-backed attendance submission that leadership can review across devices
+- Role-aware class selection, backed by Supabase row-level security
 
-Never commit `.env` or put secret keys (`GEMINI_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `PAYSTACK_SECRET_KEY`) in client-side code.
+Security and data integrity work: privileged functions are no longer executable by the unauthenticated `anon` role; school setup blocks accounts with a pending staff invitation; class/student/attendance policies now validate school and class relationships; and unique database constraints prevent duplicate daily class registers and duplicate student records within a register. Supabase's advisor still reports that the intentionally authenticated, role-checked `SECURITY DEFINER` functions are callable by signed-in users; review these functions before production.
 
-| Variable | Purpose |
-| --- | --- |
-| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Supabase project URL and public/anon key |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-side billing, public admissions, and academics board routes |
-| `GEMINI_API_KEY` | Server-side key for `/api/ai/chat` (and optional `/api/ai/transcribe`) |
-| `GEMINI_CHAT_MODEL`, `GEMINI_FAST_MODEL` | Default `gemini-4-hydrogen` / `gemini-3.1-flash-lite` |
-| `DISABLE_AI_CHAT` | Set `true` to disable the chatbot globally (defaults to `false`) |
-| `FEATURE_AI_TRANSCRIBE`, `FEATURE_MAPS` | Optional integrations (disabled by default) |
-| `PAYSTACK_SECRET_KEY`, `BILLING_*` | School subscription checkout and bank transfer details |
-| `PORT` | Local server port (defaults to `3000`) |
+Deployment and testing status: portal code is committed, and database policies were verified by querying the live schema. The Vercel deployment could not be verified from this session, and a full end-to-end test with separate administrator and teacher accounts is still required. Configure Supabase Auth email confirmation and recovery settings before production use. Do not enter real student records until access policies and account flows have been tested.
 
-## 3. Apply Supabase Database Migrations
+## Existing features preserved
 
-Apply the SQL files in `supabase/migrations/` (in chronological filename order) plus `supabase/role-access.sql` to your Supabase PostgreSQL database using the Supabase CLI or SQL Editor:
+- Student directory with search, class filtering, add-student workflow and CSV export
+- Daily attendance register with status updates and CSV export
+- Teacher-assistant template generator for lesson notes and classroom materials
+- Assessment score entry with automatic totals and grade bands
+- Printable draft report card
+- Class directory and school settings preview
+- Responsive desktop/mobile layout and browser-local demo persistence
 
-```bash
-supabase db push
-```
+## Attendance and sample-data notes
 
-## 4. Build the Project
+The school-level overview displays a 248-student summary with 213 present, 14 late and 21 absent; those counts add up to 248 and the attendance percentage is shown only once in the donut. The editable register still contains the 12 fictional sample records available in this prototype, so its local counts are intentionally separate from the school-level summary.
 
-Bundles `src/portal.js`, `src/parent.js`, `src/apply.js`, stylesheets, HTML pages, and `public/` assets into `dist/`:
+The two “Most Improved” cards do not invent historic performance: they explain that previous-term scores or registers are needed to calculate real improvement. The current prototype does not yet store historical term data.
 
-```bash
-npm run build
-```
+## Run locally
 
-## 5. Run Locally
+Open `index.html` in a modern browser. No build step or dependencies are required.
 
-Build and start the Node.js server (serves static `dist/` assets and all `/api/*` endpoints on port `3000`):
+## Important limitations
 
-```bash
-npm run dev
-```
-
-Or to run a pre-built `dist/` directory in production:
-
-```bash
-npm start
-```
-
-Then open:
-- Staff Portal: `http://localhost:3000/portal.html`
-- Parent Portal: `http://localhost:3000/parent.html`
-- Online Admissions: `http://localhost:3000/apply.html?school=<school_uuid>`
-
-## 6. Deploying to Vercel
-
-`vercel.json` is pre-configured with `buildCommand: "npm run build"`, `outputDirectory: "dist"`, security headers (`Permissions-Policy` allowing `camera=(self)` for QR scanning), and serverless routes under `/api/*`. Set the environment variables from `.env.example` in your Vercel Project Settings and deploy.
-
-## Project Structure
-
-- `portal.html`, `parent.html`, `apply.html`, `index.html` — Portal HTML pages
-- `src/` — Frontend JavaScript modules (`portal.js`, `parent.js`, `apply.js`, `ai-helpers.js`, `qr-attendance.js`, `toast.js`, `analytics-*.js`, `dashboard-widgets.js`, `maps-helpers.js`, `pwa-helper.js`, `schoolflow.css`, etc.)
-- `api/` — Serverless & Node API routes (`ai/`, `admissions/`, `academics/`, `billing/`, `config/`, `fees/`, and shared server libraries in `api/_lib/`)
-- `supabase/` — PostgreSQL migrations (`migrations/`), role access policies (`role-access.sql`), and reconciliation scripts
-- `public/` — PWA manifest, service worker, icons, and static assets
-- `components/`, `styles.css`, `theme.css` — Shared dashboard component & theme files
-- `server.mjs`, `build.mjs`, `vercel.json`, `package.json`, `metadata.json` — Build, server, routing, and project configuration
+This is a frontend prototype, not a production school information system. It has no secure login, server-side database, multi-user synchronization, live AI provider, parent messaging, payments, backups, or production security controls. Demo records are fictional. Do not enter real student or guardian information until access controls, privacy safeguards, server-side validation, backups, and applicable data-protection requirements have been implemented and tested.

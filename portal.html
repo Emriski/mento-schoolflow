@@ -2,9 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>SchoolFlow Staff Portal · Mento Solutions</title>
 <meta name="description" content="Secure staff portal for SchoolFlow school management.">
+<meta name="theme-color" content="#1e3a8a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="SchoolFlow">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
@@ -37,6 +45,18 @@
     </div>
 
     <div class="top-actions">
+      <button id="networkStatusBtn" class="sf-net-indicator is-online" type="button" aria-live="polite" title="Connected to SchoolFlow">
+        <span class="sf-net-icon" aria-hidden="true">
+          <svg class="sf-net-svg-online" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+          <svg class="sf-net-svg-offline" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="2" y1="2" x2="22" y2="22"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M2 8.82a15 15 0 0 1 4.17-2.65"/><path d="M10.66 5c4.01-.36 8.14.9 11.34 3.76"/><path d="M16.85 11.25a10 10 0 0 1 2.22 1.68"/><path d="M5 13a10 10 0 0 1 5.24-2.76"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+          <svg class="sf-net-svg-sync" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </span>
+        <span id="networkStatusLabel" class="sf-net-label">Online</span>
+      </button>
+      <button id="installPwaBtn" class="secondary btn-sm sf-pwa-install-btn hidden" type="button" title="Install SchoolFlow on your phone or computer">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Install App</span>
+      </button>
       <div id="workspaceSwitcherWrap" class="hidden">
         <label for="workspaceSwitcher" class="sr-only">Active school workspace</label>
         <select id="workspaceSwitcher" aria-label="Switch school workspace"
@@ -81,82 +101,138 @@
   </header>
 
   <div class="shell-messages">
+    <div id="sfOfflineBanner" class="sf-offline-banner hidden" role="status" aria-live="polite">
+      <div class="sf-offline-copy">
+        <strong id="sfOfflineTitle">Working offline</strong>
+        <span id="sfOfflineDesc">Attendance marks will queue on this device and sync automatically when internet returns.</span>
+      </div>
+      <button id="sfSyncOfflineAttBtn" type="button" class="secondary btn-sm hidden">Sync queued marks</button>
+    </div>
     <div id="message" class="message hidden" role="status"></div>
     <button id="retryWorkspaceBtn" class="secondary hidden" type="button" style="margin:0 0 16px">Retry loading workspace</button>
   </div>
 
-  <section id="authView" class="auth-split">
+  <section id="authView" class="auth-split auth-split--staff">
     <div class="auth-hero">
-      <div>
-        <h1>One connected workspace for your school.</h1>
-        <p>Bring admissions, daily attendance, student records, academic results, school fees, and everyday school operations into one organised platform.</p>
-        <ul class="auth-points">
-          <li>Role-based workspaces for Administrators, Headteachers, and Class Teachers</li>
-          <li>Live attendance registers, term score trends, and printable report cards</li>
-          <li>Integrated fee tracking, parent messaging, and financial controls</li>
-        </ul>
+      <div class="auth-hero-top">
+        <div class="auth-kicker">SchoolFlow · Staff &amp; School Administration</div>
+        <h1>Run your entire school from one calm workspace.</h1>
+        <p class="auth-lead">Unify daily attendance registers, Nigerian CA/Exam report cards, class broadsheets, school fees, timetables, and parent communication without paperwork or spreadsheets.</p>
+
+        <div class="sf-auth-preview" aria-label="Workspace highlights">
+          <div class="sf-auth-preview-head">
+            <span class="sf-auth-preview-title">What schools manage inside SchoolFlow</span>
+            <span class="sf-auth-preview-meta">Web &amp; Installable App · Offline-ready</span>
+          </div>
+          <div class="sf-auth-preview-grid">
+            <div class="sf-auth-preview-tile">
+              <span class="sf-auth-tile-label">Daily Registers</span>
+              <strong>Instant roll call</strong>
+              <small>Works offline on any phone; syncs automatically when signal returns.</small>
+            </div>
+            <div class="sf-auth-preview-tile">
+              <span class="sf-auth-tile-label">Results &amp; Broadsheets</span>
+              <strong>1-click report cards</strong>
+              <small>CA1/CA2 split, affective ratings, 3-term cumulative &amp; class rank.</small>
+            </div>
+            <div class="sf-auth-preview-tile">
+              <span class="sf-auth-tile-label">Fees &amp; Admissions</span>
+              <strong>Zero-fee bank proofs</strong>
+              <small>Itemized fee bills, parent transfer approvals &amp; online admission links.</small>
+            </div>
+          </div>
+        </div>
+
+        <div class="sf-auth-pricing-bar">
+          <div>
+            <strong>14-day free trial for schools</strong>
+            <span>Then ₦10,000/month or ₦70,000/year. Parents &amp; invited teachers use SchoolFlow <strong>100% free</strong>.</span>
+          </div>
+        </div>
       </div>
+
       <div class="auth-portal-switch">
-        Parent or guardian? <a href="/parent.html">Go to the Parent Portal</a>
+        <span>Are you a parent or guardian?</span>
+        <a href="/parent.html">Open the Free Parent Portal →</a>
       </div>
     </div>
 
     <div class="auth-card">
-      <div class="auth-tabs" role="tablist" aria-label="Account access">
-        <button id="authTabSignIn" class="active" type="button" role="tab" aria-selected="true" aria-controls="authPanelSignIn">Sign in</button>
-        <button id="authTabSignUp" type="button" role="tab" aria-selected="false" aria-controls="authPanelSignUp">Create account</button>
-      </div>
+      <div class="auth-card-inner">
+        <div class="auth-tabs" role="tablist" aria-label="Account access">
+          <button id="authTabSignIn" class="active" type="button" role="tab" aria-selected="true" aria-controls="authPanelSignIn">Sign in</button>
+          <button id="authTabSignUp" type="button" role="tab" aria-selected="false" aria-controls="authPanelSignUp">Create account</button>
+        </div>
 
-      <div id="authPanelSignIn" role="tabpanel" aria-labelledby="authTabSignIn">
-        <h2>Sign in to your school</h2>
-        <p class="muted" style="margin-bottom:18px">Enter your staff email and password to open your SchoolFlow workspace.</p>
-        <form id="signInForm">
-          <div class="field">
-            <label for="loginEmail">Email address</label>
-            <input id="loginEmail" type="email" autocomplete="email" placeholder="name@school.edu" required>
-          </div>
-          <div class="field">
-            <label for="loginPassword">Password</label>
-            <div class="password-row">
-              <input id="loginPassword" type="password" autocomplete="current-password" required minlength="8">
-              <button type="button" class="secondary password-toggle" data-toggle-password="loginPassword" aria-pressed="false">Show</button>
+        <div id="authPanelSignIn" role="tabpanel" aria-labelledby="authTabSignIn">
+          <h2 class="auth-form-title">Welcome back</h2>
+          <p class="auth-form-sub">Sign in with your school email and password to open your role-based workspace.</p>
+          <form id="signInForm" class="auth-form">
+            <div class="field">
+              <label for="loginEmail">Work email address</label>
+              <input id="loginEmail" type="email" autocomplete="email" placeholder="principal@school.edu.ng" required>
             </div>
-          </div>
-          <div class="auth-actions">
-            <button type="submit">Sign in</button>
-            <button id="forgotPasswordBtn" class="secondary" type="button">Forgot password?</button>
-          </div>
-        </form>
-      </div>
+            <div class="field">
+              <div class="auth-label-row">
+                <label for="loginPassword">Password</label>
+                <button id="forgotPasswordBtn" class="auth-text-link" type="button">Forgot password?</button>
+              </div>
+              <div class="password-row">
+                <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Enter your password" required minlength="8">
+                <button type="button" class="secondary password-toggle" data-toggle-password="loginPassword" aria-pressed="false">Show</button>
+              </div>
+            </div>
+            <div class="auth-actions">
+              <button type="submit" class="auth-submit-btn">Sign in to Workspace</button>
+            </div>
+          </form>
+          <p class="auth-foot-hint">Role permissions (Administrator, Head Teacher, or Class Teacher) load automatically after sign-in.</p>
+        </div>
 
-      <div id="authPanelSignUp" class="hidden" role="tabpanel" aria-labelledby="authTabSignUp">
-        <h2>Create a staff account</h2>
-        <p class="muted" style="margin-bottom:18px">Accept a school invitation using your invited email, or set up a new school as its first administrator.</p>
-        <form id="signUpForm">
-          <div class="field">
-            <label for="newName">Full name</label>
-            <input id="newName" required autocomplete="name" placeholder="e.g. Amina Yusuf">
-          </div>
-          <div class="field">
-            <label for="newEmail">Email address</label>
-            <input id="newEmail" type="email" required autocomplete="email" placeholder="name@school.edu">
-          </div>
-          <div class="field">
-            <label for="newPassword">Password (at least 8 characters)</label>
-            <div class="password-row">
-              <input id="newPassword" type="password" required minlength="8" autocomplete="new-password">
-              <button type="button" class="secondary password-toggle" data-toggle-password="newPassword" aria-pressed="false">Show</button>
+        <div id="authPanelSignUp" class="hidden" role="tabpanel" aria-labelledby="authTabSignUp">
+          <h2 class="auth-form-title">Create your staff account</h2>
+          <p class="auth-form-sub">Join an existing school via invitation, or launch a new school workspace with a 14-day free trial.</p>
+          <form id="signUpForm" class="auth-form">
+            <div class="field">
+              <span class="auth-field-heading">How are you joining SchoolFlow?</span>
+              <div class="sf-role-cards" role="radiogroup" aria-label="Account setup type">
+                <button type="button" class="sf-role-card is-selected" data-signup-mode="invite" aria-pressed="true">
+                  <strong>Invited Teacher / Staff</strong>
+                  <span>I received a school invite · Free forever</span>
+                </button>
+                <button type="button" class="sf-role-card" data-signup-mode="admin" aria-pressed="false">
+                  <strong>New School Admin</strong>
+                  <span>Set up a new school · 14-day free trial</span>
+                </button>
+              </div>
+              <label class="sr-only" for="firstAdmin">
+                <input id="firstAdmin" type="checkbox">
+                <span>I am creating a new school as its first administrator.</span>
+              </label>
             </div>
-          </div>
-          <div class="field">
-            <label style="display:flex;gap:8px;align-items:flex-start;font-weight:500;color:var(--sf-ink)">
-              <input id="firstAdmin" type="checkbox" style="width:auto;min-height:0;margin-top:3px">
-              <span>I am creating a new school as its first administrator.</span>
-            </label>
-          </div>
-          <button type="submit">Create account</button>
-        </form>
-        <p class="notice">If you have an invitation, use the exact invited email. Without an invitation, you can set up a new school as its first administrator.</p>
+            <div class="field">
+              <label for="newName">Full name</label>
+              <input id="newName" required autocomplete="name" placeholder="e.g. Amina Yusuf">
+            </div>
+            <div class="field">
+              <label for="newEmail">Email address</label>
+              <input id="newEmail" type="email" required autocomplete="email" placeholder="name@school.edu.ng">
+            </div>
+            <div class="field">
+              <label for="newPassword">Password (at least 8 characters)</label>
+              <div class="password-row">
+                <input id="newPassword" type="password" required minlength="8" autocomplete="new-password" placeholder="Create a strong password">
+                <button type="button" class="secondary password-toggle" data-toggle-password="newPassword" aria-pressed="false">Show</button>
+              </div>
+              <div id="staffPwdStrength" class="sf-pwd-meter hidden" aria-live="polite">
+                <div class="sf-pwd-track"><span class="sf-pwd-fill"></span></div>
+                <small class="sf-pwd-label"></small>
+              </div>
+            </div>
+            <button type="submit" class="auth-submit-btn">Create staff account</button>
+          </form>
+          <p id="signUpModeNotice" class="notice">Use the exact email address your school administrator invited. Teachers never pay for SchoolFlow.</p>
+        </div>
       </div>
     </div>
   </section>
@@ -181,18 +257,7 @@
     <p class="muted">This account has no SchoolFlow profile yet. Use this only for the first administrator of a new school. Invited staff should sign out and sign up with their invitation email.</p>
     <form id="setupForm" class="grid">
       <div class="field">
-        <label for="setupOrganizationType">Organisation structure</label>
-        <select id="setupOrganizationType">
-          <option value="independent_school">Independent school</option>
-          <option value="school_group">School group with multiple campuses</option>
-        </select>
-      </div>
-      <div class="field hidden" id="organizationNameWrap">
-        <label for="organizationName">School group / organisation name</label>
-        <input id="organizationName" placeholder="e.g. Greenfield Education Group">
-      </div>
-      <div class="field">
-        <label for="schoolName">School / first campus name</label>
+        <label for="schoolName">School name</label>
         <input id="schoolName" required placeholder="e.g. Greenfield Academy">
       </div>
       <div class="field">
@@ -251,6 +316,10 @@
           <button data-tab="results" type="button" title="Results &amp; report cards">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
             <span class="nav-label">Results &amp; Reports</span>
+          </button>
+          <button data-tab="academics" type="button" title="Class timetable &amp; homework">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="22"/></svg>
+            <span class="nav-label">Timetable &amp; Homework</span>
           </button>
         </div>
 
@@ -345,17 +414,40 @@
           <p id="overviewGreeting" class="dashboard-welcome-sub">Welcome back</p>
           <p id="overviewDescription" class="sr-only"></p>
         </div>
-        <div class="term-selector-pill" aria-label="Academic term selector">
-          <svg class="term-pill-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-          <label for="overviewTermSelect" class="sr-only">Term</label>
-          <select id="overviewTermSelect" aria-label="Academic term">
-            <option value="First Term">First Term</option>
-            <option value="Second Term">Second Term</option>
-            <option value="Third Term">Third Term</option>
-          </select>
-          <span class="term-pill-sep" aria-hidden="true"></span>
-          <label for="overviewYearSelect" class="sr-only">Academic year</label>
-          <select id="overviewYearSelect" aria-label="Academic year"></select>
+        <div class="dashboard-welcome-actions">
+          <div class="term-selector-pill" aria-label="Academic term selector">
+            <svg class="term-pill-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            <label for="overviewTermSelect" class="sr-only">Term</label>
+            <select id="overviewTermSelect" aria-label="Academic term">
+              <option value="First Term">First Term</option>
+              <option value="Second Term">Second Term</option>
+              <option value="Third Term">Third Term</option>
+            </select>
+            <span class="term-pill-sep" aria-hidden="true"></span>
+            <label for="overviewYearSelect" class="sr-only">Academic year</label>
+            <select id="overviewYearSelect" aria-label="Academic year"></select>
+          </div>
+          <div id="dashboardExportWrap" class="sf-dash-export-wrap">
+            <button id="dashboardExportBtn" type="button" class="secondary sf-dash-export-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="dashboardExportMenu">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Export CSV</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div id="dashboardExportMenu" class="sf-dash-export-menu hidden" role="menu" aria-label="Export dashboard data to CSV">
+              <button type="button" class="sf-dash-export-item" role="menuitem" data-dash-export="attendance">
+                <strong>Attendance records (CSV)</strong>
+                <small id="dashExportAttSub">Student-level marks for active period</small>
+              </button>
+              <button type="button" class="sf-dash-export-item" role="menuitem" data-dash-export="attendance-summary">
+                <strong>Attendance daily totals (CSV)</strong>
+                <small id="dashExportAttSumSub">Class register totals &amp; rates</small>
+              </button>
+              <button type="button" class="sf-dash-export-item" role="menuitem" data-dash-export="performance">
+                <strong>Student performance (CSV)</strong>
+                <small id="dashExportPerfSub">Scores, percentages &amp; grades for active term</small>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -367,7 +459,7 @@
             <div class="dash-card-head">
               <div>
                 <h2>Attendance Overview</h2>
-                <p id="attendanceOverviewSubtitle" class="sr-only">Daily attendance trend from saved registers</p>
+                <p id="attendanceOverviewSubtitle" class="muted">Daily attendance trend from saved registers</p>
               </div>
               <div class="dash-card-controls">
                 <label for="attendancePeriodSelect" class="sr-only">Attendance period</label>
@@ -376,10 +468,12 @@
                   <option value="14" selected>Last 14 Days</option>
                   <option value="30">Last 30 Days</option>
                 </select>
+                <button type="button" id="overviewExportAttendanceBtn" class="secondary btn-sm sf-dash-card-export" title="Export attendance records for this period as CSV">Export CSV</button>
                 <button type="button" class="link-action ac-card-deeplink" data-open-analytics="attendance">Analytics →</button>
               </div>
             </div>
             <div id="overviewAttendanceChart" class="dash-chart-wrap" aria-live="polite"></div>
+            <div id="attendanceInsightStrip" class="sf-insight-strip" aria-live="polite"></div>
           </div>
 
           <div class="dash-card dash-card-actions">
@@ -432,10 +526,12 @@
               <select id="perfClassFilter" class="period-select">
                 <option value="">All Classes</option>
               </select>
+              <button type="button" id="overviewExportPerformanceBtn" class="secondary btn-sm sf-dash-card-export" title="Export student performance scores for this view as CSV">Export CSV</button>
               <button type="button" class="link-action ac-card-deeplink" data-open-analytics="academics">Analytics →</button>
             </div>
           </div>
           <div id="overviewPerformanceChart" class="dash-chart-wrap" aria-live="polite"></div>
+          <div id="performanceInsightStrip" class="sf-insight-strip" aria-live="polite"></div>
         </div>
 
         <div class="dash-card dash-card-fees">
@@ -454,10 +550,11 @@
             </div>
           </div>
           <div id="overviewFeesChart" class="dash-chart-wrap" aria-live="polite"></div>
+          <div id="feesInsightStrip" class="sf-insight-strip" aria-live="polite"></div>
         </div>
       </div>
 
-      <p class="overview-footnote">All dashboard figures, charts, and activity entries are calculated live from Supabase records accessible to your role.</p>
+      <p class="overview-footnote">All dashboard figures, analytical takeaways, charts, and activity entries are calculated live from school records accessible to your role.</p>
     </section>
 
     <section id="tab-analytics" class="dashboard-canvas hidden">
@@ -563,6 +660,18 @@
 
       <div id="admissionsMiniAnalytics"></div>
 
+      <div id="publicAdmissionLinkCard" class="sf-public-link-card">
+        <div class="sf-public-link-copy">
+          <strong>Shareable Public Admissions Link</strong>
+          <small class="muted">Share this link on WhatsApp, Instagram, or your school website so prospective parents can apply online straight into your Pending Admissions queue.</small>
+        </div>
+        <div class="sf-public-link-controls">
+          <input id="publicAdmissionLinkInput" type="text" readonly aria-label="Public admissions application URL">
+          <button id="copyPublicAdmissionLinkBtn" type="button" class="secondary btn-sm">Copy link</button>
+          <a id="sharePublicAdmissionWaLink" class="sf-wa-link" href="#" target="_blank" rel="noopener noreferrer">Share on WhatsApp</a>
+        </div>
+      </div>
+
       <div class="grid-split">
         <div>
           <form id="admissionForm" class="grid">
@@ -663,6 +772,20 @@
         <div class="report-kpi">Amount collected<strong id="feeCollected">₦0</strong></div>
       </div>
 
+      <section id="parentFeeProofsPanel" class="sub-section sf-fee-proofs-panel hidden">
+        <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div>
+            <h3 style="margin:0">Parent bank-transfer proofs awaiting review</h3>
+            <small class="muted">Parents submit bank transfer references from the free Parent Portal. Verify on your bank alert, then click Approve &amp; Credit to issue an instant receipt.</small>
+          </div>
+          <div class="row-tight" style="gap:6px">
+            <span id="parentFeeProofCount" class="status">0 pending</span>
+            <button id="refreshParentProofsBtn" type="button" class="secondary btn-sm">Refresh</button>
+          </div>
+        </div>
+        <div id="parentFeeProofsList" class="list"></div>
+      </section>
+
       <form id="feeForm" class="grid sub-section">
         <h3 style="grid-column:1/-1;margin-bottom:0">Record or update school fees</h3>
         <div class="field"><label for="feeStudent">Student</label><select id="feeStudent" required><option value="">Choose a student</option></select></div>
@@ -672,8 +795,21 @@
         <div class="field"><label for="feeAmountPaid">New payment received now (₦)</label><input id="feeAmountPaid" type="number" min="0" step="0.01" value="0" required></div>
         <div class="field"><label for="feePaymentMethod">Payment method</label><select id="feePaymentMethod"><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="pos">POS</option><option value="online">Online</option><option value="cheque">Cheque</option><option value="other">Other</option></select></div>
         <div class="field"><label for="feePaymentReference">Receipt / transaction reference (optional)</label><input id="feePaymentReference" maxlength="120" placeholder="Receipt or transfer reference"></div>
-        <div class="field"><label for="feeNote">Note (optional)</label><input id="feeNote" maxlength="240" placeholder="Additional payment note"></div>
+        <div class="field"><label for="feeNote">Note / itemized breakdown (optional)</label><input id="feeNote" maxlength="240" placeholder="e.g. Tuition ₦30,000 + PTA ₦5,000 + Books ₦10,000"></div>
         <div class="field" style="align-self:end"><button type="submit">Save fee record</button></div>
+        <details id="feeItemizeDetails" class="sf-inline-disclosure" style="grid-column:1/-1">
+          <summary>Itemize fee breakdown (Tuition, PTA, Uniform, Bus, Books)</summary>
+          <div class="sf-itemize-grid">
+            <div class="field"><label for="itemTuition">Tuition (₦)</label><input id="itemTuition" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field"><label for="itemPta">PTA / Dev Levy (₦)</label><input id="itemPta" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field"><label for="itemUniform">Uniform / Wear (₦)</label><input id="itemUniform" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field"><label for="itemBus">Transport / Bus (₦)</label><input id="itemBus" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field"><label for="itemBooks">Books &amp; Exam (₦)</label><input id="itemBooks" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field" style="align-self:end">
+              <button id="applyFeeItemizationBtn" type="button" class="secondary btn-sm">Apply itemized total</button>
+            </div>
+          </div>
+        </details>
         <p class="muted" style="grid-column:1/-1;margin:0;font-size:12.5px">Enter only the amount received in this transaction—not the student’s lifetime total. Every payment is saved to the fee ledger with its own date, method and receipt reference. Existing payments remain unchanged.</p>
       </form>
 
@@ -705,6 +841,29 @@
         </form>
       </details>
 
+      <details id="arrearsCarryForwardDetails" class="sf-tool-disclosure sub-section">
+        <summary class="sf-tool-summary">
+          <div>
+            <strong>Carry forward unpaid arrears to next term</strong>
+            <span class="muted">Automatically roll over every unpaid balance from a previous term into the new term's fee ledger.</span>
+          </div>
+          <span class="status">Arrears tool</span>
+        </summary>
+        <div class="sf-csv-body">
+          <div class="grid">
+            <div class="field"><label for="arrearsFromYear">Source academic year</label><input id="arrearsFromYear" maxlength="20" placeholder="2026/2027"></div>
+            <div class="field"><label for="arrearsFromTerm">Source term</label><select id="arrearsFromTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
+            <div class="field"><label for="arrearsToYear">Target academic year</label><input id="arrearsToYear" maxlength="20" placeholder="2026/2027"></div>
+            <div class="field"><label for="arrearsToTerm">Target term</label><select id="arrearsToTerm"><option>First Term</option><option selected>Second Term</option><option>Third Term</option></select></div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:4px">
+            <p id="arrearsPreviewText" class="muted" style="margin:0;font-size:13px">Select source and target terms to preview students with unpaid balances.</p>
+            <button id="runArrearsCarryBtn" type="button" disabled>Carry forward arrears</button>
+          </div>
+          <div id="arrearsCarryStatus" class="message hidden" role="status" style="margin-top:10px"></div>
+        </div>
+      </details>
+
       <div class="sub-section">
         <h3>Student fee ledger</h3>
         <div id="feeAutoFilterNotice" class="message hidden" role="status" style="margin-bottom:12px"></div>
@@ -714,6 +873,7 @@
           <div class="field"><label for="feeFilterTerm">Term</label><select id="feeFilterTerm"><option value="all">All terms</option><option value="First Term">First Term</option><option value="Second Term">Second Term</option><option value="Third Term">Third Term</option></select></div>
           <div class="field"><label for="feeFilterStatus">Payment status</label><select id="feeFilterStatus"><option value="all">All students</option><option value="has_record">With fee records</option><option value="paid">Paid</option><option value="part_payment">Part payment</option><option value="unpaid">Unpaid</option></select></div>
         </div>
+        <div id="feeReminderBar" class="sf-auto-bar hidden" aria-live="polite"></div>
         <div id="feeList" class="list"></div>
         <div class="sub-section">
           <div class="row-tight" style="justify-content:space-between;margin-bottom:10px">
@@ -746,6 +906,7 @@
       </div>
 
       <div id="attMiniAnalytics"></div>
+      <div id="attendanceAlertsPanel" class="sf-auto-alerts hidden" aria-live="polite"></div>
 
       <div id="attendanceRegisterPanel">
         <div class="grid">
@@ -759,6 +920,11 @@
               <select id="registerSavedDateJump" aria-label="Jump to a previously saved attendance date" style="flex:1;min-width:190px">
                 <option value="">Jump to a saved register date…</option>
               </select>
+              <button type="button" class="btn-sm sf-qr-launch-btn" id="openQrScannerBtn" title="Scan student QR badges with camera or barcode scanner">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-3"/><path d="M14 20h6"/></svg>
+                <span>Scan QR badge</span>
+              </button>
+              <button type="button" class="secondary btn-sm" id="openQrBadgesBtn" title="Generate and print unique QR ID badges for this class">Print QR badges</button>
               <button type="button" class="secondary btn-sm" id="allPresent">Mark all present</button>
               <button type="button" class="secondary btn-sm" id="allAbsent">Mark all absent</button>
             </div>
@@ -808,6 +974,8 @@
           <div id="registerSummary" class="status-meta">Choose a class to begin.</div>
           <button id="submitRegister" type="button">Submit attendance</button>
         </div>
+
+        <div id="attendanceAutomationBar" class="sf-auto-bar hidden" aria-live="polite" style="margin-top:14px"></div>
 
         <div id="attendanceHistoryWrap" class="sub-section" style="margin-top:22px">
           <div class="row-tight" style="justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px">
@@ -947,6 +1115,33 @@
           </div>
           <div id="studentCsvStatus" class="message hidden" role="status" style="margin-bottom:12px"></div>
           <div id="studentCsvPreview" class="hidden"></div>
+        </div>
+      </details>
+
+      <details id="classPromotionDetails" class="sf-tool-disclosure sub-section">
+        <summary class="sf-tool-summary">
+          <div>
+            <strong>End-of-year class promotion &amp; graduation</strong>
+            <span class="muted">Move all active students in a class to the next class level, or archive graduating students while preserving all historical attendance, results, and fee records.</span>
+          </div>
+          <span class="status">Admin tool</span>
+        </summary>
+        <div class="sf-csv-body">
+          <div class="grid">
+            <div class="field">
+              <label for="promoteFromClass">Promote students from class</label>
+              <select id="promoteFromClass"><option value="">Choose source class</option></select>
+            </div>
+            <div class="field">
+              <label for="promoteToClass">Destination class or action</label>
+              <select id="promoteToClass"><option value="">Choose destination class</option></select>
+            </div>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-top:4px">
+            <p id="promotePreviewText" class="muted" style="margin:0;font-size:13px">Select a source class and destination to preview affected students.</p>
+            <button id="runClassPromotionBtn" type="button" disabled>Promote class</button>
+          </div>
+          <div id="classPromotionStatus" class="message hidden" role="status" style="margin-top:12px"></div>
         </div>
       </details>
 
@@ -1109,6 +1304,7 @@
             <span id="parentFilteredCount" class="muted" style="font-size:13px"></span>
           </div>
           <div class="row-tight" style="flex-wrap:wrap;gap:8px">
+            <button id="bulkInviteParentsBtn" type="button" class="btn-sm hidden">Invite all ready parents</button>
             <button id="copyParentWhatsappGuideBtn" type="button" class="secondary btn-sm">Copy WhatsApp parent guide</button>
             <button id="exportGuardiansCsvBtn" type="button" class="secondary btn-sm">Export guardians CSV</button>
           </div>
@@ -1161,7 +1357,7 @@
         <h3>Active staff</h3>
         <div id="staffList" class="list"></div>
       </div>
-      <p class="notice">Parent invitations are available to administrators. After the parent accepts, their account is linked to every matching guardian record in this school. Existing parent accounts are linked without creating a duplicate account.</p>
+      <p class="notice"><strong>Zero cost for teachers &amp; parents:</strong> Teachers never pay once invited by your school, and Parent Portal access is 100% free of charge for families. Only the school holds a subscription. After a parent accepts, their account is linked to every matching guardian record in this school.</p>
     </section>
 
     <section id="tab-results" class="panel hidden">
@@ -1185,10 +1381,19 @@
         <h3 style="grid-column:1/-1;margin-bottom:0">Enter or update a subject score</h3>
         <div class="field"><label for="resultStudent">Student</label><select id="resultStudent" required><option value="">Choose a student</option></select></div>
         <div class="field"><label for="resultSubject">Subject</label><input id="resultSubject" maxlength="100" required placeholder="e.g. Mathematics"></div>
-        <div class="field"><label for="resultCaScore">CA score</label><input id="resultCaScore" type="number" min="0" step="0.01" value="0" required></div>
+        <div class="field"><label for="resultCa1Score">CA 1 (optional)</label><input id="resultCa1Score" type="number" min="0" step="0.01" placeholder="e.g. 15"></div>
+        <div class="field"><label for="resultCa2Score">CA 2 (optional)</label><input id="resultCa2Score" type="number" min="0" step="0.01" placeholder="e.g. 15"></div>
+        <div class="field"><label for="resultCaScore">Total CA score</label><input id="resultCaScore" type="number" min="0" step="0.01" value="0" required></div>
         <div class="field"><label for="resultCaMax">CA maximum</label><input id="resultCaMax" type="number" min="0.01" step="0.01" value="20" required></div>
         <div class="field"><label for="resultExamScore">Exam score</label><input id="resultExamScore" type="number" min="0" step="0.01" value="0" required></div>
         <div class="field"><label for="resultExamMax">Exam maximum</label><input id="resultExamMax" type="number" min="0.01" step="0.01" value="80" required></div>
+        <div class="row-tight" style="grid-column:1/-1;flex-wrap:wrap;gap:8px;margin-top:-4px">
+          <span class="muted" style="font-size:12px">Quick split:</span>
+          <button id="presetSplit4060" type="button" class="secondary btn-sm">40 / 60 (Nigerian Standard)</button>
+          <button id="presetSplit3070" type="button" class="secondary btn-sm">30 / 70</button>
+          <button id="presetSplit2080" type="button" class="secondary btn-sm">20 / 80</button>
+          <button id="autoSuggestSubjectRemarkBtn" type="button" class="secondary btn-sm">Auto-suggest remark</button>
+        </div>
         <div class="field" style="grid-column:1/-1">
           <label for="resultRemarks">Teacher's remark (optional)</label>
           <div class="input-with-mic">
@@ -1201,8 +1406,98 @@
           <button type="submit">Save subject result</button>
           <button id="clearResultForm" class="secondary" type="button">Clear form</button>
         </div>
-        <p class="notice" style="grid-column:1/-1;margin:0">The total, percentage and grade are calculated automatically. Default grade bands: A 70%+, B 60%+, C 50%+, D 45%+, E 40%+, F below 40%.</p>
+        <p class="notice" style="grid-column:1/-1;margin:0">Enter CA 1 &amp; CA 2 to auto-sum into Total CA, or type Total CA directly. Default grade bands: A 70%+, B 60%+, C 50%+, D 45%+, E 40%+, F below 40%.</p>
       </form>
+
+      <details id="bulkResultsImportDetails" class="sf-tool-disclosure sub-section">
+        <summary class="sf-tool-summary">
+          <div>
+            <strong>Bulk import subject scores (CSV)</strong>
+            <span class="muted">Download a pre-filled class roster spreadsheet, type CA &amp; Exam scores in Excel or Google Sheets, and upload all scores at once.</span>
+          </div>
+          <span class="status">Spreadsheet tool</span>
+        </summary>
+        <div class="sf-csv-body">
+          <div class="grid three">
+            <div class="field"><label for="bulkResultSubject">Subject name (fallback if omitted in CSV)</label><input id="bulkResultSubject" maxlength="100" placeholder="e.g. Mathematics"></div>
+            <div class="field"><label for="bulkResultCaMax">CA maximum</label><input id="bulkResultCaMax" type="number" min="0.01" step="0.01" value="20"></div>
+            <div class="field"><label for="bulkResultExamMax">Exam maximum</label><input id="bulkResultExamMax" type="number" min="0.01" step="0.01" value="80"></div>
+          </div>
+          <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+            <p class="muted" style="margin:0;font-size:13px">Columns: <code>student_code</code>, <code>full_name</code>, <code>ca_score</code>, <code>exam_score</code>, <code>remarks</code> (optional: <code>subject</code>, <code>ca_max</code>, <code>exam_max</code>).</p>
+            <button id="downloadResultsCsvTemplate" type="button" class="secondary btn-sm">Download pre-filled class CSV</button>
+          </div>
+          <div class="field">
+            <label for="resultsCsvFile">Upload filled CSV file</label>
+            <input id="resultsCsvFile" type="file" accept=".csv,text/csv">
+          </div>
+          <div class="field">
+            <label for="resultsCsvPaste">Or paste CSV rows directly</label>
+            <textarea id="resultsCsvPaste" rows="4" placeholder="student_code,full_name,ca_score,exam_score,remarks&#10;SF-2026-101,Adaeze Okafor,18,68,Excellent progress"></textarea>
+          </div>
+          <div class="row-tight" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <button id="previewResultsCsvBtn" type="button" class="secondary">Validate &amp; preview scores</button>
+            <button id="runResultsCsvImport" type="button" disabled>Import valid scores</button>
+            <button id="clearResultsCsvBtn" type="button" class="secondary">Clear</button>
+          </div>
+          <div id="resultsCsvStatus" class="message hidden" role="status" style="margin-bottom:10px"></div>
+          <div id="resultsCsvPreview" class="hidden"></div>
+        </div>
+      </details>
+
+      <div class="sub-section">
+        <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div>
+            <h3 style="margin:0">Class broadsheet (all subjects &amp; positions)</h3>
+            <small class="muted">Full class score matrix with totals, term averages, grades, and automatic class ranking.</small>
+          </div>
+          <div class="row-tight" style="flex-wrap:wrap;gap:6px">
+            <button id="exportBroadsheetCsvBtn" type="button" class="secondary btn-sm">Export Broadsheet CSV</button>
+            <button id="printBroadsheetBtn" type="button" class="secondary btn-sm">Print / PDF Broadsheet</button>
+          </div>
+        </div>
+        <div id="classBroadsheetWrap" class="report-table-wrap"><p class="muted">Select a class with saved results to view its broadsheet.</p></div>
+      </div>
+
+      <details id="affectiveRatingsDetails" class="sf-tool-disclosure sub-section">
+        <summary class="sf-tool-summary">
+          <div>
+            <strong>Affective &amp; Psychomotor ratings + Term remarks</strong>
+            <span class="muted">Rate student character &amp; skills (1–5) and generate Teacher &amp; Principal comments for Nigerian report cards.</span>
+          </div>
+          <span class="status">Report card domains</span>
+        </summary>
+        <div class="sf-csv-body">
+          <form id="affectiveRatingForm">
+            <div class="grid">
+              <div class="field">
+                <label for="affStudent">Student</label>
+                <select id="affStudent" required><option value="">Choose a student</option></select>
+              </div>
+              <div class="field" style="align-self:end">
+                <button id="autoSuggestTermRemarksBtn" type="button" class="secondary">Auto-suggest Teacher &amp; Principal remarks</button>
+              </div>
+            </div>
+            <div class="sf-domain-grid">
+              <div class="field"><label for="affPunctuality">Punctuality (1–5)</label><select id="affPunctuality"><option value="5">5 · Excellent</option><option value="4" selected>4 · Very Good</option><option value="3">3 · Good</option><option value="2">2 · Fair</option><option value="1">1 · Needs Improvement</option></select></div>
+              <div class="field"><label for="affNeatness">Neatness (1–5)</label><select id="affNeatness"><option value="5">5 · Excellent</option><option value="4" selected>4 · Very Good</option><option value="3">3 · Good</option><option value="2">2 · Fair</option><option value="1">1 · Needs Improvement</option></select></div>
+              <div class="field"><label for="affPoliteness">Politeness (1–5)</label><select id="affPoliteness"><option value="5">5 · Excellent</option><option value="4" selected>4 · Very Good</option><option value="3">3 · Good</option><option value="2">2 · Fair</option><option value="1">1 · Needs Improvement</option></select></div>
+              <div class="field"><label for="affHonesty">Honesty (1–5)</label><select id="affHonesty"><option value="5">5 · Excellent</option><option value="4" selected>4 · Very Good</option><option value="3">3 · Good</option><option value="2">2 · Fair</option><option value="1">1 · Needs Improvement</option></select></div>
+              <div class="field"><label for="affAttentiveness">Attentiveness (1–5)</label><select id="affAttentiveness"><option value="5">5 · Excellent</option><option value="4" selected>4 · Very Good</option><option value="3">3 · Good</option><option value="2">2 · Fair</option><option value="1">1 · Needs Improvement</option></select></div>
+              <div class="field"><label for="affHandwriting">Handwriting (1–5)</label><select id="affHandwriting"><option value="5">5 · Excellent</option><option value="4" selected>4 · Very Good</option><option value="3">3 · Good</option><option value="2">2 · Fair</option><option value="1">1 · Needs Improvement</option></select></div>
+              <div class="field"><label for="affSports">Sports &amp; Games (1–5)</label><select id="affSports"><option value="5">5 · Excellent</option><option value="4" selected>4 · Very Good</option><option value="3">3 · Good</option><option value="2">2 · Fair</option><option value="1">1 · Needs Improvement</option></select></div>
+            </div>
+            <div class="grid" style="margin-top:10px">
+              <div class="field"><label for="affTeacherComment">Class Teacher's Term Remark</label><input id="affTeacherComment" maxlength="260" placeholder="e.g. An attentive and hardworking student. Keep up the great effort."></div>
+              <div class="field"><label for="affPrincipalComment">Principal / Headteacher's Comment</label><input id="affPrincipalComment" maxlength="260" placeholder="e.g. Commendable performance this term. Promoted to the next class."></div>
+            </div>
+            <div class="row-tight" style="flex-wrap:wrap;gap:8px">
+              <button type="submit">Save affective &amp; term remarks</button>
+              <span id="affectiveStatus" class="muted" style="font-size:13px"></span>
+            </div>
+          </form>
+        </div>
+      </details>
 
       <div class="sub-section">
         <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
@@ -1283,6 +1578,8 @@
           <div class="sf-rc-toggles">
             <label class="sf-check-label" for="rcShowBreakdown"><input id="rcShowBreakdown" type="checkbox" checked><span>Show CA &amp; Exam breakdown</span></label>
             <label class="sf-check-label" for="rcShowClassStats"><input id="rcShowClassStats" type="checkbox" checked><span>Show class position &amp; class average</span></label>
+            <label class="sf-check-label" for="rcShowCumulative"><input id="rcShowCumulative" type="checkbox" checked><span>Show 3-term cumulative annual summary</span></label>
+            <label class="sf-check-label" for="rcShowAffective"><input id="rcShowAffective" type="checkbox" checked><span>Show Affective &amp; Psychomotor ratings</span></label>
             <label class="sf-check-label" for="rcShowAttendance"><input id="rcShowAttendance" type="checkbox" checked><span>Show attendance summary</span></label>
             <label class="sf-check-label" for="rcShowRemarks"><input id="rcShowRemarks" type="checkbox" checked><span>Show teacher subject remarks</span></label>
             <label class="sf-check-label" for="rcShowPrincipalBox"><input id="rcShowPrincipalBox" type="checkbox" checked><span>Show Principal comment &amp; stamp box</span></label>
@@ -1310,8 +1607,54 @@
         <div class="row-tight" style="flex-wrap:wrap;gap:8px">
           <button id="generateCard" type="button">Generate report card</button>
           <button id="printReportCard" type="button" class="secondary hidden">Print / Save as PDF</button>
+          <button id="printAllClassCardsBtn" type="button" class="secondary">Print / PDF all class report cards</button>
         </div>
         <div id="reportCardPreview" style="margin-top:18px"></div>
+      </div>
+    </section>
+
+    <section id="tab-academics" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Class timetable &amp; homework board</h2>
+          <p class="muted">Publish each class's Monday–Friday timetable and post homework assignments with due dates. Parents view their children's schedule and homework automatically in the free Parent Portal.</p>
+        </div>
+        <div class="row-tight">
+          <select id="acadClassSelect" aria-label="Choose class for timetable and homework" style="min-width:180px">
+            <option value="">Choose a class</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="sub-section">
+        <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <h3 style="margin:0">Weekly class timetable (Monday–Friday)</h3>
+          <span id="acadTimetableCount" class="status">0 periods</span>
+        </div>
+        <form id="timetableForm" class="grid">
+          <div class="field"><label for="ttDay">Day</label><select id="ttDay"><option>Monday</option><option>Tuesday</option><option>Wednesday</option><option>Thursday</option><option>Friday</option></select></div>
+          <div class="field"><label for="ttStart">Start time</label><input id="ttStart" type="time" value="08:00" required></div>
+          <div class="field"><label for="ttEnd">End time</label><input id="ttEnd" type="time" value="08:45" required></div>
+          <div class="field"><label for="ttSubject">Subject / Activity</label><input id="ttSubject" required maxlength="100" placeholder="e.g. Mathematics"></div>
+          <div class="field"><label for="ttTeacher">Teacher name (optional)</label><input id="ttTeacher" maxlength="120" placeholder="e.g. Mr. Adeyemi"></div>
+          <div class="field" style="align-self:end"><button type="submit">Add period</button></div>
+        </form>
+        <div id="acadTimetableBoard" class="sf-timetable-grid" style="margin-top:14px"><p class="muted">Choose a class to view or build its weekly timetable.</p></div>
+      </div>
+
+      <div class="sub-section">
+        <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <h3 style="margin:0">Homework &amp; classwork board</h3>
+          <span id="acadHomeworkCount" class="status">0 assignments</span>
+        </div>
+        <form id="homeworkForm" class="grid">
+          <div class="field"><label for="hwSubject">Subject</label><input id="hwSubject" required maxlength="100" placeholder="e.g. English Language"></div>
+          <div class="field"><label for="hwTitle">Assignment title</label><input id="hwTitle" required maxlength="160" placeholder="e.g. Comprehension Exercise Unit 4"></div>
+          <div class="field"><label for="hwDueDate">Due date</label><input id="hwDueDate" type="date" required></div>
+          <div class="field" style="grid-column:1/-1"><label for="hwInstructions">Instructions / page numbers (optional)</label><textarea id="hwInstructions" rows="2" maxlength="800" placeholder="Read passage on page 42 and answer questions 1–6 in your notebook."></textarea></div>
+          <div class="field" style="grid-column:1/-1;margin-bottom:0"><button type="submit">Post homework to class</button></div>
+        </form>
+        <div id="acadHomeworkList" class="list" style="margin-top:14px"><p class="muted">No homework posted for this class yet.</p></div>
       </div>
     </section>
 
@@ -1516,8 +1859,8 @@
       <div id="billingStatusSummary" class="sf-bill-summary-strip" aria-live="polite"></div>
 
       <div class="sf-bill-policy-note">
-        <strong>Access &amp; renewal terms:</strong>
-        <span>Every new school starts with a <strong>14-day free trial</strong> (access pauses immediately on day 15 if unpaid). <strong>Monthly (₦10,000/month)</strong> includes a <strong>5-day grace period</strong> after expiry; <strong>Annual Premium (₦70,000/year)</strong> includes a <strong>10-day grace period</strong> after expiry.</span>
+        <strong>Schools-only billing &amp; renewal terms:</strong>
+        <span><strong>Only schools pay</strong> — Parents access the Parent Portal <strong>100% free of charge</strong>, and invited teachers <strong>never pay</strong> once invited by their school. Every new school starts with a <strong>14-day free trial</strong> (access pauses immediately on day 15 if unpaid). <strong>Monthly (₦10,000/month)</strong> includes a <strong>5-day grace period</strong> after expiry; <strong>Annual Premium (₦70,000/year)</strong> includes a <strong>10-day grace period</strong> after expiry.</span>
       </div>
 
       <div id="billingAdminControls">
@@ -1582,6 +1925,10 @@
                 <input id="billingVerifyRefInput" type="text" placeholder="Already paid? Enter Paystack ref…" aria-label="Paystack payment reference" maxlength="100">
                 <button id="billingVerifyRefBtn" type="button" class="secondary btn-sm">Verify reference</button>
               </div>
+            </div>
+            <div id="billingWebhookHint" class="sf-webhook-hint hidden">
+              <span><strong>Auto-activation webhook (free):</strong> Set Paystack Webhook URL to <code id="billingWebhookUrlText"></code> so subscriptions activate automatically even if a browser closes after payment.</span>
+              <button id="copyBillingWebhookBtn" type="button" class="secondary btn-sm">Copy URL</button>
             </div>
           </div>
 
@@ -1776,6 +2123,105 @@
       <div class="sf-modal-foot sf-debug-foot">
         <button id="printFeeReceiptBtn" type="button">Print / Save PDF</button>
         <button type="button" class="secondary" data-receipt-close>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- QR Code Attendance Scanner Modal -->
+  <div id="qrScannerBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="qrScannerModal" class="sf-modal sf-qr-modal" role="dialog" aria-modal="true" aria-labelledby="qrScannerTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="qrScannerTitle">QR badge attendance scanner</h2>
+          <p class="muted" id="qrScannerSub">Point your camera at a student's unique QR badge to mark them immediately.</p>
+        </div>
+        <button id="closeQrScannerBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close QR scanner">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="sf-qr-modal-body">
+        <div class="sf-qr-top-meta">
+          <div id="qrScannerContext" class="sf-qr-context">Class · Date</div>
+          <div class="sf-seg-control sf-qr-mode-seg" role="group" aria-label="Mark scanned students as">
+            <button type="button" class="sf-seg-btn is-active" data-qr-status="present" aria-pressed="true">Mark Present</button>
+            <button type="button" class="sf-seg-btn" data-qr-status="late" aria-pressed="false">Mark Late</button>
+          </div>
+        </div>
+
+        <div class="sf-qr-layout">
+          <div class="sf-qr-camera-col">
+            <div id="qrViewport" class="sf-qr-viewport">
+              <video id="qrVideo" playsinline muted></video>
+              <div class="sf-qr-reticle" aria-hidden="true">
+                <span class="sf-qr-corner tl"></span>
+                <span class="sf-qr-corner tr"></span>
+                <span class="sf-qr-corner bl"></span>
+                <span class="sf-qr-corner br"></span>
+                <span class="sf-qr-scanline"></span>
+              </div>
+              <div id="qrCameraOverlay" class="sf-qr-overlay">
+                <p id="qrCameraStateText">Starting camera…</p>
+              </div>
+            </div>
+
+            <div class="sf-qr-controls-row">
+              <button type="button" id="qrToggleCamBtn" class="secondary btn-sm">Pause camera</button>
+              <button type="button" id="qrSwitchCamBtn" class="secondary btn-sm">Switch camera</button>
+              <label class="secondary btn-sm sf-qr-file-btn" for="qrPhotoFileInput">
+                <span>Scan from photo</span>
+                <input id="qrPhotoFileInput" type="file" accept="image/*" capture="environment" class="sr-only">
+              </label>
+              <button type="button" id="qrSoundToggleBtn" class="secondary btn-sm" aria-pressed="true" title="Toggle scan confirmation chime">Sound: On</button>
+            </div>
+
+            <form id="qrManualCodeForm" class="sf-qr-manual-form">
+              <label for="qrManualCodeInput" class="sr-only">Scan with USB scanner or enter student badge code / admission number</label>
+              <input id="qrManualCodeInput" type="text" autocomplete="off" placeholder="USB barcode scanner or type Admission ID / SF1 badge code…">
+              <button type="submit" class="btn-sm">Mark</button>
+            </form>
+          </div>
+
+          <div class="sf-qr-feed-col">
+            <div class="sf-qr-progress-row">
+              <strong id="qrMarkedProgress">0 / 0 marked</strong>
+              <button type="button" id="qrOpenBadgesFromScannerBtn" class="link-action">View &amp; print class badges →</button>
+            </div>
+            <div id="qrLastScanBanner" class="sf-qr-last-scan hidden" role="status" aria-live="polite"></div>
+            <div class="sf-qr-log-head">
+              <span>Scanned this session</span>
+              <span id="qrSessionCount" class="muted">0 scanned</span>
+            </div>
+            <div id="qrScanLog" class="sf-qr-log-list">
+              <p class="muted" style="margin:0;font-size:13px">No badges scanned yet. Hold a student's SchoolFlow QR badge in front of the camera or enter their admission ID.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sf-modal-foot sf-debug-foot">
+        <span class="muted" style="font-size:12.5px;margin-right:auto">Works offline too — scanned marks queue locally when connection drops.</span>
+        <button type="button" id="qrDoneBtn">Done scanning</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Printable Student QR Badges Modal -->
+  <div id="qrBadgesBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="qrBadgesModal" class="sf-modal sf-qr-badges-modal" role="dialog" aria-modal="true" aria-labelledby="qrBadgesTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="qrBadgesTitle">Class student QR badges</h2>
+          <p class="muted" id="qrBadgesSub">Each student has a unique scannable SchoolFlow badge. Print and laminate at zero cost.</p>
+        </div>
+        <button id="closeQrBadgesBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close QR badges">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div id="qrBadgesGrid" class="sf-qr-badges-grid"></div>
+      <div class="sf-modal-foot sf-debug-foot">
+        <button id="printQrBadgesBtn" type="button">Print / Save PDF badges</button>
+        <button type="button" class="secondary" data-qr-badges-close>Close</button>
       </div>
     </div>
   </div>

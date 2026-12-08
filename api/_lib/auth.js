@@ -127,32 +127,51 @@ export async function authenticateSupabaseRequest(req) {
     const rows = await profileRes.json().catch(() => []);
     const profile = Array.isArray(rows) ? rows[0] : null;
     if (profile && STAFF_ROLES.has(String(profile.role || "").toLowerCase())) {
-      // Memberships are the new multi-organisation identity layer. Keep schoolId
-      // as the legacy default until each API route accepts a validated workspace.
+      // Resolve all memberships and the session-selected school using the caller JWT.
+      // The legacy profile remains a fallback for clients that have not selected a workspace.
       let memberships = [];
+      let activeSchoolId = profile.school_id || null;
+      let activeRole = String(profile.role || "").toLowerCase();
       try {
-        const membershipsRes = await fetch(
-          `${url}/rest/v1/rpc/schoolflow_my_school_memberships`,
-          {
+        const [membershipsRes, schoolRes, roleRes] = await Promise.all([
+          fetch(`${url}/rest/v1/rpc/schoolflow_my_school_memberships`, {
             method: "POST",
             headers: { ...authHeaders, "Content-Type": "application/json" },
             body: "{}",
-          }
-        );
+          }),
+          fetch(`${url}/rest/v1/rpc/schoolflow_my_school_id`, {
+            method: "POST",
+            headers: { ...authHeaders, "Content-Type": "application/json" },
+            body: "{}",
+          }),
+          fetch(`${url}/rest/v1/rpc/schoolflow_my_role`, {
+            method: "POST",
+            headers: { ...authHeaders, "Content-Type": "application/json" },
+            body: "{}",
+          }),
+        ]);
         if (membershipsRes.ok) {
           const membershipRows = await membershipsRes.json().catch(() => []);
           memberships = Array.isArray(membershipRows) ? membershipRows : [];
         }
+        if (schoolRes.ok) {
+          const resolvedSchoolId = await schoolRes.json().catch(() => null);
+          if (typeof resolvedSchoolId === "string" && resolvedSchoolId) activeSchoolId = resolvedSchoolId;
+        }
+        if (roleRes.ok) {
+          const resolvedRole = await roleRes.json().catch(() => null);
+          if (typeof resolvedRole === "string" && resolvedRole) activeRole = resolvedRole;
+        }
       } catch {
-        // Preserve legacy portal availability if membership enrichment is unavailable.
+        // Keep legacy auth available if optional workspace resolution is unavailable.
       }
 
       return {
         userId,
         email: user.email || "",
         portal: "staff",
-        role: String(profile.role).toLowerCase(),
-        schoolId: profile.school_id || null,
+        role: activeRole,
+        schoolId: activeSchoolId,
         fullName: profile.full_name || "",
         memberships,
       };

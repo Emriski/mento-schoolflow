@@ -16,6 +16,12 @@ import {
   handleBillingStatusRequest,
   handleBillingVerifyRequest,
 } from "./api/_lib/billing.js";
+import { handleAcademicsBoardRequest } from "./api/_lib/academics-board.js";
+import { handleFeeTransferProofRequest } from "./api/_lib/fees-proof.js";
+import {
+  handlePublicApplyRequest,
+  handlePublicSchoolInfoRequest,
+} from "./api/_lib/public-admissions.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "dist");
@@ -118,6 +124,18 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/billing/approve") {
       return await handleBankTransferApproveRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/academics/board") {
+      return await handleAcademicsBoardRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/fees/transfer-proof") {
+      return await handleFeeTransferProofRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/admissions/public-school") {
+      return await handlePublicSchoolInfoRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/admissions/public-apply") {
+      return await handlePublicApplyRequest(req, res);
     }
     return sendJson(res, 404, { error: "API route not found." });
   }

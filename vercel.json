@@ -1,5 +1,11 @@
 {
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
-  "framework": null
+  "framework": null,
+  "rewrites": [
+    { "source": "/api/academics/board", "destination": "/api/roadmap?route=academics" },
+    { "source": "/api/fees/transfer-proof", "destination": "/api/roadmap?route=fee-proof" },
+    { "source": "/api/admissions/public-school", "destination": "/api/roadmap?route=public-school" },
+    { "source": "/api/admissions/public-apply", "destination": "/api/roadmap?route=public-apply" }
+  ]
 }

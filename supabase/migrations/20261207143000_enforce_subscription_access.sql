@@ -259,6 +259,27 @@ BEGIN
     school_id_value := NULLIF(row_data ->> 'school_id', '')::uuid;
   END IF;
 
+  -- Permit only genuine nested DELETE cascades whose owning school/parent row
+  -- has already been removed. The parent row's own trigger has checked access.
+  -- Never bypass nested INSERTs or UPDATEs, or deletes while the school remains.
+  IF TG_OP = 'DELETE' AND pg_trigger_depth() > 1 THEN
+    IF school_id_value IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM public.schools sc WHERE sc.id = school_id_value
+       ) THEN
+      RETURN OLD;
+    END IF;
+
+    IF school_id_value IS NULL
+       AND TG_TABLE_NAME IN (
+         'attendance_records',
+         'school_messages',
+         'school_conversation_participants'
+       ) THEN
+      RETURN OLD;
+    END IF;
+  END IF;
+
   IF TG_OP = 'UPDATE' THEN
     old_row_data := to_jsonb(OLD);
     IF TG_TABLE_NAME = 'schools' THEN

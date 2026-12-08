@@ -345,7 +345,7 @@ async function activatePaidSubscription(req, { schoolId, planCode, paymentMethod
     !result?.subscription ||
     result.subscription.school_id !== schoolId ||
     result.subscription.last_payment_reference !== reference ||
-    result.subscription.status !== "active" ||
+    (!result.already_activated && result.subscription.status !== "active") ||
     !result?.payment ||
     result.payment.reference !== reference ||
     result.payment.status !== "verified"

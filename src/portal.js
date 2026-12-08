@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { schoolFlowSupabaseClientOptions } from "./supabase-preview-guard.js";
 import { createAudioRecorder, attachMicDictationButton, mountGeminiAssistant, setAiAuthTokenProvider, fetchFeatureFlags } from "./ai-helpers.js";
 import { mountPwaInstallPrompt } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
@@ -52,7 +53,7 @@ const configuredSupabaseUrl=typeof __SCHOOLFLOW_SUPABASE_URL__==='string'?__SCHO
 const configuredSupabaseAnonKey=typeof __SCHOOLFLOW_SUPABASE_ANON_KEY__==='string'?__SCHOOLFLOW_SUPABASE_ANON_KEY__.trim():'';
 const SUPABASE_URL=configuredSupabaseUrl||(isProductionHost?'https://rkwcfkkckfitcgvstekr.supabase.co':'https://jzrxzbejnudzkhbjyxai.supabase.co');
 const SUPABASE_PUBLISHABLE_KEY=configuredSupabaseAnonKey||(isProductionHost?'sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC':'sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o');
-const db=createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY);
+const db=createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,schoolFlowSupabaseClientOptions(SUPABASE_URL));
 const getStaffAccessToken=async()=>{const {data}=await db.auth.getSession();return data?.session?.access_token||null};
 setAiAuthTokenProvider(getStaffAccessToken);
 setMapsAuthTokenProvider(getStaffAccessToken);

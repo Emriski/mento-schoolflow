@@ -5,6 +5,7 @@ import path from "node:path";
 await rm("dist", { recursive: true, force: true });
 await mkdir("dist/assets", { recursive: true });
 const buildEnvironment = JSON.stringify(process.env.VERCEL_ENV || "development");
+const buildReadOnlyPreview = process.env.SCHOOLFLOW_READ_ONLY_PREVIEW === "true";
 const rawSupabaseUrl = (
   process.env.NEXT_PUBLIC_SUPABASE_URL ||
   process.env.VITE_SUPABASE_URL ||
@@ -51,6 +52,7 @@ const commonBuildOptions = {
   minify: true,
   define: {
     __SCHOOLFLOW_ENV__: buildEnvironment,
+    __SCHOOLFLOW_READ_ONLY_PREVIEW__: JSON.stringify(buildReadOnlyPreview),
     __SCHOOLFLOW_SUPABASE_URL__: buildSupabaseUrl,
     __SCHOOLFLOW_SUPABASE_ANON_KEY__: buildSupabaseAnonKey,
   }

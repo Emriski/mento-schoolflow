@@ -173,3 +173,38 @@ Because Staging is currently empty, a Staging bootstrap smoke test can use synth
 This document is an architecture design only. No database DDL, RLS changes, user data changes, application runtime changes, secrets, deployment, merge or Production operation are authorized by this document.
 
 Implementation must remain on `fix/billing-persistence-fail-closed` and `schoolflow-staging`. Any Production, `main`, or Vercel operation requires separate explicit approval.
+
+
+## 11. Phase 1 implementation update — 8 December 2026
+
+The following additive changes have now been applied to the Staging database and committed to the authorised feature branch:
+
+- Added `organizations`, `organization_memberships`, and `school_memberships`.
+- Added `schools.organization_id`; existing school IDs and school-owned records are retained.
+- Backfilled each existing school as its own independent-school organisation and copied existing staff/creator access into membership rows.
+- Added RLS to organisation, membership, and active-workspace tables.
+- Added caller-bound membership predicates and a membership listing RPC.
+- Added independent-school onboarding that creates an organisation, school unit, owner membership, and school membership atomically.
+- Added school-group onboarding and an organisation-admin-only add-campus RPC.
+- Updated invite acceptance so an existing user profile can gain an additional school and organisation membership without overwriting the legacy profile.
+- Added session-scoped active-school context and a secure workspace-switch RPC.
+- Updated the legacy `schoolflow_my_school_id()` and `schoolflow_my_role()` helpers to resolve the selected, membership-validated school.
+- Updated subscription access checks to recognise valid memberships while preserving the existing fail-closed subscription period check.
+- Updated server authentication to resolve the active school/role and expose the caller's memberships.
+- Added a staff-portal organisation/campus selector and independent-school vs school-group onboarding choice.
+
+### Staging verification performed
+
+- Confirmed RLS is enabled on all four new tables.
+- Confirmed anonymous users cannot execute the new membership/onboarding/context RPCs.
+- Transactional smoke tests verified school-group creation, adding a second campus, selecting the second campus, and role resolution.
+- Transactional invite test verified one user can retain a legacy profile in one independent school and accept an invitation into a second organisation without overwriting that profile.
+- Transactional isolation test verified a different authenticated user sees zero memberships and cannot enumerate the test organisation.
+- Test records were rolled back; Staging remains without persistent school, profile, class, or student test data.
+- No critical Supabase security findings were reported after the changes.
+
+### Remaining rollout limitation
+
+The staff-portal code and database context are now wired for workspace switching, but a full browser-based end-to-end test with real school users has not been run. Staging has no populated school dataset, and the GitHub repository did not report an automated workflow run for the latest branch commit. Existing Supabase warnings remain for intentionally callable SECURITY DEFINER RPCs and the pre-existing leaked-password-protection setting; these need a separate security review.
+
+The current subscription tables remain school-scoped. Consolidated organisation billing is deliberately deferred to its own reviewed phase. Production, `main`, and Vercel have not been changed.

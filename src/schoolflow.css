@@ -2769,7 +2769,7 @@ body.sidebar-collapsed .sf-sidebar button.sidebar-quick-add-btn {
 /* Quick Actions Grid — Reference 6-Tile Centered Pastel Squares */
 .quick-actions-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
   gap: 14px;
 }
 

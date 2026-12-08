@@ -181,7 +181,18 @@
     <p class="muted">This account has no SchoolFlow profile yet. Use this only for the first administrator of a new school. Invited staff should sign out and sign up with their invitation email.</p>
     <form id="setupForm" class="grid">
       <div class="field">
-        <label for="schoolName">School name</label>
+        <label for="setupOrganizationType">Organisation structure</label>
+        <select id="setupOrganizationType">
+          <option value="independent_school">Independent school</option>
+          <option value="school_group">School group with multiple campuses</option>
+        </select>
+      </div>
+      <div class="field hidden" id="organizationNameWrap">
+        <label for="organizationName">School group / organisation name</label>
+        <input id="organizationName" placeholder="e.g. Greenfield Education Group">
+      </div>
+      <div class="field">
+        <label for="schoolName">School / first campus name</label>
         <input id="schoolName" required placeholder="e.g. Greenfield Academy">
       </div>
       <div class="field">

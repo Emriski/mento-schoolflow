@@ -1,4 +1,4 @@
-const CACHE_NAME = "schoolflow-shell-v2";
+const CACHE_NAME = "schoolflow-shell-v3";
 const PRECACHE_URLS = [
   "/portal.html",
   "/parent.html",
@@ -10,7 +10,8 @@ const PRECACHE_URLS = [
   "/apple-touch-icon.png",
   "/assets/schoolflow.css",
   "/assets/portal.js",
-  "/assets/parent.js"
+  "/assets/parent.js",
+  "/assets/apply.js"
 ];
 
 self.addEventListener("install", (event) => {

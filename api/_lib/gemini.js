@@ -32,17 +32,12 @@ function isFeatureEnabled(envName, defaultValue = false) {
   );
 }
 
-function isAiChatEnabled() {
-  return !isFeatureEnabled("DISABLE_AI_CHAT", false);
-}
-
 export function getFeatureFlagsStatus() {
   const hasGeminiKey = Boolean(String(process.env.GEMINI_API_KEY || "").trim());
   const hasMapsKey = Boolean(getMapsApiKey());
-  const aiChatEnabled = isAiChatEnabled();
   return {
-    aiChat: aiChatEnabled,
-    aiChatReady: aiChatEnabled && hasGeminiKey,
+    aiChat: true,
+    aiChatReady: hasGeminiKey,
     aiTranscribe: isFeatureEnabled("FEATURE_AI_TRANSCRIBE", false) && hasGeminiKey,
     maps: isFeatureEnabled("FEATURE_MAPS", false) && hasMapsKey,
   };
@@ -445,10 +440,6 @@ export async function handleChatRequest(req, res) {
     return sendJson(res, 405, { error: "Method not allowed." });
   }
   try {
-    if (!isAiChatEnabled()) {
-      return sendJson(res, 503, { error: "SchoolFlow Assistant is currently disabled." });
-    }
-
     const clientIp = getClientIp(req);
     const hasAuthHeader = Boolean(String(req.headers.authorization || "").trim());
     let auth = null;

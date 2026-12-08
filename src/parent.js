@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { schoolFlowSupabaseClientOptions } from "./supabase-preview-guard.js";
 import { attachMicDictationButton, mountGeminiAssistant, setAiAuthTokenProvider, fetchFeatureFlags } from "./ai-helpers.js";
 import { mountPwaInstallPrompt } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
@@ -27,7 +28,7 @@ const PROD_HOSTS=['mento-schoolflow.vercel.app','mento-schoolflow-mento-solution
 const isProductionHost=__SCHOOLFLOW_ENV__==='production'||(__SCHOOLFLOW_ENV__!=='preview'&&PROD_HOSTS.includes(window.location.hostname));
 const SUPABASE_URL=__SCHOOLFLOW_SUPABASE_URL__||(isProductionHost?'https://rkwcfkkckfitcgvstekr.supabase.co':'https://jzrxzbejnudzkhbjyxai.supabase.co');
 const SUPABASE_PUBLISHABLE_KEY=__SCHOOLFLOW_SUPABASE_ANON_KEY__||(isProductionHost?'sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC':'sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o');
-const db=createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{auth:{storageKey:'schoolflow-parent-auth-token'}});
+const db=createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{...schoolFlowSupabaseClientOptions(SUPABASE_URL),auth:{storageKey:'schoolflow-parent-auth-token'}});
 const getSessionAccessToken=async()=>{const {data:{session}}=await db.auth.getSession();return session?.access_token||''};
 setAiAuthTokenProvider(getSessionAccessToken);
 setMapsAuthTokenProvider(getSessionAccessToken);

@@ -29,6 +29,16 @@ function isMissingTableError(status, text) {
   return s.includes("PGRST205") || s.includes("42P01") || s.includes("Could not find the table");
 }
 
+function isRlsOrPermissionError(status, text) {
+  if (status === 401 || status === 403) return true;
+  const s = String(text || "").toLowerCase();
+  return s.includes("42501") || s.includes("row-level security") || s.includes("permission denied");
+}
+
+function shouldFallbackFromDbError(status, text) {
+  return isMissingTableError(status, text) || isRlsOrPermissionError(status, text);
+}
+
 function buildHeaders(req, { useServiceRole = false } = {}) {
   const { url, anonKey } = getSupabaseServerConfig(req);
   const serviceKey = getServiceRoleKey();
@@ -100,7 +110,7 @@ async function fetchAnnouncementsForSchool(req, auth, { includeAllForAdmin = fal
   const res = await fetch(endpoint, { headers });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    if (isMissingTableError(res.status, errText)) {
+    if (shouldFallbackFromDbError(res.status, errText)) {
       const mem = getFallbackList(auth.schoolId);
       return {
         storage: "preview_fallback",
@@ -249,7 +259,7 @@ export async function handleAnnouncementsRequest(req, res) {
 
     if (!insertRes.ok) {
       const errText = await insertRes.text().catch(() => "");
-      if (isMissingTableError(insertRes.status, errText)) {
+      if (shouldFallbackFromDbError(insertRes.status, errText)) {
         const memRow = {
           id: crypto.randomUUID(),
           ...row,
@@ -286,7 +296,7 @@ export async function handleAnnouncementsRequest(req, res) {
 
     if (!patchRes.ok) {
       const errText = await patchRes.text().catch(() => "");
-      if (isMissingTableError(patchRes.status, errText)) {
+      if (shouldFallbackFromDbError(patchRes.status, errText)) {
         const mem = getFallbackList(auth.schoolId);
         const found = mem.find((m) => m.id === id);
         if (!found) return sendJson(res, 404, { error: "Announcement not found." });
@@ -319,7 +329,7 @@ export async function handleAnnouncementsRequest(req, res) {
 
     if (!delRes.ok) {
       const errText = await delRes.text().catch(() => "");
-      if (isMissingTableError(delRes.status, errText)) {
+      if (shouldFallbackFromDbError(delRes.status, errText)) {
         const mem = getFallbackList(auth.schoolId);
         const idx = mem.findIndex((m) => m.id === id);
         if (idx !== -1) mem.splice(idx, 1);

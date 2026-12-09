@@ -72,6 +72,32 @@ function isMissingTableError(status, text) {
   return s.includes("PGRST205") || s.includes("42P01") || s.includes("Could not find the table");
 }
 
+function isRlsOrPermissionError(status, text) {
+  if (status === 401 || status === 403) return true;
+  const s = String(text || "").toLowerCase();
+  return (
+    s.includes("42501") ||
+    s.includes("row-level security") ||
+    s.includes("permission denied") ||
+    s.includes("insufficient_privilege")
+  );
+}
+
+function shouldFallbackFromDbError(status, text) {
+  return isMissingTableError(status, text) || isRlsOrPermissionError(status, text);
+}
+
+function mergeMeetingLists(primaryList, fallbackList) {
+  const byId = new Map();
+  for (const m of Array.isArray(primaryList) ? primaryList : []) {
+    if (m?.id) byId.set(m.id, m);
+  }
+  for (const m of Array.isArray(fallbackList) ? fallbackList : []) {
+    if (m?.id && !byId.has(m.id)) byId.set(m.id, m);
+  }
+  return [...byId.values()];
+}
+
 function buildHeaders(req, { useServiceRole = false } = {}) {
   const { url, anonKey } = getSupabaseServerConfig(req);
   const serviceKey = getServiceRoleKey();
@@ -210,6 +236,7 @@ export async function handleMeetingsRequest(req, res) {
     const parentContext =
       auth.portal === "parent" ? await resolveParentContext(req, auth) : { studentIds: [], classIds: [] };
     const teacherClassIds = auth.portal === "staff" ? await resolveTeacherClassIds(req, auth) : null;
+    const fallbackList = fallbackMeetingsBySchool.get(auth.schoolId) || [];
 
     try {
       const dbRes = await fetch(
@@ -220,23 +247,25 @@ export async function handleMeetingsRequest(req, res) {
       );
       if (dbRes.ok) {
         const rows = await dbRes.json().catch(() => []);
-        const visible = (Array.isArray(rows) ? rows : []).filter((m) =>
+        const merged = mergeMeetingLists(rows, fallbackList);
+        const visible = merged.filter((m) =>
           canUserViewMeeting(m, auth, { parentContext, teacherClassIds })
         );
         return sendJson(res, 200, {
           meetings: sortMeetings(visible),
-          storage: "supabase",
+          storage: fallbackList.length && !(Array.isArray(rows) && rows.length) ? "preview_fallback" : "supabase",
         });
       }
       const errText = await dbRes.text().catch(() => "");
-      if (!isMissingTableError(dbRes.status, errText)) {
+      if (!shouldFallbackFromDbError(dbRes.status, errText)) {
+        console.warn("[SchoolFlow Meetings] GET unexpected DB status:", dbRes.status, errText.slice(0, 180));
         return sendJson(res, 502, { error: "Could not load school meetings right now." });
       }
     } catch {
       // Fallback below
     }
 
-    const fallback = (fallbackMeetingsBySchool.get(auth.schoolId) || []).filter((m) =>
+    const fallback = fallbackList.filter((m) =>
       canUserViewMeeting(m, auth, { parentContext, teacherClassIds })
     );
     return sendJson(res, 200, {
@@ -692,7 +721,8 @@ export async function handleMeetingsRequest(req, res) {
         return sendJson(res, 201, { meeting: inserted[0] || row, storage: "supabase" });
       }
       const errText = await dbRes.text().catch(() => "");
-      if (!isMissingTableError(dbRes.status, errText)) {
+      if (!shouldFallbackFromDbError(dbRes.status, errText)) {
+        console.warn("[SchoolFlow Meetings] POST create unexpected DB status:", dbRes.status, errText.slice(0, 180));
         return sendJson(res, 502, { error: "Could not save meeting right now." });
       }
     } catch {
@@ -746,6 +776,9 @@ export async function handleMeetingsRequest(req, res) {
       }
     }
 
+    const fallbackList = fallbackMeetingsBySchool.get(auth.schoolId) || [];
+    const fallbackIdx = fallbackList.findIndex((m) => m.id === meetingId);
+
     try {
       const findRes = await fetch(
         `${url}/rest/v1/school_meetings?select=*&id=eq.${encodeURIComponent(
@@ -756,34 +789,47 @@ export async function handleMeetingsRequest(req, res) {
       if (findRes.ok) {
         const rows = await findRes.json().catch(() => []);
         const existing = Array.isArray(rows) ? rows[0] : null;
-        if (!existing) {
-          return sendJson(res, 404, { error: "Meeting not found in your school." });
-        }
-        if (auth.role === "teacher" && existing.host_user_id !== auth.userId) {
-          return sendJson(res, 403, { error: "Only the meeting host or a school admin can manage this meeting." });
-        }
-
-        const upRes = await fetch(
-          `${url}/rest/v1/school_meetings?id=eq.${encodeURIComponent(
-            meetingId
-          )}&school_id=eq.${encodeURIComponent(auth.schoolId)}`,
-          {
-            method: "PATCH",
-            headers: { ...headers, Prefer: "return=representation" },
-            body: JSON.stringify(patch),
+        if (existing) {
+          if (auth.role === "teacher" && existing.host_user_id !== auth.userId) {
+            return sendJson(res, 403, { error: "Only the meeting host or a school admin can manage this meeting." });
           }
-        );
-        if (upRes.ok) {
-          const updated = await upRes.json().catch(() => [{ ...existing, ...patch }]);
-          return sendJson(res, 200, { meeting: updated[0] || { ...existing, ...patch }, storage: "supabase" });
+
+          const upRes = await fetch(
+            `${url}/rest/v1/school_meetings?id=eq.${encodeURIComponent(
+              meetingId
+            )}&school_id=eq.${encodeURIComponent(auth.schoolId)}`,
+            {
+              method: "PATCH",
+              headers: { ...headers, Prefer: "return=representation" },
+              body: JSON.stringify(patch),
+            }
+          );
+          if (upRes.ok) {
+            const updated = await upRes.json().catch(() => [{ ...existing, ...patch }]);
+            return sendJson(res, 200, { meeting: updated[0] || { ...existing, ...patch }, storage: "supabase" });
+          }
+          const errText = await upRes.text().catch(() => "");
+          if (!shouldFallbackFromDbError(upRes.status, errText)) {
+            console.warn("[SchoolFlow Meetings] PATCH unexpected DB status:", upRes.status, errText.slice(0, 180));
+            return sendJson(res, 502, { error: "Could not update meeting status." });
+          }
+          // Fall through to in-memory update if RLS denied updating an existing meeting
+          const updatedFallback = { ...existing, ...patch };
+          if (fallbackIdx !== -1) {
+            fallbackList[fallbackIdx] = updatedFallback;
+          } else {
+            fallbackList.unshift(updatedFallback);
+          }
+          fallbackMeetingsBySchool.set(auth.schoolId, fallbackList);
+          return sendJson(res, 200, { meeting: updatedFallback, storage: "preview_fallback" });
         }
-        const errText = await upRes.text().catch(() => "");
-        if (!isMissingTableError(upRes.status, errText)) {
-          return sendJson(res, 502, { error: "Could not update meeting status." });
+        if (fallbackIdx === -1) {
+          return sendJson(res, 404, { error: "Meeting not found in your school." });
         }
       } else {
         const errText = await findRes.text().catch(() => "");
-        if (!isMissingTableError(findRes.status, errText)) {
+        if (!shouldFallbackFromDbError(findRes.status, errText)) {
+          console.warn("[SchoolFlow Meetings] FIND unexpected DB status:", findRes.status, errText.slice(0, 180));
           return sendJson(res, 502, { error: "Could not verify meeting ownership." });
         }
       }
@@ -791,15 +837,13 @@ export async function handleMeetingsRequest(req, res) {
       // Fallback below
     }
 
-    const list = fallbackMeetingsBySchool.get(auth.schoolId) || [];
-    const idx = list.findIndex((m) => m.id === meetingId);
-    if (idx === -1) return sendJson(res, 404, { error: "Meeting not found." });
-    if (auth.role === "teacher" && list[idx].host_user_id !== auth.userId) {
+    if (fallbackIdx === -1) return sendJson(res, 404, { error: "Meeting not found." });
+    if (auth.role === "teacher" && fallbackList[fallbackIdx].host_user_id !== auth.userId) {
       return sendJson(res, 403, { error: "Only the meeting host or a school admin can manage this meeting." });
     }
-    list[idx] = { ...list[idx], ...patch };
-    fallbackMeetingsBySchool.set(auth.schoolId, list);
-    return sendJson(res, 200, { meeting: list[idx], storage: "preview_fallback" });
+    fallbackList[fallbackIdx] = { ...fallbackList[fallbackIdx], ...patch };
+    fallbackMeetingsBySchool.set(auth.schoolId, fallbackList);
+    return sendJson(res, 200, { meeting: fallbackList[fallbackIdx], storage: "preview_fallback" });
   }
 
   return sendJson(res, 400, { error: "Unsupported meetings action." });

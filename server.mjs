@@ -202,6 +202,7 @@ async function handleRequest(req, res) {
       "Cache-Control": "no-cache",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "strict-origin-when-cross-origin",
+      "Permissions-Policy": "camera=(self), geolocation=(self), microphone=(self), payment=()",
     });
 
     if (req.method === "HEAD") {

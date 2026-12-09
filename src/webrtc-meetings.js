@@ -34,6 +34,32 @@ function escHtml(value) {
   );
 }
 
+function escapeCssAttr(value) {
+  const str = String(value ?? "");
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(str);
+  }
+  return str.replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+}
+
+function getUserMediaWithTimeout(constraints, timeoutMs = 8000) {
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+    return Promise.reject(new Error("MediaDevices unavailable"));
+  }
+  let timer = null;
+  const mediaPromise = navigator.mediaDevices.getUserMedia(constraints);
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = window.setTimeout(() => {
+      const err = new Error("Camera or microphone request timed out");
+      err.name = "TimeoutError";
+      reject(err);
+    }, timeoutMs);
+  });
+  return Promise.race([mediaPromise, timeoutPromise]).finally(() => {
+    if (timer !== null) window.clearTimeout(timer);
+  });
+}
+
 export function formatMeetingAudience(audienceType) {
   const map = {
     staff_only: "Staff Only",
@@ -521,13 +547,13 @@ export async function openMeetingRoom({
     dedup.accept(envelope.eventId);
 
     if (channel) {
-      channel
-        .send({
+      Promise.resolve(
+        channel.send({
           type: "broadcast",
           event,
           payload: envelope,
         })
-        .catch(() => {});
+      ).catch(() => {});
     }
 
     const dcPacket = JSON.stringify({ event, payload: envelope });
@@ -545,13 +571,13 @@ export async function openMeetingRoom({
 
   function sendSignal(event, payload) {
     if (!channel || closed) return;
-    channel
-      .send({
+    Promise.resolve(
+      channel.send({
         type: "broadcast",
         event,
         payload: { ...payload, from: myPeerId },
       })
-      .catch(() => {});
+    ).catch(() => {});
   }
 
   async function refreshDeviceLists() {
@@ -613,7 +639,7 @@ export async function openMeetingRoom({
         const speakingNow = effective > 0.18;
         if (speakingNow !== localSpeaking) {
           localSpeaking = speakingNow;
-          const myTile = gridEl?.querySelector(`[data-peer-id="${CSS.escape(myPeerId)}"]`);
+          const myTile = gridEl?.querySelector(`[data-peer-id="${escapeCssAttr(myPeerId)}"]`);
           myTile?.classList.toggle("is-speaking", localSpeaking);
         }
       },
@@ -722,7 +748,7 @@ export async function openMeetingRoom({
   function syncPresenceState() {
     presenceMeta.set(myPeerId, currentPresencePayload());
     if (channel && joinedRoom && !closed) {
-      channel.track(currentPresencePayload()).catch(() => {});
+      Promise.resolve(channel.track(currentPresencePayload())).catch(() => {});
     }
     if (joinedRoom) {
       renderGrid();
@@ -900,7 +926,7 @@ export async function openMeetingRoom({
   }
 
   function ensureTile(peerId, meta, isLocal) {
-    let tile = gridEl.querySelector(`[data-peer-id="${CSS.escape(peerId)}"]`);
+    let tile = gridEl.querySelector(`[data-peer-id="${escapeCssAttr(peerId)}"]`);
     if (!tile) {
       tile = document.createElement("div");
       tile.className = `sf-call-tile ${isLocal ? "is-local" : ""}`;
@@ -1068,22 +1094,33 @@ export async function openMeetingRoom({
     }
 
     try {
-      localStream = await navigator.mediaDevices.getUserMedia({
+      localStream = await getUserMediaWithTimeout({
         audio: audioConstraint,
         video: videoConstraint,
       });
+      if (closed) {
+        for (const t of localStream.getTracks()) t.stop();
+        localStream = null;
+        return;
+      }
       camOff = !localStream.getVideoTracks().length;
       micMuted = !localStream.getAudioTracks().length;
       selectedAudioDeviceId = localStream.getAudioTracks()[0]?.getSettings?.().deviceId || audioDeviceId;
       selectedVideoDeviceId = localStream.getVideoTracks()[0]?.getSettings?.().deviceId || videoDeviceId;
       showNotice("");
     } catch (err) {
+      if (closed) return;
       if (!audioOnly) {
         try {
-          localStream = await navigator.mediaDevices.getUserMedia({
+          localStream = await getUserMediaWithTimeout({
             audio: audioConstraint,
             video: false,
           });
+          if (closed) {
+            for (const t of localStream.getTracks()) t.stop();
+            localStream = null;
+            return;
+          }
           audioOnly = true;
           camOff = true;
           micMuted = false;
@@ -1096,7 +1133,7 @@ export async function openMeetingRoom({
           camOff = true;
           micMuted = true;
           showNotice(
-            `Microphone/camera access was blocked (${err?.name || "permission denied"}). You can still join in listen-only mode.`,
+            `Microphone/camera access was unavailable (${err?.name || "permission denied"}). You can still join in listen-only mode.`,
             "warn"
           );
         }
@@ -1104,15 +1141,28 @@ export async function openMeetingRoom({
         camOff = true;
         micMuted = true;
         showNotice(
-          `Microphone access was blocked (${err?.name || "permission denied"}). You can still join in listen-only mode.`,
+          `Microphone access was unavailable (${err?.name || "permission denied"}). You can still join in listen-only mode.`,
           "warn"
         );
       }
     }
 
+    if (closed) return;
     restartLocalAudioMonitor();
     await refreshDeviceLists();
-    syncLobbyPreviewUi();
+    updateControlsUi();
+
+    // If user already entered the live room while media was initializing, attach live tracks to all peers
+    if (joinedRoom) {
+      if (localStream) {
+        const aTrack = localStream.getAudioTracks()[0];
+        const vTrack = !screenSharing ? localStream.getVideoTracks()[0] : null;
+        if (aTrack) await replaceLocalTrackAcrossPeers("audio", aTrack);
+        if (vTrack) await replaceLocalTrackAcrossPeers("video", vTrack);
+      }
+      syncPresenceState();
+      renderGrid();
+    }
   }
 
   async function replaceLocalTrackAcrossPeers(kind, newTrack) {
@@ -1372,8 +1422,13 @@ export async function openMeetingRoom({
       return existing;
     }
 
+    if (typeof RTCPeerConnection === "undefined") {
+      showNotice("Live peer-to-peer audio/video is not supported in this browser. Chat and whiteboard remain active.", "warn");
+      return null;
+    }
+
     const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-    const remoteStream = new MediaStream();
+    const remoteStream = typeof MediaStream !== "undefined" ? new MediaStream() : null;
     const entry = {
       pc,
       dc: null,
@@ -1384,6 +1439,8 @@ export async function openMeetingRoom({
       speaking: false,
       linkState: "connecting",
       rttMs: null,
+      offerRetries: 0,
+      createdAt: Date.now(),
     };
     peers.set(remotePeerId, entry);
 
@@ -1424,16 +1481,16 @@ export async function openMeetingRoom({
     pc.ontrack = (evt) => {
       if (evt.streams && evt.streams[0]) {
         entry.stream = evt.streams[0];
-      } else if (evt.track) {
+      } else if (evt.track && entry.stream) {
         entry.stream.addTrack(evt.track);
       }
-      if (evt.track?.kind === "audio" && !entry.audioMonitor) {
+      if (evt.track?.kind === "audio" && !entry.audioMonitor && entry.stream) {
         entry.audioMonitor = createAudioLevelMonitor(entry.stream, {
           onLevel: (norm) => {
             const speakingNow = norm > 0.18 && !entry.meta?.micMuted;
             if (speakingNow !== entry.speaking) {
               entry.speaking = speakingNow;
-              const tile = gridEl?.querySelector(`[data-peer-id="${CSS.escape(remotePeerId)}"]`);
+              const tile = gridEl?.querySelector(`[data-peer-id="${escapeCssAttr(remotePeerId)}"]`);
               tile?.classList.toggle("is-speaking", speakingNow);
             }
           },
@@ -1442,26 +1499,29 @@ export async function openMeetingRoom({
       renderGrid();
     };
 
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected") {
+    const handleStateSync = () => {
+      const state = pc.connectionState || pc.iceConnectionState;
+      if (state === "connected" || state === "completed") {
         entry.linkState = "connected";
         renderGrid();
         renderPeopleList();
-      } else if (pc.connectionState === "disconnected") {
+      } else if (state === "disconnected") {
         entry.linkState = "reconnecting";
         renderGrid();
         renderPeopleList();
-      } else if (pc.connectionState === "failed") {
+      } else if (state === "failed") {
         entry.linkState = "reconnecting";
         renderGrid();
         renderPeopleList();
         if (myPeerId < remotePeerId) {
           initiateOffer(remotePeerId, { iceRestart: true }).catch(() => {});
         }
-      } else if (pc.connectionState === "closed") {
+      } else if (state === "closed") {
         closePeer(remotePeerId);
       }
     };
+    pc.onconnectionstatechange = handleStateSync;
+    pc.oniceconnectionstatechange = handleStateSync;
 
     return entry;
   }
@@ -1469,6 +1529,7 @@ export async function openMeetingRoom({
   async function initiateOffer(remotePeerId, { iceRestart = false } = {}) {
     if (closed) return;
     const entry = getOrCreatePeer(remotePeerId);
+    if (!entry) return;
     try {
       const offer = await entry.pc.createOffer({
         offerToReceiveAudio: true,
@@ -1485,6 +1546,7 @@ export async function openMeetingRoom({
   async function handleOffer({ from, sdp }) {
     if (closed || !from || !sdp) return;
     const entry = getOrCreatePeer(from);
+    if (!entry) return;
     try {
       if (entry.pc.signalingState !== "stable") {
         if (myPeerId > from) {
@@ -1524,6 +1586,7 @@ export async function openMeetingRoom({
   async function handleIce({ from, candidate }) {
     if (closed || !from || !candidate) return;
     const entry = getOrCreatePeer(from);
+    if (!entry) return;
     try {
       if (entry.pc.remoteDescription && entry.pc.remoteDescription.type) {
         await entry.pc.addIceCandidate(new RTCIceCandidate(candidate));
@@ -1676,8 +1739,22 @@ export async function openMeetingRoom({
   async function pollPeerStats() {
     if (closed || !joinedRoom) return;
     let changed = false;
-    for (const entry of peers.values()) {
-      if (entry.pc.connectionState !== "connected") continue;
+    const now = Date.now();
+    for (const [remoteId, entry] of peers.entries()) {
+      // Handshake watchdog: if offer was missed during Presence/Broadcast race, retry cleanly
+      if (
+        myPeerId < remoteId &&
+        entry.linkState === "connecting" &&
+        !entry.pc.remoteDescription &&
+        entry.offerRetries < 3 &&
+        now - (entry.createdAt || 0) > 3500
+      ) {
+        entry.offerRetries += 1;
+        entry.createdAt = now;
+        initiateOffer(remoteId, { iceRestart: entry.offerRetries > 1 }).catch(() => {});
+        continue;
+      }
+      if (entry.pc.connectionState !== "connected" && entry.pc.iceConnectionState !== "connected") continue;
       try {
         const stats = await entry.pc.getStats();
         for (const report of stats.values()) {
@@ -1697,26 +1774,17 @@ export async function openMeetingRoom({
     }
   }
 
-  function enterLiveClassroom() {
-    if (closed || joinedRoom) return;
-    joinedRoom = true;
-    startedMs = Date.now();
-    lobbyView.classList.add("hidden");
-    roomView.classList.remove("hidden");
-    if (lobbyVideo) lobbyVideo.srcObject = null;
+  let reconnectAttempts = 0;
+  let reconnectTimer = null;
 
-    initWhiteboard();
-    updateControlsUi();
-    presenceMeta.set(myPeerId, currentPresencePayload());
-    renderGrid();
-    renderPeopleList();
-
-    timerHandle = window.setInterval(() => {
-      if (timerEl) timerEl.textContent = formatDuration((Date.now() - startedMs) / 1000);
-    }, 1000);
-    statsHandle = window.setInterval(() => {
-      pollPeerStats().catch(() => {});
-    }, 5000);
+  function connectSignalingChannel() {
+    if (closed) return;
+    if (channel) {
+      try {
+        db.removeChannel(channel);
+      } catch {}
+      channel = null;
+    }
 
     const topic = `sf-meeting-${meeting.id}`;
     channel = db.channel(topic, {
@@ -1730,6 +1798,14 @@ export async function openMeetingRoom({
       .on("presence", { event: "sync" }, handlePresenceUpdate)
       .on("presence", { event: "join" }, handlePresenceUpdate)
       .on("presence", { event: "leave" }, handlePresenceUpdate)
+      .on("broadcast", { event: "webrtc:ready" }, ({ payload }) => {
+        const fromId = payload?.from;
+        if (!fromId || fromId === myPeerId) return;
+        const entry = peers.get(fromId);
+        if (myPeerId < fromId && (!entry || !entry.pc.remoteDescription)) {
+          initiateOffer(fromId).catch(() => {});
+        }
+      })
       .on("broadcast", { event: "webrtc:offer" }, ({ payload }) => {
         if (payload?.to === myPeerId) handleOffer(payload);
       })
@@ -1763,16 +1839,51 @@ export async function openMeetingRoom({
     channel.subscribe((status) => {
       if (closed) return;
       if (status === "SUBSCRIBED") {
+        reconnectAttempts = 0;
         statusEl.textContent = "Connected · $0 P2P";
         statusEl.classList.add("is-ok");
-        channel.track(currentPresencePayload()).catch(() => {});
+        Promise.resolve(channel.track(currentPresencePayload())).catch(() => {});
+        sendSignal("webrtc:ready", {});
         broadcastRoomEvent("wb:sync-req", {});
       } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         statusEl.textContent = "Reconnecting…";
         statusEl.classList.remove("is-ok");
-        showNotice("Signaling connection interrupted. Attempting to reconnect…", "warn");
+        if (reconnectAttempts < 3) {
+          reconnectAttempts += 1;
+          showNotice(`Signaling connection interrupted. Reconnecting (attempt ${reconnectAttempts}/3)…`, "warn");
+          if (reconnectTimer) window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(() => {
+            if (!closed) connectSignalingChannel();
+          }, 2500);
+        } else {
+          showNotice("Could not reach the live signaling server. Check your internet connection or refresh.", "warn");
+        }
       }
     });
+  }
+
+  function enterLiveClassroom() {
+    if (closed || joinedRoom) return;
+    joinedRoom = true;
+    startedMs = Date.now();
+    lobbyView.classList.add("hidden");
+    roomView.classList.remove("hidden");
+    if (lobbyVideo) lobbyVideo.srcObject = null;
+
+    initWhiteboard();
+    updateControlsUi();
+    presenceMeta.set(myPeerId, currentPresencePayload());
+    renderGrid();
+    renderPeopleList();
+
+    timerHandle = window.setInterval(() => {
+      if (timerEl) timerEl.textContent = formatDuration((Date.now() - startedMs) / 1000);
+    }, 1000);
+    statsHandle = window.setInterval(() => {
+      pollPeerStats().catch(() => {});
+    }, 4500);
+
+    connectSignalingChannel();
   }
 
   function leave({ silent = false, endedByHost = false } = {}) {
@@ -1785,6 +1896,10 @@ export async function openMeetingRoom({
     if (statsHandle) {
       window.clearInterval(statsHandle);
       statsHandle = null;
+    }
+    if (reconnectTimer) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
     }
     localAudioMonitor?.stop();
     localAudioMonitor = null;
@@ -2023,13 +2138,14 @@ export async function openMeetingRoom({
   const controller = { peerId: myPeerId, leave };
   activeRoomController = controller;
 
-  // Acquire local preview media cleanly
-  await acquireLocalMedia();
-  if (closed) return controller;
-
+  // Render interactive controls immediately so the Green Room never blocks on slow camera permissions
   updateControlsUi();
+
   if (skipLobby) {
     enterLiveClassroom();
+    acquireLocalMedia().catch(() => {});
+  } else {
+    acquireLocalMedia().catch(() => {});
   }
 
   return controller;

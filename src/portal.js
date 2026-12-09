@@ -612,11 +612,14 @@ $('staffChatInstantCallBtn')?.addEventListener('click',async()=>{
     });
     await renderStaffMessages();
    }catch{}
-   await loadStaffMeetings();
+   upsertStaffMeetingLocal(json.meeting);
+   loadStaffMeetings().catch(()=>{});
    await joinStaffMeetingRoom(json.meeting);
   }
  }catch(e){
-  staffChatStatus(e.message||'Could not start instant call.');
+  const errMsg=e?.message||'Could not start instant call.';
+  staffChatStatus(errMsg);
+  showToast(errMsg,{type:'error',title:'Live Call'});
  }finally{btn.disabled=false}
 });
 async function renderStaffMessages(){
@@ -9429,6 +9432,13 @@ $('staffSchedulerCalendar')?.addEventListener('click',e=>{
  }
 });
 
+function upsertStaffMeetingLocal(meeting){
+ if(!meeting?.id)return;
+ staffMeetings=[meeting,...staffMeetings.filter(m=>m.id!==meeting.id)];
+ renderStaffMeetings();
+ renderStaffTimeSlots();
+}
+
 async function joinStaffMeetingRoom(meeting){
  if(!meeting)return;
  const isHost=['admin','head_teacher'].includes(profile?.role)||meeting.host_user_id===user?.id;
@@ -9440,7 +9450,7 @@ async function joinStaffMeetingRoom(meeting){
   schoolName:schoolDisplayName||'SchoolFlow',
   onEndForAll:async(id)=>{
    await meetingsApiFetch('/api/meetings',{method:'POST',body:{action:'end',id}});
-   await loadStaffMeetings();
+   await loadStaffMeetings().catch(()=>{});
    showToast('Virtual classroom ended for all participants.',{type:'info',title:'Classroom ended'});
   },
   onLeave:()=>{loadStaffMeetings().catch(()=>{});}
@@ -9450,7 +9460,7 @@ async function joinStaffMeetingRoom(meeting){
 async function submitStaffMeeting({startNow}){
  const statusEl=$('staffMeetingFormStatus');
  const setFormStatus=t=>{if(statusEl)statusEl.textContent=t||'';};
- const title=($('meetingTitle')?.value||'').trim();
+ let title=($('meetingTitle')?.value||'').trim();
  const callMode=$('meetingCallMode')?.value||'video';
  const audienceType=$('meetingAudience')?.value||'staff_only';
  const classId=$('meetingClassId')?.value||'';
@@ -9463,13 +9473,51 @@ async function submitStaffMeeting({startNow}){
  const externalUrl=($('meetingExternalUrl')?.value||'').trim();
  const rawDesc=($('meetingDescription')?.value||'').trim();
  const description=encodeMeetingDescription(rawDesc,durationMinutes);
- if(title.length<2){setFormStatus('Enter a meeting title first.');return;}
- if(!startNow&&!scheduledFor){setFormStatus('Choose a valid date and time slot.');return;}
+
+ if(audienceType==='class_parents'&&!classId){
+  const m='Select a class first to call class parents.';
+  setFormStatus(m);
+  showToast(m,{type:'error',title:'Choose a Class'});
+  $('meetingClassId')?.focus();
+  return;
+ }
+ if(audienceType==='direct_parent'&&!studentId&&!targetUserId){
+  const m='Select a student first to start a direct parent call.';
+  setFormStatus(m);
+  showToast(m,{type:'error',title:'Choose a Student'});
+  $('meetingStudentId')?.focus();
+  return;
+ }
+ if(title.length<2){
+  if(startNow){
+   const clsName=classId?(classes.find(c=>c.id===classId)?.name||''):'';
+   const stName=studentId?(students.find(s=>s.id===studentId)?.full_name||''):'';
+   title=audienceType==='class_parents'
+    ? ('Live Class Call'+(clsName?' · '+clsName:''))
+    : audienceType==='direct_parent'
+     ? ('Live Parent Conference'+(stName?' · '+stName:''))
+     : audienceType==='school_community'
+      ? 'Live School / PTA Call'
+      : 'Live Staff Call';
+  }else{
+   const m='Enter a meeting title first.';
+   setFormStatus(m);
+   showToast(m,{type:'error',title:'Meeting Title Required'});
+   $('meetingTitle')?.focus();
+   return;
+  }
+ }
+ if(!startNow&&!scheduledFor){
+  const m='Choose a valid date and time slot.';
+  setFormStatus(m);
+  showToast(m,{type:'error',title:'Date & Time Required'});
+  return;
+ }
  const btnStart=$('staffStartMeetingNowBtn'),btnSched=$('staffScheduleMeetingBtn');
  if(btnStart)btnStart.disabled=true;
  if(btnSched)btnSched.disabled=true;
  const isReschedule=Boolean(staffReschedulingMeetingId&&!startNow);
- setFormStatus(isReschedule?'Saving new meeting time…':(startNow?'Starting live meeting…':'Scheduling meeting…'));
+ setFormStatus(isReschedule?'Saving new meeting time…':(startNow?'Starting live call…':'Scheduling meeting…'));
  try{
   const autoIcs=Boolean($('meetingAutoIcs')?.checked);
   const payload=isReschedule
@@ -9483,20 +9531,23 @@ async function submitStaffMeeting({startNow}){
   if($('meetingAutoIcs'))$('meetingAutoIcs').checked=autoIcs;
   exitStaffRescheduleMode();
   syncMeetingAudienceFields();
-  setFormStatus(isReschedule?'Meeting rescheduled & calendar alert updated.':(startNow?'Meeting is live!':'Meeting scheduled & calendar notification generated.'));
-  await loadStaffMeetings();
+  setFormStatus(isReschedule?'Meeting rescheduled & calendar alert updated.':(startNow?'Call is live — opening virtual classroom…':'Meeting scheduled & calendar notification generated.'));
+  if(json?.meeting)upsertStaffMeetingLocal(json.meeting);
+  loadStaffMeetings().catch(()=>{});
   if(!startNow&&json?.meeting){
    showStaffBookedBanner(json.meeting);
    if(autoIcs){
     downloadMeetingIcs(json.meeting,{schoolName:schoolDisplayName||'SchoolFlow',portalUrl:window.location.origin+'/portal.html'});
    }
   }
-  showToast(isReschedule?'Meeting rescheduled with updated calendar alert.':(startNow?'Meeting started — invitees can now join.':'Meeting scheduled & calendar notification (.ics) generated.'),{type:'success',title:'Meeting Scheduler'});
+  showToast(isReschedule?'Meeting rescheduled with updated calendar alert.':(startNow?'Live call started — invitees can now join.':'Meeting scheduled & calendar notification (.ics) generated.'),{type:'success',title:'Meeting Scheduler'});
   if(startNow&&json?.meeting&&!json.meeting.external_url){
    await joinStaffMeetingRoom(json.meeting);
   }
  }catch(e){
-  setFormStatus(e.message||'Could not save meeting.');
+  const errMsg=e?.message||'Could not save meeting.';
+  setFormStatus(errMsg);
+  showToast(errMsg,{type:'error',title:startNow?'Could Not Start Live Call':'Could Not Schedule Meeting'});
  }finally{
   if(btnStart)btnStart.disabled=false;
   if(btnSched)btnSched.disabled=false;
@@ -9529,12 +9580,13 @@ $('staffInstantClassroomBtn')?.addEventListener('click',async()=>{
     startNow:true
    }
   });
-  await loadStaffMeetings();
   if(json?.meeting){
+   upsertStaffMeetingLocal(json.meeting);
+   loadStaffMeetings().catch(()=>{});
    await joinStaffMeetingRoom(json.meeting);
   }
  }catch(err){
-  msg(err.message||'Could not launch virtual classroom.','error');
+  msg(err?.message||'Could not launch virtual classroom.','error');
  }finally{
   if(btn)btn.disabled=false;
  }
@@ -9585,8 +9637,9 @@ $('staffMeetingsList')?.addEventListener('click',async e=>{
   }
   if(action==='start'){
    const json=await meetingsApiFetch('/api/meetings',{method:'POST',body:{action:'start',id}});
-   await loadStaffMeetings();
-   const liveMeeting=json?.meeting||meeting;
+   const liveMeeting=json?.meeting||{...meeting,status:'live',started_at:new Date().toISOString()};
+   upsertStaffMeetingLocal(liveMeeting);
+   loadStaffMeetings().catch(()=>{});
    if(!liveMeeting.external_url)await joinStaffMeetingRoom(liveMeeting);
    return;
   }
@@ -9594,7 +9647,7 @@ $('staffMeetingsList')?.addEventListener('click',async e=>{
    const ok=await openConfirmModal({title:'End meeting for everyone?',message:'Participants will no longer be able to join "'+meeting.title+'".',confirmLabel:'End meeting',danger:true});
    if(!ok)return;
    await meetingsApiFetch('/api/meetings',{method:'POST',body:{action:'end',id}});
-   await loadStaffMeetings();
+   await loadStaffMeetings().catch(()=>{});
    showToast('Meeting ended.',{type:'info',title:'SchoolFlow Meetings'});
    return;
   }
@@ -9602,11 +9655,11 @@ $('staffMeetingsList')?.addEventListener('click',async e=>{
    const ok=await openConfirmModal({title:'Cancel scheduled meeting?',message:'Cancel "'+meeting.title+'"?',confirmLabel:'Cancel meeting',danger:true});
    if(!ok)return;
    await meetingsApiFetch('/api/meetings',{method:'POST',body:{action:'cancel',id}});
-   await loadStaffMeetings();
+   await loadStaffMeetings().catch(()=>{});
    showToast('Meeting cancelled.',{type:'info',title:'SchoolFlow Meetings'});
   }
  }catch(err){
-  msg(err.message||'Meeting action failed.','error');
+  msg(err?.message||'Meeting action failed.','error');
  }finally{
   btn.disabled=false;
  }

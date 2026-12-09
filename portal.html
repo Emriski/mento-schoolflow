@@ -87,6 +87,10 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             <span>Quick Add</span>
           </button>
+          <button id="schoolBrandBtn" class="top-user-menu-item hidden" type="button" role="menuitem" aria-haspopup="dialog" aria-controls="schoolBrandModal">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+            <span>School Crest &amp; Logo</span>
+          </button>
           <button id="sessionDebugBtn" class="top-user-menu-item hidden" type="button" role="menuitem" aria-haspopup="dialog" aria-controls="sessionDebugModal">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
             <span>Session Diagnostics</span>
@@ -353,6 +357,11 @@
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
             <span class="nav-label">Messages</span>
           </button>
+          <button data-tab="meetings" type="button" title="Video &amp; Audio Meetings">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+            <span class="nav-label">Meetings</span>
+            <span id="staffMeetingsLiveDot" class="sf-nav-live-dot hidden" aria-label="Live meeting active"></span>
+          </button>
           <button data-tab="billing" type="button" title="Subscription &amp; Billing">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
             <span class="nav-label">Subscription &amp; Billing</span>
@@ -389,6 +398,8 @@
         </a>
       </div>
     </aside>
+
+    <div id="staffAnnouncementTicker" class="sf-ticker-host hidden"></div>
 
     <div id="subscriptionBanner" class="sf-sub-banner hidden" role="status" aria-live="polite">
       <div class="sf-sub-banner-copy">
@@ -621,26 +632,50 @@
       <div class="section-bar">
         <div>
           <h2>School messages</h2>
-          <p class="muted">Parent–teacher conversations are visible to school administrators. Parent–admin conversations remain private to their participants. School community and staff groups are shared only with their listed members.</p>
+          <p class="muted">Message teachers and colleagues directly, or chat with linked parents. Teachers see parents of students in their assigned class; school administrators can reach any staff member or linked parent.</p>
+        </div>
+        <div class="row-tight">
+          <button type="button" class="secondary btn-sm" data-open-tab="meetings">Open Video &amp; Audio Meetings</button>
         </div>
       </div>
       <div class="chat-layout">
         <div class="chat-list">
           <div id="staffNewChatBox" style="padding-bottom:14px;margin-bottom:14px;border-bottom:1px solid var(--sf-border)">
             <h3>Start a conversation</h3>
-            <div class="field">
-              <label for="staffChatStudent">Student</label>
-              <select id="staffChatStudent"><option value="">Choose a student</option></select>
+            <div class="sf-chat-mode-tabs" role="tablist" aria-label="Conversation recipient type">
+              <button type="button" class="sf-chat-mode-btn active" data-staff-chat-mode="staff" role="tab" aria-selected="true">Staff &amp; Teachers</button>
+              <button type="button" class="sf-chat-mode-btn" data-staff-chat-mode="parent" role="tab" aria-selected="false">Linked Parent</button>
             </div>
-            <div class="field">
-              <label for="staffChatParent">Linked parent</label>
-              <select id="staffChatParent"><option value="">Choose a parent</option></select>
+
+            <div id="staffColleagueChatFields">
+              <div class="field">
+                <label for="staffChatColleague">Teacher or Administrator</label>
+                <select id="staffChatColleague"><option value="">Choose a colleague</option></select>
+              </div>
+              <div class="field">
+                <label for="staffColleagueSubject">Subject</label>
+                <input id="staffColleagueSubject" maxlength="120" placeholder="e.g., Lesson handover or timetable update">
+              </div>
+              <button id="staffStartColleagueChat" type="button" class="btn-sm" style="width:100%">Start staff conversation</button>
             </div>
-            <div class="field">
-              <label for="staffChatSubject">Subject</label>
-              <input id="staffChatSubject" maxlength="120" placeholder="Conversation subject">
+
+            <div id="staffParentChatFields" class="hidden">
+              <p id="staffParentScopeHint" class="muted" style="font-size:12px;margin:0 0 10px">Choose a student to message their linked parent.</p>
+              <div class="field">
+                <label for="staffChatStudent">Student</label>
+                <select id="staffChatStudent"><option value="">Choose a student</option></select>
+              </div>
+              <div class="field">
+                <label for="staffChatParent">Linked parent</label>
+                <select id="staffChatParent"><option value="">Choose a parent</option></select>
+              </div>
+              <div class="field">
+                <label for="staffChatSubject">Subject</label>
+                <input id="staffChatSubject" maxlength="120" placeholder="Conversation subject">
+              </div>
+              <button id="staffStartParentChat" type="button" class="btn-sm" style="width:100%">Start parent conversation</button>
             </div>
-            <button id="staffStartParentChat" type="button" class="btn-sm" style="width:100%">Start parent conversation</button>
+
             <p id="staffNewChatStatus" class="status-meta" style="margin:8px 0 0"></p>
             <div id="staffGroupActions" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--sf-border)">
               <button id="createSchoolGroups" type="button" class="secondary btn-sm" style="width:100%">Create / refresh school groups</button>
@@ -652,7 +687,10 @@
         </div>
 
         <div class="chat-window">
-          <h3 id="staffChatTitle">Select a conversation</h3>
+          <div class="sf-chat-window-head">
+            <h3 id="staffChatTitle">Select a conversation</h3>
+            <button id="staffChatInstantCallBtn" type="button" class="secondary btn-sm hidden">Start Instant Call</button>
+          </div>
           <div id="staffChatMessages" class="chat-messages">
             <p class="muted">Choose a conversation on the left to read or reply.</p>
           </div>
@@ -662,6 +700,174 @@
             <button id="staffSendMessage" type="button" disabled>Send</button>
           </div>
           <p id="staffChatStatus" class="status-meta" style="margin:8px 0 0"></p>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-meetings" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Virtual Classroom &amp; Meeting Scheduler</h2>
+          <p class="muted">Host $0 real-time WebRTC virtual classrooms with live video, collaborative whiteboard, screen sharing, and in-room chat, or schedule appointments with automatic calendar alerts.</p>
+        </div>
+        <div class="row-tight">
+          <span class="status" id="staffMeetingsCount">0 meetings</span>
+          <button id="staffInstantClassroomBtn" type="button" class="btn-sm">Launch Virtual Classroom</button>
+          <button id="staffToggleAlertsBtn" type="button" class="secondary btn-sm sf-alerts-btn">Enable Calendar Alerts</button>
+          <button id="staffRefreshMeetingsBtn" type="button" class="secondary btn-sm">Refresh</button>
+        </div>
+      </div>
+
+      <div class="sf-section-photo-strip">
+        <div class="sf-section-photo-media">
+          <img src="/assets/school/school-virtual-classroom.jpg" alt="Smiling teacher in a bright classroom conducting a live video call parent-teacher meeting on a laptop" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+        </div>
+        <div class="sf-section-photo-copy">
+          <strong>Zero-Cost Parent–Teacher Calls &amp; Virtual Classrooms</strong>
+          <p>Run live peer-to-peer video lessons, share a collaborative whiteboard, and send automatic calendar alerts to parents and staff with no third-party fees.</p>
+        </div>
+      </div>
+
+      <div id="staffMeetingsNotice" class="message warning hidden" style="margin-bottom:16px"></div>
+      <div id="staffUpcomingAlertStrip"></div>
+
+      <div class="sf-meetings-grid">
+        <div class="card">
+          <div class="sf-sched-form-head">
+            <h3 id="staffSchedulerFormTitle">Schedule a meeting</h3>
+            <span class="sf-sched-cost-tag">$0 Built-In</span>
+          </div>
+
+          <div id="staffRescheduleBanner" class="sf-resched-banner hidden">
+            <div>
+              <strong id="staffRescheduleLabel">Rescheduling meeting</strong>
+              <small>Pick a new date, time slot, or duration below and save.</small>
+            </div>
+            <button id="staffCancelRescheduleBtn" type="button" class="secondary btn-sm">Cancel</button>
+          </div>
+
+          <div id="staffMeetingTemplatesWrap" class="sf-sched-templates" aria-label="Quick meeting templates"></div>
+
+          <form id="staffMeetingForm">
+            <div class="field">
+              <label for="meetingTitle">Meeting title</label>
+              <input id="meetingTitle" maxlength="160" required placeholder="e.g., Mid-Term Parent Check-In or Staff Briefing">
+            </div>
+            <div class="grid" style="grid-template-columns:1fr 1fr;gap:12px">
+              <div class="field">
+                <label for="meetingCallMode">Call mode</label>
+                <select id="meetingCallMode">
+                  <option value="video">Video &amp; Audio</option>
+                  <option value="audio">Audio-Only (Low Data)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="meetingAudience">Who can join</label>
+                <select id="meetingAudience">
+                  <option value="staff_only">Staff &amp; Teachers Only</option>
+                  <option value="direct_parent">Direct Parent Conference</option>
+                  <option value="class_parents">Class Parents</option>
+                  <option value="school_community">Whole School / PTA (Admins)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="meetingClassWrap" class="field hidden">
+              <label for="meetingClassId">Class</label>
+              <select id="meetingClassId"><option value="">Choose a class</option></select>
+            </div>
+
+            <div id="meetingDirectParentWrap" class="hidden">
+              <div class="field">
+                <label for="meetingStudentId">Student</label>
+                <select id="meetingStudentId"><option value="">Choose a student</option></select>
+              </div>
+              <div class="field">
+                <label for="meetingParentUserId">Linked parent (optional)</label>
+                <select id="meetingParentUserId"><option value="">All linked guardians of this student</option></select>
+              </div>
+            </div>
+
+            <div class="sf-sched-picker-box">
+              <div class="grid" style="grid-template-columns:1.2fr 0.8fr;gap:10px">
+                <div class="field" style="margin-bottom:8px">
+                  <label for="meetingDate">Date</label>
+                  <input id="meetingDate" type="date" required>
+                </div>
+                <div class="field" style="margin-bottom:8px">
+                  <label for="meetingDuration">Duration</label>
+                  <select id="meetingDuration">
+                    <option value="15">15 min</option>
+                    <option value="30" selected>30 min</option>
+                    <option value="45">45 min</option>
+                    <option value="60">60 min</option>
+                    <option value="90">90 min</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="sf-quick-days">
+                <button type="button" class="sf-quick-day-btn" data-quick-day="today">Today</button>
+                <button type="button" class="sf-quick-day-btn" data-quick-day="tomorrow">Tomorrow</button>
+                <button type="button" class="sf-quick-day-btn" data-quick-day="next-monday">Next Monday</button>
+              </div>
+
+              <div class="field" style="margin-top:10px;margin-bottom:8px">
+                <div class="sf-slot-header">
+                  <label for="meetingCustomTime" style="margin:0">Time slot</label>
+                  <input id="meetingCustomTime" type="time" value="10:00" aria-label="Custom meeting time" class="sf-custom-time-input">
+                </div>
+                <div id="meetingTimeSlots" class="sf-slot-grid" role="group" aria-label="Available meeting time slots"></div>
+              </div>
+
+              <div id="meetingConflictWarn" class="sf-conflict-warn hidden" role="status"></div>
+            </div>
+
+            <div class="field">
+              <label for="meetingExternalUrl">External PTA link (optional — Google Meet, Zoom, Teams)</label>
+              <input id="meetingExternalUrl" type="url" maxlength="500" placeholder="https://meet.google.com/abc-defg-hij">
+              <small class="muted">Leave blank to use SchoolFlow's built-in $0 WebRTC call room.</small>
+            </div>
+
+            <div class="field">
+              <label for="meetingDescription">Agenda / notes (optional)</label>
+              <textarea id="meetingDescription" rows="2" maxlength="540" placeholder="Brief agenda for attendees…"></textarea>
+            </div>
+
+            <label class="sf-auto-ics-check">
+              <input id="meetingAutoIcs" type="checkbox" checked>
+              <span>Auto-generate calendar notification (.ics with 15m &amp; 5m alerts)</span>
+            </label>
+
+            <div class="row" style="gap:10px;margin-top:12px">
+              <button id="staffScheduleMeetingBtn" type="submit" class="btn-sm" style="flex:1">Schedule Meeting</button>
+              <button id="staffStartMeetingNowBtn" type="button" class="secondary btn-sm" style="flex:1">Start Live Now</button>
+            </div>
+            <p id="staffMeetingFormStatus" class="status-meta" style="margin:10px 0 0"></p>
+            <div id="staffBookedNotifyBanner" class="sf-booked-banner hidden" role="status"></div>
+          </form>
+        </div>
+
+        <div class="sf-sched-right-col">
+          <div class="card">
+            <div id="staffSchedulerCalendar"></div>
+          </div>
+
+          <div class="card">
+            <div class="sf-meetings-list-head">
+              <div>
+                <h3 id="staffAgendaHeading">Upcoming schedule</h3>
+                <small id="staffAgendaSub" class="muted">Select any date on the calendar above to filter or book a slot.</small>
+              </div>
+              <div class="sf-meeting-filters" role="tablist" aria-label="Filter meetings">
+                <button type="button" class="sf-filter-chip active" data-meeting-filter="active">Live &amp; Upcoming</button>
+                <button type="button" class="sf-filter-chip" data-meeting-filter="ended">Past</button>
+              </div>
+            </div>
+            <div id="staffMeetingsList" class="sf-meetings-list">
+              <p class="muted">No meetings scheduled yet. Pick a date and time slot on the left to schedule one.</p>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -930,6 +1136,16 @@
         </div>
       </div>
 
+      <div class="sf-section-photo-strip">
+        <div class="sf-section-photo-media">
+          <img src="/assets/school/school-morning-attendance.jpg" alt="Smiling teacher with a tablet welcoming students in uniform along a sunlit school corridor for morning attendance" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+        </div>
+        <div class="sf-section-photo-copy">
+          <strong>Fast Daily Registers &amp; Morning QR Check-In</strong>
+          <p>Mark whole classes in seconds, scan student QR badges at the gate, and keep parents updated automatically in real time.</p>
+        </div>
+      </div>
+
       <div id="attMiniAnalytics"></div>
       <div id="attendanceAlertsPanel" class="sf-auto-alerts hidden" aria-live="polite"></div>
 
@@ -1092,10 +1308,10 @@
 
       <div id="classCreateArea" class="grid">
         <form id="classForm">
-          <h3>Create class</h3>
-          <div class="field"><label for="className">Class name</label><input id="className" placeholder="e.g. JSS 1A" required></div>
+          <h3>Add a class</h3>
+          <div class="field"><label for="className">Class name</label><input id="className" maxlength="80" placeholder="e.g. JS 1A, Primary 4, or Grade 7" required></div>
           <div class="field"><label for="classTeacher">Assign teacher (optional)</label><select id="classTeacher"><option value="">Unassigned</option></select></div>
-          <button type="submit">Save class</button>
+          <button type="submit">Add class</button>
         </form>
         <form id="studentForm">
           <h3>Add student</h3>
@@ -1180,7 +1396,23 @@
         </div>
       </details>
 
-      <div id="classesList" class="list sub-section"></div>
+      <div class="sub-section">
+        <div class="sf-class-list-head">
+          <div>
+            <h3 style="margin:0">School classes</h3>
+            <small class="muted">Assign teachers, rename classes, or delete classes you no longer need. Duplicate class levels are prevented automatically.</small>
+          </div>
+          <span id="classesListCount" class="status">0 classes</span>
+        </div>
+        <div id="classDuplicateBanner" class="sf-class-dup-banner hidden" role="status">
+          <div class="sf-class-dup-copy">
+            <strong>Duplicate class records hidden</strong>
+            <span id="classDuplicateBannerText">Some duplicate class rows exist in your database and are currently hidden from menus.</span>
+          </div>
+          <button id="cleanDuplicateClassesBtn" type="button" class="secondary btn-sm">Merge &amp; clean up duplicates</button>
+        </div>
+        <div id="classesList" class="list"></div>
+      </div>
 
       <section class="sub-section">
         <div class="row-tight" style="justify-content:space-between;margin-bottom:12px">
@@ -1404,6 +1636,16 @@
         <span id="resultCount" class="status">0 subjects</span>
       </div>
 
+      <div class="sf-section-photo-strip">
+        <div class="sf-section-photo-media">
+          <img src="/assets/school/school-report-cards.jpg" alt="Teacher reviewing term report cards and graded notebooks beside a smiling student in uniform at a sunlit classroom desk" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+        </div>
+        <div class="sf-section-photo-copy">
+          <strong>Structured Term Assessments &amp; Branded Report Cards</strong>
+          <p>Record CA and exam scores per subject, import class broadsheets from spreadsheets, and print crisp report cards stamped with your school crest.</p>
+        </div>
+      </div>
+
       <div class="grid three">
         <div class="field"><label for="resultClass">Class</label><select id="resultClass" required><option value="">Choose a class</option></select></div>
         <div class="field"><label for="resultYear">Academic year</label><input id="resultYear" maxlength="20" required placeholder="2026/2027"></div>
@@ -1411,6 +1653,8 @@
       </div>
 
       <div id="resultsMiniAnalytics"></div>
+
+      <div id="studentGradeBookSection" class="sub-section sf-gradebook-section" aria-live="polite"></div>
 
       <form id="resultForm" class="grid sub-section">
         <h3 style="grid-column:1/-1;margin-bottom:0">Enter or update a subject score</h3>
@@ -1559,7 +1803,7 @@
                 <div id="rcLogoPreview" class="sf-logo-preview-box"><span class="muted">No logo</span></div>
                 <div class="row-tight" style="flex-wrap:wrap">
                   <button id="rcRemoveLogoBtn" type="button" class="secondary btn-sm hidden">Remove logo</button>
-                  <small class="muted">Auto-resized for sharp PDF export.</small>
+                  <small class="muted">Synced across Staff &amp; Parent headers, Admissions, Fee Receipts, and Report Cards.</small>
                 </div>
               </div>
             </div>
@@ -1740,6 +1984,16 @@
         </div>
       </div>
 
+      <div class="sf-section-photo-strip">
+        <div class="sf-section-photo-media">
+          <img src="/assets/school/school-finance-office.jpg" alt="School bursar reviewing financial ledgers, printed receipts, and a laptop inside a sunlit school administration office" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+        </div>
+        <div class="sf-section-photo-copy">
+          <strong>Transparent School Accounting &amp; Receipt Controls</strong>
+          <p>Log fee collections, other school income, receipt-backed expenses, and staff payroll with full approval workflows and an audit trail.</p>
+        </div>
+      </div>
+
       <div id="financeNotice" class="message hidden" role="status"></div>
 
       <div class="segmented-tabs" id="financeTabs" aria-label="Finance sections">
@@ -1828,10 +2082,23 @@
             <div class="field"><label for="financeExpenseAmount">Amount</label><input id="financeExpenseAmount" type="number" min="0.01" step="0.01" required></div>
             <div class="field"><label for="financeExpenseDate">Expense date</label><input id="financeExpenseDate" type="date" required></div>
             <div class="field"><label for="financeExpenseSupplier">Supplier / payee (optional)</label><input id="financeExpenseSupplier" maxlength="120"></div>
-            <div class="field"><label for="financeExpenseReceipt">Receipt path (optional)</label><input id="financeExpenseReceipt" maxlength="240" placeholder="Storage path, if uploaded"></div>
+            <div class="field sf-receipt-upload-field">
+              <label for="financeExpenseReceiptFile">Receipt photo (optional)</label>
+              <div class="sf-receipt-upload-row">
+                <input id="financeExpenseReceiptFile" type="file" accept="image/png,image/jpeg,image/webp" capture="environment">
+                <input id="financeExpenseReceipt" type="hidden" value="">
+              </div>
+              <div id="financeExpenseReceiptPreviewWrap" class="sf-receipt-upload-preview hidden">
+                <img id="financeExpenseReceiptPreview" src="" alt="Uploaded expense receipt preview" referrerpolicy="no-referrer">
+                <div class="sf-receipt-upload-meta">
+                  <span id="financeExpenseReceiptMeta">Receipt attached</span>
+                  <button type="button" id="financeExpenseReceiptClear" class="secondary btn-sm">Remove</button>
+                </div>
+              </div>
+            </div>
             <div class="field" style="align-self:end"><button type="submit">Save draft expense</button></div>
           </form>
-          <p class="notice">An expense must be submitted and approved before it can be marked as paid. Keep the receipt separately; file uploads will be added after the workflow is validated.</p>
+          <p class="notice">An expense must be submitted and approved before it can be marked as paid. Attach a receipt photo (auto-compressed for zero-cost storage) so approvers can verify every claim.</p>
         </div>
         <div class="sub-section">
           <h3>Expenses &amp; approvals</h3>
@@ -2172,6 +2439,131 @@
     </div>
   </div>
 
+  <!-- Expense Receipt Photo Lightbox Modal -->
+  <div id="expenseReceiptBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="expenseReceiptModal" class="sf-modal sf-receipt-modal" role="dialog" aria-modal="true" aria-labelledby="expenseReceiptTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="expenseReceiptTitle">Expense Receipt</h2>
+          <p class="muted" id="expenseReceiptSub">Attached proof of payment for finance verification.</p>
+        </div>
+        <button id="closeExpenseReceiptBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close Expense Receipt">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="sf-receipt-lightbox-body">
+        <div id="expenseReceiptMeta" class="sf-receipt-lightbox-meta"></div>
+        <div class="sf-receipt-lightbox-stage">
+          <img id="expenseReceiptImg" src="" alt="Expense receipt image" referrerpolicy="no-referrer">
+        </div>
+      </div>
+      <div class="sf-modal-foot sf-debug-foot">
+        <a id="downloadExpenseReceiptBtn" class="secondary btn-sm" href="#" download="expense-receipt.jpg" style="text-decoration:none;display:inline-flex;align-items:center">Download Image</a>
+        <button id="printExpenseReceiptBtn" type="button">Print Receipt</button>
+        <button type="button" class="secondary" data-expense-receipt-close>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- School Crest & Cross-Portal Branding Modal -->
+  <div id="schoolBrandBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="schoolBrandModal" class="sf-modal" role="dialog" aria-modal="true" aria-labelledby="schoolBrandTitle" style="max-width:480px">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="schoolBrandTitle">School Crest &amp; Logo</h2>
+          <p class="muted">Displayed in the Staff Portal, Parent Portal, Public Admissions page, Fee Receipts, and Report Cards.</p>
+        </div>
+        <button id="closeSchoolBrandBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close School Crest dialog">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="sf-modal-body" style="padding:18px 20px;display:flex;flex-direction:column;gap:14px">
+        <div id="schoolBrandStatus" class="message hidden" role="status"></div>
+        <div class="sf-brand-modal-preview-row">
+          <div id="schoolBrandPreviewBox" class="sf-brand-modal-preview">
+            <span class="muted">No crest</span>
+          </div>
+          <div style="flex:1;min-width:0">
+            <strong id="schoolBrandNameLabel" style="display:block;font-size:15px;margin-bottom:4px">SchoolFlow</strong>
+            <p class="muted" style="margin:0;font-size:12.5px">Upload a square PNG, JPG, or WebP crest. Automatically resized for fast loading at zero storage cost.</p>
+          </div>
+        </div>
+        <div class="field" style="margin:0">
+          <label for="schoolBrandLogoFile">Upload school crest (PNG, JPG, or WebP)</label>
+          <input id="schoolBrandLogoFile" type="file" accept="image/png,image/jpeg,image/webp">
+        </div>
+      </div>
+      <div class="sf-modal-foot sf-debug-foot">
+        <button id="schoolBrandRemoveBtn" type="button" class="secondary hidden">Remove Crest</button>
+        <button type="button" data-school-brand-close>Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Edit Class Modal -->
+  <div id="editClassBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="editClassModal" class="sf-modal" role="dialog" aria-modal="true" aria-labelledby="editClassTitle" style="max-width:460px">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="editClassTitle">Edit class</h2>
+          <p class="muted">Rename this class or update its assigned class teacher.</p>
+        </div>
+        <button id="closeEditClassBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close Edit Class dialog">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <form id="editClassForm">
+        <div class="sf-modal-body" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px">
+          <input id="editClassId" type="hidden" value="">
+          <div id="editClassStatus" class="message hidden" role="status"></div>
+          <div class="field" style="margin:0">
+            <label for="editClassName">Class name</label>
+            <input id="editClassName" maxlength="80" required placeholder="e.g. JS 1A">
+          </div>
+          <div class="field" style="margin:0">
+            <label for="editClassTeacher">Assigned teacher (optional)</label>
+            <select id="editClassTeacher"><option value="">Unassigned</option></select>
+          </div>
+        </div>
+        <div class="sf-modal-foot sf-debug-foot">
+          <button type="button" class="secondary" data-edit-class-close>Cancel</button>
+          <button id="saveEditClassBtn" type="submit">Save changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Delete Class Modal -->
+  <div id="deleteClassBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="deleteClassModal" class="sf-modal" role="dialog" aria-modal="true" aria-labelledby="deleteClassTitle" style="max-width:480px">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="deleteClassTitle">Delete class</h2>
+          <p id="deleteClassSubtitle" class="muted">Remove this class from your school.</p>
+        </div>
+        <button id="closeDeleteClassBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close Delete Class dialog">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <form id="deleteClassForm">
+        <div class="sf-modal-body" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px">
+          <input id="deleteClassId" type="hidden" value="">
+          <div id="deleteClassStatus" class="message hidden" role="status"></div>
+          <p id="deleteClassSummary" style="margin:0;font-size:14px;line-height:1.5"></p>
+          <div id="deleteClassReassignWrap" class="field hidden" style="margin:0">
+            <label for="deleteClassReassign">Move existing students to another class *</label>
+            <select id="deleteClassReassign"><option value="">Choose destination class</option></select>
+            <small class="muted">All linked students, attendance logs, and meetings will transfer safely before this class is deleted.</small>
+          </div>
+        </div>
+        <div class="sf-modal-foot sf-debug-foot">
+          <button type="button" class="secondary" data-delete-class-close>Cancel</button>
+          <button id="confirmDeleteClassBtn" type="submit" class="sf-btn-danger">Delete class</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- QR Code Attendance Scanner Modal -->
   <div id="qrScannerBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
     <div id="qrScannerModal" class="sf-modal sf-qr-modal" role="dialog" aria-modal="true" aria-labelledby="qrScannerTitle">
@@ -2274,6 +2666,35 @@
   <div class="shell-footer-note">
     <p class="notice" style="margin:0">Privacy: do not use real student records until your school has reviewed permissions, configured account recovery and email delivery, and tested its access controls. Never put a Supabase service-role key in this page.</p>
   </div>
+
+  <aside id="floatingQuickActions" class="sf-floating-dock hidden" aria-label="Quick actions bar">
+    <div class="sf-floating-dock-inner">
+      <button id="fqNewStudentBtn" type="button" class="sf-dock-btn sf-dock-btn--primary" title="Create a new student record (Alt+Shift+N)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/></svg>
+        <span id="fqNewStudentLabel">New Student</span>
+      </button>
+      <button id="fqRecordAttendanceBtn" type="button" class="sf-dock-btn sf-dock-btn--emerald" title="Record student attendance instantly (Alt+Shift+A)">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg>
+        <span>Record Attendance</span>
+      </button>
+      <span class="sf-dock-sep" aria-hidden="true"></span>
+      <button id="fqOpenRegisterBtn" type="button" class="sf-dock-btn sf-dock-btn--ghost" title="Open full daily class register">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+        <span>Register</span>
+      </button>
+      <button id="fqScanQrBtn" type="button" class="sf-dock-btn sf-dock-btn--ghost" title="Scan student QR attendance badge">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-3"/><path d="M14 20h6"/></svg>
+        <span>Scan QR</span>
+      </button>
+      <button id="fqCollapseBtn" type="button" class="sf-dock-collapse" aria-label="Minimize quick actions bar" aria-expanded="true" title="Minimize quick actions bar">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
+    </div>
+    <button id="fqExpandBtn" type="button" class="sf-dock-pill-expand hidden" aria-label="Show quick actions bar" aria-expanded="false">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      <span>Quick Actions</span>
+    </button>
+  </aside>
 </div>
 <script>
 /* Keep the login form from falling back to a full-page native submission if the module fails to load. */

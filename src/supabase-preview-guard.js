@@ -7,6 +7,8 @@ const READ_ONLY_RPC_ALLOWLIST = new Set([
   "schoolflow_my_role",
   "schoolflow_my_parent_schools",
   "schoolflow_parent_message_recipients",
+  "schoolflow_parent_message_recipients_for_student",
+  "schoolflow_staff_message_recipients",
 ]);
 
 const READ_ONLY_MESSAGE =

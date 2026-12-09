@@ -6,7 +6,11 @@
     { "source": "/api/academics/board", "destination": "/api/roadmap?route=academics" },
     { "source": "/api/fees/transfer-proof", "destination": "/api/roadmap?route=fee-proof" },
     { "source": "/api/admissions/public-school", "destination": "/api/roadmap?route=public-school" },
-    { "source": "/api/admissions/public-apply", "destination": "/api/roadmap?route=public-apply" }
+    { "source": "/api/admissions/public-apply", "destination": "/api/roadmap?route=public-apply" },
+    { "source": "/api/meetings", "destination": "/api/roadmap?route=meetings" },
+    { "source": "/api/announcements", "destination": "/api/roadmap?route=announcements" },
+    { "source": "/api/school/branding", "destination": "/api/roadmap?route=school-branding" },
+    { "source": "/api/classes/manage", "destination": "/api/roadmap?route=classes-manage" }
   ],
   "headers": [
     {

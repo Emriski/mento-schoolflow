@@ -7,6 +7,8 @@ import crypto from "node:crypto";
 import { getSupabaseServerConfig } from "./auth.js";
 import { readJsonBody, sendJson } from "./gemini.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
+import { getFallbackSchoolLogo, sanitizeLogoDataUrl } from "./school-branding.js";
+import { dedupeClassRows } from "../../src/class-utils.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -70,8 +72,8 @@ export async function handlePublicSchoolInfoRequest(req, res) {
   }
 
   try {
-    const [schoolRes, classesRes] = await Promise.all([
-      fetch(`${svc.url}/rest/v1/schools?select=id,name&id=eq.${encodeURIComponent(schoolId)}&limit=1`, {
+    const [schoolResWithLogo, classesRes] = await Promise.all([
+      fetch(`${svc.url}/rest/v1/schools?select=id,name,logo_data_url&id=eq.${encodeURIComponent(schoolId)}&limit=1`, {
         headers: svc.headers,
       }),
       fetch(
@@ -79,6 +81,13 @@ export async function handlePublicSchoolInfoRequest(req, res) {
         { headers: svc.headers }
       ),
     ]);
+    let schoolRes = schoolResWithLogo;
+    if (!schoolRes.ok) {
+      schoolRes = await fetch(
+        `${svc.url}/rest/v1/schools?select=id,name&id=eq.${encodeURIComponent(schoolId)}&limit=1`,
+        { headers: svc.headers }
+      );
+    }
     if (!schoolRes.ok) {
       return sendJson(res, 502, { error: "Unable to load school information." });
     }
@@ -86,10 +95,13 @@ export async function handlePublicSchoolInfoRequest(req, res) {
     if (!Array.isArray(schools) || !schools[0]) {
       return sendJson(res, 404, { error: "School not found. Please check your admission link." });
     }
-    const classes = classesRes.ok ? await classesRes.json().catch(() => []) : [];
+    const rawClasses = classesRes.ok ? await classesRes.json().catch(() => []) : [];
+    const { unique: dedupedClasses } = dedupeClassRows(Array.isArray(rawClasses) ? rawClasses : []);
+    const safeLogo =
+      sanitizeLogoDataUrl(schools[0].logo_data_url || "") || getFallbackSchoolLogo(schools[0].id);
     return sendJson(res, 200, {
-      school: { id: schools[0].id, name: schools[0].name },
-      classes: Array.isArray(classes) ? classes.map((c) => ({ id: c.id, name: c.name })) : [],
+      school: { id: schools[0].id, name: schools[0].name, logoDataUrl: safeLogo || "" },
+      classes: dedupedClasses.map((c) => ({ id: c.id, name: c.name })),
     });
   } catch {
     return sendJson(res, 502, { error: "Unable to reach school directory right now." });

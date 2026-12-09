@@ -309,20 +309,24 @@ export async function computeSchoolRoute({
   }
 }
 
-export function loadCampusLocation(schoolId = "default") {
+export function loadCampusLocation(schoolId) {
   try {
     const all = JSON.parse(localStorage.getItem(CAMPUS_STORAGE_KEY) || "{}");
-    return all[schoolId] || all.default || null;
+    const key = String(schoolId || "").trim();
+    if (key && key !== "default") {
+      return all[key] || null;
+    }
+    return all.default || null;
   } catch {
     return null;
   }
 }
 
-export function saveCampusLocation(schoolId = "default", data) {
+export function saveCampusLocation(schoolId, data) {
   try {
     const all = JSON.parse(localStorage.getItem(CAMPUS_STORAGE_KEY) || "{}");
-    all[schoolId || "default"] = data;
-    all.default = data; // shared so Parent Portal on the same device immediately sees the school pin
+    const key = String(schoolId || "").trim() || "default";
+    all[key] = data;
     localStorage.setItem(CAMPUS_STORAGE_KEY, JSON.stringify(all));
   } catch {
     // ignore storage quota errors

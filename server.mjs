@@ -23,6 +23,11 @@ import {
   handlePublicApplyRequest,
   handlePublicSchoolInfoRequest,
 } from "./api/_lib/public-admissions.js";
+import { handleMeetingsRequest } from "./api/_lib/meetings.js";
+import { handleAnnouncementsRequest } from "./api/_lib/announcements.js";
+import { handleSchoolBrandingRequest } from "./api/_lib/school-branding.js";
+import { handleClassesManageRequest } from "./api/_lib/classes-manage.js";
+import { blockReadOnlyPreviewMutation } from "./api/_lib/preview-guard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.join(__dirname, "dist");
@@ -40,10 +45,12 @@ const MIME_TYPES = {
   ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
   ".ico": "image/x-icon",
   ".txt": "text/plain; charset=utf-8",
   ".woff": "font/woff",
@@ -105,6 +112,17 @@ async function handleRequest(req, res) {
     if (reqUrl.pathname === "/api/config/maps") {
       return await handleMapsConfigRequest(req, res);
     }
+    const allowReadMethods =
+      reqUrl.pathname === "/api/billing/status" ||
+      reqUrl.pathname === "/api/academics/board" ||
+      reqUrl.pathname === "/api/fees/transfer-proof" ||
+      reqUrl.pathname === "/api/admissions/public-school" ||
+      reqUrl.pathname === "/api/meetings" ||
+      reqUrl.pathname === "/api/announcements" ||
+      reqUrl.pathname === "/api/school/branding";
+    if (blockReadOnlyPreviewMutation(req, res, { allowReadMethods })) {
+      return;
+    }
     if (reqUrl.pathname === "/api/ai/transcribe") {
       return await handleTranscribeRequest(req, res);
     }
@@ -140,6 +158,18 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/admissions/public-apply") {
       return await handlePublicApplyRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/meetings") {
+      return await handleMeetingsRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/announcements") {
+      return await handleAnnouncementsRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/school/branding") {
+      return await handleSchoolBrandingRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/classes/manage") {
+      return await handleClassesManageRequest(req, res);
     }
     return sendJson(res, 404, { error: "API route not found." });
   }

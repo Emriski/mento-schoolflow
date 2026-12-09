@@ -257,6 +257,11 @@
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
             <span class="nav-label">Messages</span>
           </button>
+          <button type="button" data-tab="meetings" title="School Meetings">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+            <span class="nav-label">Meetings</span>
+            <span id="parentMeetingsLiveDot" class="sf-nav-live-dot hidden" aria-label="Live meeting active"></span>
+          </button>
           <button type="button" data-tab="campus" title="Campus &amp; directions">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
             <span class="nav-label">Campus &amp; Directions</span>
@@ -272,6 +277,7 @@
     </aside>
 
     <div class="parent-main-wrap">
+      <div id="parentAnnouncementTicker" class="sf-ticker-host hidden"></div>
       <div class="dashboard-welcome-bar">
         <div>
           <h1 id="welcome">Your family dashboard</h1>
@@ -334,7 +340,10 @@
       <div class="section-bar">
         <div>
           <h2>Messages</h2>
-          <p class="muted">Contact your child’s teacher or the school administrator privately.</p>
+          <p class="muted">You can message teachers assigned to your child's class, or contact the school administrator privately.</p>
+        </div>
+        <div class="row-tight">
+          <button id="parentOpenMeetingsFromChat" type="button" class="secondary btn-sm">View School Meetings</button>
         </div>
       </div>
       <div class="chat-layout">
@@ -349,6 +358,7 @@
         <div class="chat-window">
           <div id="newConversation" class="hidden">
             <h3>Start a conversation</h3>
+            <p id="parentChatRuleNote" class="muted" style="font-size:12px;margin:0 0 10px">Only teachers assigned to your child's class are shown here.</p>
             <div class="field">
               <label for="chatStudent">Child</label>
               <select id="chatStudent"></select>
@@ -378,6 +388,142 @@
               <button id="sendChatMessage" type="button" disabled>Send</button>
             </div>
             <p id="chatStatus" class="status-meta" role="status" style="margin:8px 0 0"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="meetings" class="panel hidden">
+      <div class="section-bar">
+        <div>
+          <h2>Meeting Scheduler &amp; Calls</h2>
+          <p class="muted">Book 1-on-1 video or audio appointments with your child's class teacher or school administrator, generate automatic calendar alerts, and join live calls at zero cost.</p>
+        </div>
+        <div class="row-tight">
+          <span class="status" id="parentMeetingsCount">0 meetings</span>
+          <button id="parentToggleAlertsBtn" type="button" class="secondary btn-sm sf-alerts-btn">Enable Calendar Alerts</button>
+          <button id="parentRefreshMeetingsBtn" type="button" class="secondary btn-sm">Refresh</button>
+        </div>
+      </div>
+      <div class="sf-section-photo-strip">
+        <div class="sf-section-photo-media">
+          <img src="/assets/school/school-virtual-classroom.jpg" alt="Smiling teacher in a bright classroom conducting a live video call parent-teacher meeting on a laptop" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+        </div>
+        <div class="sf-section-photo-copy">
+          <strong>Face-to-Face Parent–Teacher Meetings from Anywhere</strong>
+          <p>Book a convenient slot with your child's teacher or school administrator, add it to your calendar, and join securely inside SchoolFlow at zero cost.</p>
+        </div>
+      </div>
+
+      <div id="parentMeetingsNotice" class="message warning hidden" style="margin-bottom:14px"></div>
+      <div id="parentUpcomingAlertStrip"></div>
+
+      <div class="sf-meetings-grid">
+        <div class="card">
+          <div class="sf-sched-form-head">
+            <h3>Book an appointment</h3>
+            <span class="sf-sched-cost-tag">$0 Built-In</span>
+          </div>
+          <p id="parentBookRuleNote" class="muted" style="font-size:12px;margin:0 0 12px">Book a 1-on-1 call with teachers assigned to your child's class or your school administrator.</p>
+
+          <form id="parentBookMeetingForm">
+            <div class="field">
+              <label for="parentBookStudent">Child</label>
+              <select id="parentBookStudent" required></select>
+            </div>
+
+            <div class="grid" style="grid-template-columns:1fr 1fr;gap:10px">
+              <div class="field">
+                <label for="parentBookRole">Meet with</label>
+                <select id="parentBookRole">
+                  <option value="teacher">Child's Class Teacher</option>
+                  <option value="admin">School Administrator</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="parentBookCallMode">Call mode</label>
+                <select id="parentBookCallMode">
+                  <option value="video">Video &amp; Audio</option>
+                  <option value="audio">Audio-Only (Low Data)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="parentBookHost">Teacher / Administrator</label>
+              <select id="parentBookHost" required>
+                <option value="">Choose a recipient</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="parentBookTitle">Appointment topic</label>
+              <input id="parentBookTitle" maxlength="160" required placeholder="e.g., Mid-Term Progress Check-In">
+            </div>
+
+            <div class="sf-sched-picker-box">
+              <div class="grid" style="grid-template-columns:1.2fr 0.8fr;gap:10px">
+                <div class="field" style="margin-bottom:8px">
+                  <label for="parentBookDate">Date</label>
+                  <input id="parentBookDate" type="date" required>
+                </div>
+                <div class="field" style="margin-bottom:8px">
+                  <label for="parentBookDuration">Duration</label>
+                  <select id="parentBookDuration">
+                    <option value="15">15 min</option>
+                    <option value="30" selected>30 min</option>
+                    <option value="45">45 min</option>
+                    <option value="60">60 min</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="sf-quick-days">
+                <button type="button" class="sf-quick-day-btn" data-parent-quick-day="today">Today</button>
+                <button type="button" class="sf-quick-day-btn" data-parent-quick-day="tomorrow">Tomorrow</button>
+                <button type="button" class="sf-quick-day-btn" data-parent-quick-day="next-monday">Next Monday</button>
+              </div>
+
+              <div class="field" style="margin-top:10px;margin-bottom:8px">
+                <div class="sf-slot-header">
+                  <label for="parentBookCustomTime" style="margin:0">Time slot</label>
+                  <input id="parentBookCustomTime" type="time" value="10:00" aria-label="Custom appointment time" class="sf-custom-time-input">
+                </div>
+                <div id="parentBookTimeSlots" class="sf-slot-grid" role="group" aria-label="Available appointment time slots"></div>
+              </div>
+
+              <div id="parentBookConflictWarn" class="sf-conflict-warn hidden" role="status"></div>
+            </div>
+
+            <div class="field">
+              <label for="parentBookNotes">Notes / questions (optional)</label>
+              <textarea id="parentBookNotes" rows="2" maxlength="500" placeholder="Share what you would like to discuss…"></textarea>
+            </div>
+
+            <label class="sf-auto-ics-check">
+              <input id="parentBookAutoIcs" type="checkbox" checked>
+              <span>Auto-generate calendar notification (.ics with 15m &amp; 5m alerts)</span>
+            </label>
+
+            <div class="row" style="gap:10px;margin-top:12px">
+              <button id="parentBookSubmitBtn" type="submit" class="btn-sm" style="flex:1">Book Appointment &amp; Generate Alert</button>
+            </div>
+            <p id="parentBookStatus" class="status-meta" role="status" style="margin:10px 0 0"></p>
+            <div id="parentBookedNotifyBanner" class="sf-booked-banner hidden" role="status"></div>
+          </form>
+        </div>
+
+        <div class="sf-sched-right-col">
+          <div class="card">
+            <div id="parentSchedulerCalendar"></div>
+          </div>
+          <div class="card">
+            <div class="sf-meetings-list-head">
+              <h3 id="parentAgendaHeading">Scheduled meetings</h3>
+            </div>
+            <div id="parentMeetingsList" class="sf-meetings-list">
+              <p class="muted">No meetings scheduled for your family right now.</p>
+            </div>
           </div>
         </div>
       </div>

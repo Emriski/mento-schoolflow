@@ -5,6 +5,10 @@ import {
   handlePublicApplyRequest,
   handlePublicSchoolInfoRequest,
 } from "./_lib/public-admissions.js";
+import { handleMeetingsRequest } from "./_lib/meetings.js";
+import { handleAnnouncementsRequest } from "./_lib/announcements.js";
+import { handleSchoolBrandingRequest } from "./_lib/school-branding.js";
+import { handleClassesManageRequest } from "./_lib/classes-manage.js";
 import { sendJson } from "./_lib/gemini.js";
 
 export default async function handler(req, res) {
@@ -20,5 +24,9 @@ export default async function handler(req, res) {
   if (route === "fee-proof") return handleFeeTransferProofRequest(req, res);
   if (route === "public-school") return handlePublicSchoolInfoRequest(req, res);
   if (route === "public-apply") return handlePublicApplyRequest(req, res);
+  if (route === "meetings") return handleMeetingsRequest(req, res);
+  if (route === "announcements") return handleAnnouncementsRequest(req, res);
+  if (route === "school-branding") return handleSchoolBrandingRequest(req, res);
+  if (route === "classes-manage") return handleClassesManageRequest(req, res);
   return sendJson(res, 404, { error: "Roadmap API route not found." });
 }

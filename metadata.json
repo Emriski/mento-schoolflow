@@ -3,7 +3,8 @@
   "description": "School operations staff and parent portal with voice audio transcription, Gemini assistant, live Google Search grounding, and Google Maps integration.",
   "requestFramePermissions": [
     "microphone",
-    "geolocation"
+    "geolocation",
+    "camera"
   ],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

@@ -1,6 +1,7 @@
 import { registerSchoolFlowServiceWorker } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
 import { mountGeminiAssistant, fetchFeatureFlags } from "./ai-helpers.js";
+import { applySchoolBrandLogo } from "./school-media.js";
 
 registerSchoolFlowServiceWorker();
 
@@ -54,6 +55,11 @@ async function init() {
     document.title = `${schoolName} · Online Admission · SchoolFlow`;
     if ($("applyHeaderSchool")) $("applyHeaderSchool").textContent = schoolName;
     if ($("applySchoolTitle")) $("applySchoolTitle").textContent = `Apply to ${schoolName}`;
+    applySchoolBrandLogo({
+      logoDataUrl: json.school?.logoDataUrl || "",
+      schoolName,
+      defaultName: "SchoolFlow",
+    });
     const sel = $("pubClass");
     if (sel) {
       sel.innerHTML =
@@ -184,7 +190,7 @@ const admissionsAssistant = mountGeminiAssistant({
 });
 
 fetchFeatureFlags()
-  .then((flags) => admissionsAssistant.setVisible(Boolean(flags.aiChat)))
+  .then((flags) => admissionsAssistant.setVisible(Boolean(flags.aiChatReady)))
   .catch(() => {});
 
 init();

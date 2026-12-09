@@ -13,6 +13,7 @@ import {
  printHtmlInHiddenIframe,
 } from "./qr-attendance.js";
 import { renderTermScoreTrendHtml } from "./score-trend-chart.js";
+import { renderTermProgressWidget } from "./term-progress.js";
 import {
  buildAttendanceSeries,
  renderAttendanceOverviewChartHtml,
@@ -914,6 +915,14 @@ function renderWorkspaceOverview(){
 
  const selectedYear=$('overviewYearSelect')?.value||currentAcademicYear();
  const selectedTerm=$('overviewTermSelect')?.value||'First Term';
+
+ renderTermProgressWidget($('dashboardTermProgress'),{
+  academicYear:selectedYear,
+  term:selectedTerm,
+  schoolId:profile?.school_id||'default',
+  editable:true,
+  onFeedback:(text,type)=>showToast(text,{type:type||'info'}),
+ });
 
  // Update top bar notification badge with real pending admissions count
  const notifBadge=$('topNotificationCount');

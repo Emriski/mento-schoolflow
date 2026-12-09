@@ -1811,6 +1811,7 @@ body.sidebar-collapsed .sf-sidebar button.sidebar-quick-add-btn {
 }
 
 .kpi-card {
+  position: relative;
   background: var(--sf-surface);
   border: 1px solid var(--sf-border);
   border-radius: var(--sf-radius-lg);
@@ -1821,7 +1822,11 @@ body.sidebar-collapsed .sf-sidebar button.sidebar-quick-add-btn {
   align-items: center;
   gap: 14px;
   min-width: 0;
-  transition: transform var(--sf-transition), border-color var(--sf-transition), box-shadow var(--sf-transition);
+  will-change: transform;
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease;
 }
 
 .kpi-card:has(.kpi-card-top) {
@@ -1839,10 +1844,18 @@ body.sidebar-collapsed .sf-sidebar button.sidebar-quick-add-btn {
   min-width: 0;
 }
 
-.kpi-card:hover {
+.kpi-card:hover,
+.kpi-card:focus-within {
+  z-index: 2;
   border-color: var(--sf-accent-border);
-  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.06);
-  transform: translateY(-1px);
+  box-shadow:
+    0 14px 30px -6px rgba(15, 23, 42, 0.11),
+    0 4px 12px -2px rgba(37, 99, 235, 0.08);
+  transform: translateY(-2px) scale(1.018);
+}
+
+.kpi-card:active {
+  transform: translateY(0) scale(1.005);
 }
 
 .kpi-card-body {
@@ -1944,6 +1957,12 @@ body.sidebar-collapsed .sf-sidebar button.sidebar-quick-add-btn {
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.kpi-card:hover .kpi-icon,
+.kpi-card:focus-within .kpi-icon {
+  transform: scale(1.05);
 }
 
 /* Vibrant solid icon squares matching reference summary cards */
@@ -2935,6 +2954,7 @@ body.sidebar-collapsed .sf-sidebar button.sidebar-quick-add-btn {
 
 .report-kpi,
 .kpi {
+  position: relative;
   min-width: 0;
   padding: 15px 16px;
   border: 1px solid var(--sf-border);
@@ -2943,6 +2963,39 @@ body.sidebar-collapsed .sf-sidebar button.sidebar-quick-add-btn {
   font-size: 12.5px;
   font-weight: 500;
   color: var(--sf-muted);
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease,
+    background-color 220ms ease;
+}
+
+.report-kpi:hover,
+.kpi:hover {
+  z-index: 2;
+  background: var(--sf-surface);
+  border-color: var(--sf-accent-border);
+  box-shadow:
+    0 12px 24px -6px rgba(15, 23, 42, 0.1),
+    0 3px 10px -2px rgba(37, 99, 235, 0.07);
+  transform: translateY(-2px) scale(1.015);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kpi-card,
+  .kpi-card:hover,
+  .kpi-card:focus-within,
+  .kpi-card:active,
+  .kpi-icon,
+  .kpi-card:hover .kpi-icon,
+  .kpi-card:focus-within .kpi-icon,
+  .report-kpi,
+  .report-kpi:hover,
+  .kpi,
+  .kpi:hover {
+    transform: none;
+    transition: box-shadow 160ms ease, border-color 160ms ease;
+  }
 }
 
 .report-kpi strong,
@@ -8330,3 +8383,551 @@ input[readonly] {
  .sf-dashboard-visual-eyebrow { font-size: 8px; }
 }
 @media (max-width: 390px) { .sf-dashboard-visual img { width: 29%; } }
+
+/* =========================================================================
+ * Dashboard Header Academic Term Progress Bar (Staff & Parent Portals)
+ * ========================================================================= */
+.sf-term-progress {
+  flex: 1 0 100%;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.sf-term-progress-card {
+  background: var(--sf-surface, #ffffff);
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 14px;
+  padding: 13px 16px 12px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.sf-term-progress-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sf-term-progress-title-group {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sf-term-progress-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sf-muted, #64748b);
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-term-progress-sep {
+  color: #cbd5e1;
+}
+
+.sf-term-progress-week {
+  font-family: var(--sf-font-display);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--sf-ink, #0f172a);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.sf-term-progress-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sf-term-progress-remaining {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #1e40af;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-term-progress-card.is-closing .sf-term-progress-remaining {
+  color: #b45309;
+}
+
+.sf-term-progress-card.is-completed .sf-term-progress-remaining {
+  color: #15803d;
+}
+
+.sf-term-progress-card.is-upcoming .sf-term-progress-remaining {
+  color: #475569;
+}
+
+.sf-term-progress-pct {
+  font-family: var(--sf-font-mono, ui-monospace, monospace);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sf-ink, #0f172a);
+  background: var(--sf-surface-subtle, #f1f5f9);
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 7px;
+  padding: 2px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-term-edit-btn {
+  background: transparent;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  color: var(--sf-muted, #475569);
+  border-radius: 7px;
+  padding: 3px 9px;
+  min-height: 26px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 160ms ease, color 160ms ease, background-color 160ms ease;
+}
+
+.sf-term-edit-btn:hover {
+  background: var(--sf-surface-subtle, #f8fafc);
+  border-color: var(--sf-accent-border, #93c5fd);
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-term-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: #edf2f7;
+  overflow: hidden;
+  border: 1px solid rgba(15, 23, 42, 0.05);
+}
+
+.sf-term-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #1d4ed8 0%, #3b82f6 65%, #60a5fa 100%);
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sf-term-progress--parent .sf-term-fill {
+  background: linear-gradient(90deg, #0f766e 0%, #14b8a6 70%, #2dd4bf 100%);
+}
+
+.sf-term-progress-card.is-closing .sf-term-fill {
+  background: linear-gradient(90deg, #d97706 0%, #f59e0b 100%);
+}
+
+.sf-term-progress-card.is-completed .sf-term-fill {
+  background: linear-gradient(90deg, #15803d 0%, #22c55e 100%);
+}
+
+.sf-term-ticks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.sf-term-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.sf-term-progress-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--sf-muted, #64748b);
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-term-editor {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--sf-border, #e2e8f0);
+}
+
+.sf-term-editor-fields {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.sf-term-editor-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+.sf-term-editor-fields span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sf-muted, #475569);
+}
+
+.sf-term-editor-fields input[type="date"] {
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 13px;
+  width: auto;
+}
+
+.sf-term-editor-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .sf-term-progress-card {
+    padding: 12px 13px;
+  }
+  .sf-term-progress-top {
+    gap: 6px;
+  }
+  .sf-term-progress-metrics {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .sf-term-editor-fields {
+    width: 100%;
+  }
+  .sf-term-editor-fields label {
+    flex: 1 1 130px;
+  }
+  .sf-term-editor-fields input[type="date"] {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-term-fill {
+    transition: none;
+  }
+}
+
+/* =========================================================================
+ * Education Photography Frames, Portal Showcase Banners & Campus Headers
+ * ========================================================================= */
+.sf-auth-photo-frame {
+  position: relative;
+  margin: 20px 0 0;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(135deg, #0d1f47 0%, #1d3d85 100%);
+  height: clamp(178px, 23vh, 224px);
+  box-shadow: 0 14px 32px rgba(4, 12, 30, 0.34);
+}
+
+.sf-auth-photo-frame--parent {
+  background: linear-gradient(135deg, #082931 0%, #11535d 100%);
+}
+
+.sf-auth-photo-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 26%;
+  display: block;
+}
+
+.sf-auth-photo-caption {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 28px 16px 12px;
+  background: linear-gradient(180deg, rgba(7, 18, 43, 0) 0%, rgba(7, 18, 43, 0.72) 48%, rgba(7, 18, 43, 0.92) 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sf-auth-photo-frame--parent .sf-auth-photo-caption {
+  background: linear-gradient(180deg, rgba(6, 29, 36, 0) 0%, rgba(6, 29, 36, 0.72) 48%, rgba(6, 29, 36, 0.92) 100%);
+}
+
+.sf-auth-photo-caption strong {
+  font-family: var(--sf-font-display);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.25;
+}
+
+.sf-auth-photo-caption span {
+  font-size: 12px;
+  color: #e2e8f0;
+  line-height: 1.4;
+}
+
+/* Signed-in Dashboard Welcome Banner (Staff & Parent Portals) */
+.sf-portal-banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(240px, 340px);
+  align-items: stretch;
+  background: var(--sf-surface, #ffffff);
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 16px;
+  overflow: hidden;
+  margin-bottom: 18px;
+}
+
+.sf-portal-banner-copy {
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+
+.sf-portal-banner-eyebrow {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--sf-accent, #1e3a8a);
+}
+
+.sf-portal-banner--parent .sf-portal-banner-eyebrow {
+  color: #0f766e;
+}
+
+.sf-portal-banner-copy h2 {
+  margin: 0;
+  font-family: var(--sf-font-display);
+  font-size: clamp(16.5px, 1.8vw, 19.5px);
+  font-weight: 700;
+  color: var(--sf-ink, #0f172a);
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+}
+
+.sf-portal-banner-copy p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--sf-muted, #475569);
+  max-width: 56ch;
+}
+
+.sf-portal-banner-media {
+  position: relative;
+  min-height: 136px;
+  max-height: 168px;
+  background: linear-gradient(135deg, #e2e8f0 0%, #cbd5e1 100%);
+  overflow: hidden;
+}
+
+.sf-portal-banner-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+}
+
+/* Section Photo Accent Strip (Classes & Students, Timetable & Homework) */
+.sf-section-photo-strip {
+  display: grid;
+  grid-template-columns: 184px minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  background: var(--sf-surface-subtle, #f8fafc);
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 14px;
+  overflow: hidden;
+  margin-bottom: 16px;
+}
+
+.sf-section-photo-media {
+  height: 104px;
+  background: linear-gradient(135deg, #cbd5e1 0%, #94a3b8 100%);
+  overflow: hidden;
+}
+
+.sf-section-photo-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 28%;
+  display: block;
+}
+
+.sf-section-photo-copy {
+  padding: 12px 18px 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sf-section-photo-copy strong {
+  font-family: var(--sf-font-display);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-section-photo-copy p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--sf-muted, #475569);
+  max-width: 66ch;
+}
+
+/* Admissions Shareable Link Card with Student Photo */
+.sf-public-link-card--with-photo {
+  display: grid;
+  grid-template-columns: 156px minmax(0, 1fr);
+  align-items: stretch;
+  padding: 0;
+  overflow: hidden;
+}
+
+.sf-public-link-thumb {
+  min-height: 112px;
+  background: linear-gradient(135deg, #0f224d 0%, #1d4ed8 100%);
+  overflow: hidden;
+}
+
+.sf-public-link-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 18%;
+  display: block;
+}
+
+.sf-public-link-main {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* Parent Portal Campus Hero Banner */
+.sf-campus-photo-banner {
+  position: relative;
+  margin: 0 0 16px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: linear-gradient(135deg, #07122b 0%, #19377c 100%);
+  height: clamp(168px, 24vw, 232px);
+}
+
+.sf-campus-photo-banner img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 38%;
+  display: block;
+}
+
+.sf-campus-photo-caption {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 32px 18px 14px;
+  background: linear-gradient(180deg, rgba(7, 18, 43, 0) 0%, rgba(7, 18, 43, 0.72) 50%, rgba(7, 18, 43, 0.9) 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sf-campus-photo-caption strong {
+  font-family: var(--sf-font-display);
+  font-size: 15px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.sf-campus-photo-caption span {
+  font-size: 12.5px;
+  color: #e2e8f0;
+}
+
+/* Public Online Admissions Split Hero */
+.sf-apply-hero-band--split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(210px, 290px);
+  gap: 22px;
+  align-items: center;
+}
+
+.sf-apply-hero-photo {
+  margin: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.08);
+  aspect-ratio: 16 / 10;
+  box-shadow: 0 12px 26px rgba(7, 18, 43, 0.3);
+}
+
+.sf-apply-hero-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 16%;
+  display: block;
+}
+
+@media (max-width: 900px) {
+  .sf-portal-banner {
+    grid-template-columns: 1fr;
+  }
+  .sf-portal-banner-media {
+    max-height: 186px;
+    order: -1;
+  }
+  .sf-apply-hero-band--split {
+    grid-template-columns: 1fr;
+  }
+  .sf-apply-hero-photo {
+    max-height: 200px;
+  }
+}
+
+@media (max-width: 680px) {
+  .sf-auth-photo-frame {
+    height: 172px;
+  }
+  .sf-section-photo-strip {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .sf-section-photo-media {
+    height: 140px;
+  }
+  .sf-section-photo-copy {
+    padding: 12px 14px 14px;
+  }
+  .sf-public-link-card--with-photo {
+    grid-template-columns: 1fr;
+  }
+  .sf-public-link-thumb {
+    height: 146px;
+  }
+}
+
+

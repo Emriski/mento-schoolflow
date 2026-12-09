@@ -1,4 +1,4 @@
-const CACHE_NAME = "schoolflow-shell-v4";
+const CACHE_NAME = "schoolflow-shell-v5";
 const PRECACHE_URLS = [
   "/portal.html",
   "/parent.html",
@@ -54,7 +54,7 @@ self.addEventListener("fetch", (event) => {
   if (url.pathname.startsWith("/api/")) return;
 
   // CacheFirst for static icons/images
-  if (/\.(png|svg|ico|woff2?)$/i.test(url.pathname)) {
+  if (/\.(png|jpg|jpeg|webp|svg|ico|woff2?)$/i.test(url.pathname)) {
     event.respondWith(
       caches.match(req).then((cached) => {
         if (cached) return cached;

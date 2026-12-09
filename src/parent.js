@@ -4,6 +4,7 @@ import { attachMicDictationButton, mountGeminiAssistant, setAiAuthTokenProvider,
 import { mountPwaInstallPrompt } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
 import { renderTermScoreTrendHtml } from "./score-trend-chart.js";
+import { renderTermProgressWidget, getActiveTermForDate } from "./term-progress.js";
 import { renderParentChildInsightsHtml } from "./analytics-centre.js";
 import { renderMiniStripHtml } from "./analytics-charts.js";
 import {
@@ -351,6 +352,14 @@ function render(){
  if($('parentUserAvatar'))$('parentUserAvatar').textContent=initials;
  if($('parentUserName'))$('parentUserName').textContent=user?.email||'Parent';
  $('welcome').textContent='Welcome back'+(user?.email?', '+label:'');$('childCount').textContent=children.length;$('resultCount').textContent=results.length;$('balance').textContent=money(fees.reduce((n,x)=>n+Math.max(0,Number(x.amount_due||0)-Number(x.amount_paid||0)),0));
+ const activeTermFallback=getActiveTermForDate();
+ const latestTermRef=results[0]||fees[0]||null;
+ renderTermProgressWidget($('parentTermProgress'),{
+  academicYear:latestTermRef?.academic_year||activeTermFallback.academicYear,
+  term:latestTermRef?.term||activeTermFallback.term,
+  schoolId:activeSchoolId||'default',
+  editable:false,
+ });
  $('children').innerHTML='<div class="section-head"><h2>Your children</h2><p>Attendance consistency, latest term summary, fee progress, and 3-term average score trends for your linked children.</p></div>'+(children.length?children.map(c=>{const childResults=results.filter(r=>r.student_id===c.id);const childAtt=attendance.filter(a=>a.student_id===c.id);const childFees=fees.filter(f=>f.student_id===c.id);return '<article class="student student-detailed"><div class="student-head"><div class="student-mark" aria-hidden="true">'+esc(String(c.full_name||'S').trim().split(' ').filter(Boolean).slice(0,2).map(n=>n.charAt(0)).join('').toUpperCase())+'</div><div class="student-copy"><h3>'+esc(c.full_name)+'</h3><div class="muted">Student ID: '+esc(c.student_code||'Not assigned')+'</div></div></div>'+renderParentChildInsightsHtml({child:c,results:childResults,attendance:childAtt,fees:childFees})+renderTermScoreTrendHtml(childResults,{studentName:c.full_name,compact:true})+'</article>'}).join(''):'<p class="muted">No linked children found. Please contact your school office to complete account linking.</p>');
  const validPcts=results.map(r=>Number(r.percentage)).filter(v=>Number.isFinite(v)&&v>=0&&v<=100);
  const avgPct=validPcts.length?Math.round((validPcts.reduce((s,v)=>s+v,0)/validPcts.length)*10)/10:null;

@@ -119,6 +119,14 @@
         <h1>Run your entire school from one calm workspace.</h1>
         <p class="auth-lead">Unify daily attendance registers, Nigerian CA/Exam report cards, class broadsheets, school fees, timetables, and parent communication without paperwork or spreadsheets.</p>
 
+        <figure class="sf-auth-photo-frame">
+          <img src="/assets/school/school-campus-hero.jpg" alt="Smiling students in crisp school uniforms walking across a sunlit modern Nigerian school campus courtyard" loading="eager" decoding="async" referrerpolicy="no-referrer">
+          <figcaption class="sf-auth-photo-caption">
+            <strong>Built for modern schools</strong>
+            <span>Attendance registers, term report cards, and live parent updates in one workspace</span>
+          </figcaption>
+        </figure>
+
         <div class="sf-auth-preview" aria-label="Workspace highlights">
           <div class="sf-auth-preview-head">
             <span class="sf-auth-preview-title">What schools manage inside SchoolFlow</span>
@@ -449,17 +457,19 @@
             </div>
           </div>
         </div>
+        <div id="dashboardTermProgress" class="sf-term-progress hidden" aria-live="polite"></div>
       </div>
 
-      <section class="sf-dashboard-visual" aria-label="SchoolFlow welcome">
-        <div class="sf-dashboard-visual-copy">
-          <span class="sf-dashboard-visual-eyebrow">SCHOOLFLOW • LEARN · MANAGE · SUCCEED</span>
-          <h2>Every learner. Every milestone.</h2>
-          <p>Keep your school community connected and moving forward.</p>
+      <div class="sf-portal-banner sf-portal-banner--staff">
+        <div class="sf-portal-banner-copy">
+          <span class="sf-portal-banner-eyebrow">Daily Teaching &amp; Operations</span>
+          <h2>Calm, organised classrooms start with clear records.</h2>
+          <p>Mark attendance in seconds with QR badges or one-tap roll call, record CA &amp; Exam scores, and keep guardians updated automatically.</p>
         </div>
-        <img src="/assets/schoolflow-dashboard-illustration.svg" alt="Illustration of students learning together in a school community" width="560" height="180" fetchpriority="high">
-        <span class="sf-dashboard-visual-orb" aria-hidden="true"></span>
-      </section>
+        <div class="sf-portal-banner-media">
+          <img src="/assets/school/teacher-classroom-lesson.jpg" alt="A teacher guiding smiling students at wooden desks inside a sunlit school classroom" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+        </div>
+      </div>
 
       <div id="overviewMetrics" class="kpi-grid-5" aria-live="polite"></div>
 
@@ -670,15 +680,20 @@
 
       <div id="admissionsMiniAnalytics"></div>
 
-      <div id="publicAdmissionLinkCard" class="sf-public-link-card">
-        <div class="sf-public-link-copy">
-          <strong>Shareable Public Admissions Link</strong>
-          <small class="muted">Share this link on WhatsApp, Instagram, or your school website so prospective parents can apply online straight into your Pending Admissions queue.</small>
+      <div id="publicAdmissionLinkCard" class="sf-public-link-card sf-public-link-card--with-photo">
+        <div class="sf-public-link-thumb">
+          <img src="/assets/school/student-admissions-welcome.jpg" alt="Smiling young student wearing a school uniform and backpack arriving along a sunlit school walkway" loading="lazy" decoding="async" referrerpolicy="no-referrer">
         </div>
-        <div class="sf-public-link-controls">
-          <input id="publicAdmissionLinkInput" type="text" readonly aria-label="Public admissions application URL">
-          <button id="copyPublicAdmissionLinkBtn" type="button" class="secondary btn-sm">Copy link</button>
-          <a id="sharePublicAdmissionWaLink" class="sf-wa-link" href="#" target="_blank" rel="noopener noreferrer">Share on WhatsApp</a>
+        <div class="sf-public-link-main">
+          <div class="sf-public-link-copy">
+            <strong>Shareable Public Admissions Link</strong>
+            <small class="muted">Share this link on WhatsApp, Instagram, or your school website so prospective parents can apply online straight into your Pending Admissions queue.</small>
+          </div>
+          <div class="sf-public-link-controls">
+            <input id="publicAdmissionLinkInput" type="text" readonly aria-label="Public admissions application URL">
+            <button id="copyPublicAdmissionLinkBtn" type="button" class="secondary btn-sm">Copy link</button>
+            <a id="sharePublicAdmissionWaLink" class="sf-wa-link" href="#" target="_blank" rel="noopener noreferrer">Share on WhatsApp</a>
+          </div>
         </div>
       </div>
 
@@ -1060,6 +1075,16 @@
         <div>
           <h2>Classes &amp; students</h2>
           <p class="muted">Manage classes and teachers, inspect student profiles and term performance trends, and keep transport records organised.</p>
+        </div>
+      </div>
+
+      <div class="sf-section-photo-strip">
+        <div class="sf-section-photo-media">
+          <img src="/assets/school/school-campus-hero.jpg" alt="Students walking across a modern school courtyard between academic blocks" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+        </div>
+        <div class="sf-section-photo-copy">
+          <strong>Active Class Rosters &amp; Student Profiles</strong>
+          <p>Assign class teachers, register new students individually or by CSV, and open any student profile for attendance history and score trends.</p>
         </div>
       </div>
 
@@ -1633,6 +1658,16 @@
           <select id="acadClassSelect" aria-label="Choose class for timetable and homework" style="min-width:180px">
             <option value="">Choose a class</option>
           </select>
+        </div>
+      </div>
+
+      <div class="sf-section-photo-strip">
+        <div class="sf-section-photo-media">
+          <img src="/assets/school/students-library-learning.jpg" alt="Secondary school students in uniform collaborating over textbooks and notebooks in a bright school library" loading="lazy" decoding="async" referrerpolicy="no-referrer">
+        </div>
+        <div class="sf-section-photo-copy">
+          <strong>Shared Weekly Schedules &amp; Homework</strong>
+          <p>Every timetable period and assignment posted here syncs directly to parents so families can prepare for classwork and deadlines at home.</p>
         </div>
       </div>
 

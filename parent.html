@@ -36,7 +36,7 @@
       <button id="parentMenuBtn" class="icon-btn sidebar-toggle-btn hidden" type="button" aria-label="Toggle sidebar navigation" aria-expanded="false" title="Toggle sidebar">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
       </button>
-      <span id="parentActiveCrumb" class="top-crumb hidden"><span>Parent Portal</span><span aria-hidden="true">/</span><strong>My Children</strong></span>
+      <span id="parentActiveCrumb" class="top-crumb hidden"><span>Parent Portal</span><span aria-hidden="true">/</span><strong>Dashboard</strong></span>
     </div>
     <div class="top-actions">
       <div id="parentWorkspaceSwitcherWrap" class="hidden">
@@ -230,17 +230,21 @@
       <div class="sidebar-scroll">
         <div class="nav-group">
           <span class="nav-group-title">Family</span>
-          <button class="active" type="button" data-tab="children" title="My children">
+          <button class="active" type="button" data-tab="overview" title="Dashboard">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            <span class="nav-label">Dashboard</span>
+          </button>
+          <button type="button" data-tab="children" title="My Children">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             <span class="nav-label">My Children</span>
-          </button>
-          <button type="button" data-tab="results" title="Academic results">
-            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-            <span class="nav-label">Academic Results</span>
           </button>
           <button type="button" data-tab="attendance" title="Attendance">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg>
             <span class="nav-label">Attendance</span>
+          </button>
+          <button type="button" data-tab="results" title="Academic Results">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <span class="nav-label">Academic Results</span>
           </button>
           <button type="button" data-tab="academics" title="Timetable &amp; Homework">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="22"/></svg>
@@ -248,23 +252,28 @@
           </button>
         </div>
         <div class="nav-group">
-          <span class="nav-group-title">School</span>
-          <button type="button" data-tab="fees" title="School fees">
+          <span class="nav-group-title">Fees &amp; School</span>
+          <button type="button" data-tab="fees" title="School Fees &amp; Receipts">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
-            <span class="nav-label">School Fees</span>
+            <span class="nav-label">School Fees &amp; Receipts</span>
           </button>
-          <button type="button" data-tab="messages" title="Messages">
+          <button type="button" data-tab="announcements" title="School Announcements">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
+            <span class="nav-label">Announcements</span>
+            <span id="parentNavUnreadCount" class="sf-nav-count hidden">0</span>
+          </button>
+          <button type="button" data-tab="messages" title="Teacher Communication">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            <span class="nav-label">Messages</span>
+            <span class="nav-label">Teacher Messages</span>
           </button>
           <button type="button" data-tab="meetings" title="School Meetings">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
-            <span class="nav-label">Meetings</span>
+            <span class="nav-label">School Meetings</span>
             <span id="parentMeetingsLiveDot" class="sf-nav-live-dot hidden" aria-label="Live meeting active"></span>
           </button>
-          <button type="button" data-tab="campus" title="Campus &amp; directions">
+          <button type="button" data-tab="campus" title="School Information &amp; Directions">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
-            <span class="nav-label">Campus &amp; Directions</span>
+            <span class="nav-label">School Information</span>
           </button>
         </div>
       </div>
@@ -281,60 +290,20 @@
       <div class="dashboard-welcome-bar">
         <div>
           <h1 id="welcome">Your family dashboard</h1>
-          <p class="muted">Live results, attendance, and fee information for children linked to your account.</p>
+          <p id="parentWelcomeSub" class="muted">Live attendance, academic results, homework, announcements, and school fees in one trusted space.</p>
         </div>
         <div id="parentTermProgress" class="sf-term-progress sf-term-progress--parent hidden" aria-live="polite"></div>
       </div>
 
-      <div class="sf-portal-banner sf-portal-banner--parent">
-        <div class="sf-portal-banner-copy">
-          <span class="sf-portal-banner-eyebrow">Parent &amp; Guardian Hub</span>
-          <h2>Stay close to every milestone this term.</h2>
-          <p>Review daily punctuality, download term report cards, check homework due dates, and message teachers privately in one place.</p>
-        </div>
-        <div class="sf-portal-banner-media">
-          <img src="/assets/school/students-library-learning.jpg" alt="Students in crisp school uniforms studying together around a library table with textbooks and notebooks" loading="lazy" decoding="async" referrerpolicy="no-referrer">
-        </div>
-      </div>
+      <div id="parentChildSwitcherBar" class="sf-child-switcher hidden" role="group" aria-label="Filter by child"></div>
 
-      <div class="kpi-grid-3" style="margin-bottom:20px">
-        <article class="kpi-card">
-          <div class="kpi-icon kpi-solid-blue" aria-hidden="true">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-          </div>
-          <div class="kpi-card-body">
-            <div class="kpi-card-label">Linked Children</div>
-            <strong id="childCount" class="kpi-card-value">0</strong>
-            <div class="kpi-card-note">Verified guardian links</div>
-          </div>
-        </article>
-        <article class="kpi-card">
-          <div class="kpi-icon kpi-solid-purple" aria-hidden="true">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          </div>
-          <div class="kpi-card-body">
-            <div class="kpi-card-label">Results Recorded</div>
-            <strong id="resultCount" class="kpi-card-value">0</strong>
-            <div class="kpi-card-note">Published subject scores</div>
-          </div>
-        </article>
-        <article class="kpi-card">
-          <div class="kpi-icon kpi-solid-emerald" aria-hidden="true">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
-          </div>
-          <div class="kpi-card-body">
-            <div class="kpi-card-label">Outstanding Fees</div>
-            <strong id="balance" class="kpi-card-value">—</strong>
-            <div class="kpi-card-note">Remaining school fee balance</div>
-          </div>
-        </article>
-      </div>
-
-      <section id="children" class="panel"></section>
+      <section id="overview" class="sf-parent-overview"></section>
+      <section id="children" class="panel hidden"></section>
       <section id="results" class="panel hidden"></section>
       <section id="attendance" class="panel hidden"></section>
       <section id="academics" class="panel hidden"></section>
-      <section id="fees" class="panel hidden"></section>
+      <section id="fees" class="panel sf-fees-panel hidden"></section>
+      <section id="announcements" class="panel hidden"></section>
 
     <section id="messages" class="panel hidden">
       <div class="section-bar">
@@ -533,8 +502,8 @@
     <section id="campus" class="panel hidden">
       <div class="section-bar">
         <div>
-          <h2>School campus &amp; directions</h2>
-          <p class="muted">View your school's campus address, drop-off details, and travel directions.</p>
+          <h2>School information &amp; campus directions</h2>
+          <p class="muted">View your school's profile, campus address, drop-off details, and travel directions.</p>
         </div>
         <a id="parentCampusExternalLink" class="maps-external-link hidden" href="#" target="_blank" rel="noopener noreferrer">Open in Google Maps ↗</a>
       </div>
@@ -546,6 +515,8 @@
           <span>Verified campus location, drop-off notes, and turn-by-turn travel directions</span>
         </figcaption>
       </figure>
+
+      <div id="parentSchoolInfoSummary" class="sf-school-info-grid"></div>
 
       <div class="overview-block" style="padding:16px 18px;margin-bottom:16px">
         <strong id="parentCampusName" style="display:block;font-size:15px">School campus</strong>
@@ -600,6 +571,29 @@
     </section>
     </div>
   </section>
+
+  <nav id="parentMobileNav" class="sf-mobile-bottom-nav hidden" aria-label="Quick parent navigation">
+    <button type="button" class="sf-mobile-nav-btn active" data-mobile-tab="overview">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+      <span>Home</span>
+    </button>
+    <button type="button" class="sf-mobile-nav-btn" data-mobile-tab="fees">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+      <span>Fees</span>
+    </button>
+    <button type="button" class="sf-mobile-nav-btn" data-mobile-tab="results">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+      <span>Results</span>
+    </button>
+    <button type="button" class="sf-mobile-nav-btn" data-mobile-tab="academics">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="9" y1="10" x2="9" y2="22"/></svg>
+      <span>Homework</span>
+    </button>
+    <button type="button" class="sf-mobile-nav-btn" id="parentMobileMenuTrigger" aria-label="Open all portal sections">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      <span>Menu</span>
+    </button>
+  </nav>
 
   <div class="shell-footer-note">
     <p class="notice" style="margin:0">SchoolFlow displays information recorded by your school. For corrections or account-linking help, contact the school office.</p>

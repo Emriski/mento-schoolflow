@@ -28,6 +28,19 @@ import {
 import { handleAcademicsBoardRequest } from "../api/_lib/academics-board.js";
 import { handleAnnouncementsRequest } from "../api/_lib/announcements.js";
 import { handleAcademicAiToolRequest } from "../api/_lib/gemini.js";
+import { handleFeeTransferProofRequest } from "../api/_lib/fees-proof.js";
+import {
+  sanitizeStudentPhotoUrl,
+  getStudentInitials,
+  scopeRecordsToChild,
+  scopeClassRecordsToChildren,
+  scopeConversationsToChild,
+  scopeMeetingsToChild,
+  computeFamilyFeeOverview,
+  buildPaymentBreakdown,
+  buildAttendanceAlerts,
+  buildAcademicUpdates,
+} from "../src/parent-family-utils.js";
 
 // ---------------------------------------------------------------------------
 // Test helpers: lightweight mock HTTP req/res + scoped global.fetch stub
@@ -647,3 +660,452 @@ test("portal.html and parent.html have no duplicate element IDs and src/ has zer
     assert.ok(!content.includes("document.write("), `Forbidden document.write() found in src/${entry}`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// 8. Parent Portal Redesign, Photography Asset Integrity & Regression Guards
+// ---------------------------------------------------------------------------
+test("all referenced school photographs exist on disk and parent portal redesign landmarks & bug fixes hold", () => {
+  const filesToScan = ["portal.html", "parent.html", "apply.html", "src/parent.js"];
+  const referencedImages = new Set();
+  const imgRe = /\/assets\/school\/([a-z0-9._-]+\.(?:jpg|jpeg|png|webp))/gi;
+
+  for (const rel of filesToScan) {
+    const content = fs.readFileSync(path.resolve(rel), "utf8");
+    let m;
+    while ((m = imgRe.exec(content)) !== null) {
+      referencedImages.add(m[1]);
+    }
+  }
+
+  assert.ok(referencedImages.size >= 8, `Expected at least 8 school photos referenced, got ${referencedImages.size}`);
+  for (const filename of [
+    "parent-child-fees-payment.jpg",
+    "parent-family-welcome.jpg",
+    "african-classroom-community.jpg",
+  ]) {
+    assert.ok(referencedImages.has(filename), `Expected new photograph ${filename} to be referenced in the UI`);
+  }
+
+  for (const filename of referencedImages) {
+    const absPath = path.resolve("public/assets/school", filename);
+    assert.ok(fs.existsSync(absPath), `Missing photograph asset on disk: public/assets/school/${filename}`);
+    const stat = fs.statSync(absPath);
+    assert.ok(stat.size > 10_000, `Photograph asset appears corrupt or empty: public/assets/school/${filename}`);
+  }
+
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  for (const requiredId of [
+    "overview",
+    "parentChildSwitcherBar",
+    "announcements",
+    "parentNavUnreadCount",
+    "parentMobileNav",
+    "parentMobileMenuTrigger",
+    "parentSchoolInfoSummary",
+  ]) {
+    assert.ok(parentHtml.includes(`id="${requiredId}"`), `parent.html missing required element #${requiredId}`);
+  }
+
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes("sf-staff-fees-intro"), "portal.html missing Staff School Fees family billing header");
+  assert.ok(portalHtml.includes('id="financeFeeForm"'), "portal.html must preserve existing #financeFeeForm");
+
+  const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
+  assert.ok(!parentJs.includes("activeSchoolId"), "Fixed ReferenceError activeSchoolId must not reappear in src/parent.js");
+  assert.ok(
+    parentJs.includes("buildPrintableTimetableHtml({") && !parentJs.includes("entries:timetableEntries"),
+    "Parent timetable printing must pass periods: to buildPrintableTimetableHtml"
+  );
+  assert.ok(parentJs.includes("periods:entries"), "Parent timetable printing must pass periods:entries");
+});
+
+// ---------------------------------------------------------------------------
+// 9. Multi-Child Parent Account (3 Children in Different Classes + Single-Child Compatibility)
+// ---------------------------------------------------------------------------
+test("parent account with 3 children in different classes isolates records, calculates exact family fees, and preserves single-child support", () => {
+  const schoolId = "22222222-2222-4222-8222-222222222222";
+  const children = [
+    {
+      id: "c1111111-1111-4111-8111-111111111111",
+      full_name: "Chinedu Adeyemi",
+      student_code: "ST-201",
+      class_id: "cls-pri4",
+      class_name: "Primary 4",
+      photo_url: "/assets/school/student-portrait-1.jpg",
+    },
+    {
+      id: "c2222222-2222-4222-8222-222222222222",
+      full_name: "Tomiwa Adeyemi",
+      student_code: "ST-202",
+      class_id: "cls-js1a",
+      class_name: "JS 1A",
+      photo_url: "https://cdn.example.org/students/tomiwa.jpg",
+    },
+    {
+      id: "c3333333-3333-4333-8333-333333333333",
+      full_name: "Zainab Adeyemi",
+      student_code: "ST-203",
+      class_id: "cls-ss2sci",
+      class_name: "SS 2 Science",
+      photo_url: "javascript:alert(1)",
+    },
+  ];
+
+  // Photo sanitization & initials
+  assert.equal(sanitizeStudentPhotoUrl(children[0].photo_url), "/assets/school/student-portrait-1.jpg");
+  assert.equal(sanitizeStudentPhotoUrl(children[1].photo_url), "https://cdn.example.org/students/tomiwa.jpg");
+  assert.equal(sanitizeStudentPhotoUrl(children[2].photo_url), "");
+  assert.equal(sanitizeStudentPhotoUrl("data:text/html,<script>alert(1)</script>"), "");
+  assert.equal(getStudentInitials(children[0].full_name), "CA");
+  assert.equal(getStudentInitials(children[2].full_name), "ZA");
+
+  const attendance = [
+    { id: "a1", student_id: children[0].id, status: "present", session: { attendance_date: "2026-10-14" } },
+    { id: "a2", student_id: children[0].id, status: "present", session: { attendance_date: "2026-10-13" } },
+    { id: "a3", student_id: children[1].id, status: "absent", session: { attendance_date: "2026-10-14" } },
+    { id: "a4", student_id: children[1].id, status: "late", session: { attendance_date: "2026-10-13" } },
+    { id: "a5", student_id: children[1].id, status: "absent", session: { attendance_date: "2026-10-12" } },
+    { id: "a6", student_id: children[2].id, status: "present", session: { attendance_date: "2026-10-14" } },
+  ];
+
+  const results = [
+    { id: "r1", student_id: children[0].id, subject: "Basic Science", percentage: 88, grade: "A", academic_year: "2026/2027", term: "Term 1" },
+    { id: "r2", student_id: children[1].id, subject: "Mathematics", percentage: 74, grade: "B", academic_year: "2026/2027", term: "Term 1" },
+    { id: "r3", student_id: children[2].id, subject: "Physics", percentage: 92, grade: "A1", academic_year: "2026/2027", term: "Term 1" },
+  ];
+
+  const timetable = [
+    { id: "t1", class_id: "cls-pri4", subject: "Verbal Reasoning" },
+    { id: "t2", class_id: "cls-js1a", subject: "Business Studies" },
+    { id: "t3", class_id: "cls-ss2sci", subject: "Chemistry" },
+  ];
+
+  const homework = [
+    { id: "h1", class_id: "cls-pri4", title: "Comprehension Passage 4" },
+    { id: "h2", class_id: "cls-js1a", title: "Algebra Exercise 3B" },
+    { id: "h3", class_id: "cls-ss2sci", title: "Titration Lab Report" },
+  ];
+
+  const fees = [
+    { id: "f1111111-1111-4111-8111-111111111111", school_id: schoolId, student_id: children[0].id, academic_year: "2026/2027", term: "Term 1", amount_due: 120000, amount_paid: 120000 },
+    { id: "f2222222-2222-4222-8222-222222222222", school_id: schoolId, student_id: children[1].id, academic_year: "2026/2027", term: "Term 1", amount_due: 185000, amount_paid: 100000 },
+    { id: "f3333333-3333-4333-8333-333333333333", school_id: schoolId, student_id: children[2].id, academic_year: "2026/2027", term: "Term 1", amount_due: 240000, amount_paid: 0 },
+  ];
+
+  const payments = [
+    { id: "p1", student_id: children[0].id, fee_record_id: fees[0].id, amount: 120000, is_reversed: false },
+    { id: "p2", student_id: children[1].id, fee_record_id: fees[1].id, amount: 100000, is_reversed: false },
+    { id: "p3", student_id: children[1].id, fee_record_id: fees[1].id, amount: 25000, is_reversed: true },
+  ];
+
+  const conversations = [
+    { id: "cv1", student_id: children[0].id, subject: "Primary 4 Reading Progress" },
+    { id: "cv2", student_id: children[1].id, subject: "JS 1A Attendance Follow-up" },
+    { id: "cv3", student_id: children[2].id, subject: "SS 2 WAEC Registration" },
+  ];
+
+  const meetings = [
+    { id: "m1", student_id: children[0].id, title: "Chinedu 1-on-1 Review" },
+    { id: "m2", class_id: "cls-js1a", title: "JS 1A Parents Forum" },
+    { id: "m3", audience_type: "school_wide", title: "Open Day & PTA" },
+  ];
+
+  // 1. All 3 children visible in family view ("all")
+  assert.equal(scopeRecordsToChild(attendance, "all").length, 6);
+  assert.equal(scopeRecordsToChild(results, "all").length, 3);
+  assert.equal(scopeClassRecordsToChildren(timetable, children).length, 3);
+  assert.equal(scopeClassRecordsToChildren(homework, children).length, 3);
+  assert.equal(scopeConversationsToChild(conversations, "all").length, 3);
+  assert.equal(scopeMeetingsToChild(meetings, "all", children).length, 3);
+
+  // 2. Switching to Child 2 (Tomiwa, JS 1A) strictly isolates every dataset
+  const child2 = children[1];
+  assert.deepEqual(scopeRecordsToChild(attendance, child2.id).map((r) => r.id), ["a3", "a4", "a5"]);
+  assert.deepEqual(scopeRecordsToChild(results, child2.id).map((r) => r.subject), ["Mathematics"]);
+  assert.deepEqual(scopeClassRecordsToChildren(timetable, [child2]).map((r) => r.subject), ["Business Studies"]);
+  assert.deepEqual(scopeClassRecordsToChildren(homework, [child2]).map((r) => r.title), ["Algebra Exercise 3B"]);
+  assert.deepEqual(scopeRecordsToChild(fees, child2.id).map((r) => r.id), [fees[1].id]);
+  assert.deepEqual(scopeRecordsToChild(payments, child2.id).map((r) => r.id), ["p2", "p3"]);
+  assert.deepEqual(scopeConversationsToChild(conversations, child2.id).map((r) => r.id), ["cv2"]);
+  assert.deepEqual(scopeMeetingsToChild(meetings, child2.id, children).map((r) => r.id), ["m2", "m3"]);
+
+  // 3. Switching to Child 3 (Zainab, SS 2 Science) isolates without leaking Child 1 or Child 2
+  const child3 = children[2];
+  assert.deepEqual(scopeRecordsToChild(results, child3.id).map((r) => r.subject), ["Physics"]);
+  assert.deepEqual(scopeClassRecordsToChildren(timetable, [child3]).map((r) => r.subject), ["Chemistry"]);
+  assert.deepEqual(scopeConversationsToChild(conversations, child3.id).map((r) => r.id), ["cv3"]);
+
+  // 4. Family Fee Overview calculates exact combined & per-child math (excluding reversed receipt)
+  const overview = computeFamilyFeeOverview({
+    children,
+    fees,
+    payments,
+    proofs: [{ id: "pr1", student_id: child3.id, status: "pending" }],
+  });
+  assert.equal(overview.childCount, 3);
+  assert.equal(overview.combinedDue, 545000);
+  assert.equal(overview.combinedPaid, 220000);
+  assert.equal(overview.combinedOutstanding, 325000);
+  assert.equal(overview.childrenWithBalance, 2);
+  assert.equal(overview.perChild[0].status, "paid");
+  assert.equal(overview.perChild[0].outstanding, 0);
+  assert.equal(overview.perChild[0].receiptCount, 1);
+  assert.equal(overview.perChild[1].status, "part_payment");
+  assert.equal(overview.perChild[1].outstanding, 85000);
+  assert.equal(overview.perChild[1].receiptCount, 1); // reversed p3 excluded
+  assert.equal(overview.perChild[2].status, "unpaid");
+  assert.equal(overview.perChild[2].outstanding, 240000);
+  assert.equal(overview.perChild[2].pendingProofs, 1);
+
+  // 5. Payment Breakdown enforces child-fee ownership and balance ceiling
+  const mismatched = buildPaymentBreakdown({
+    feeRecord: fees[0],
+    child: child2,
+    amount: 50000,
+    senderName: "Mrs Adeyemi",
+    senderBank: "GTBank",
+    transferReference: "NIP-123456",
+    transferDate: "2026-10-15",
+  });
+  assert.equal(mismatched.ok, false);
+
+  const overpay = buildPaymentBreakdown({
+    feeRecord: fees[1],
+    child: child2,
+    amount: 90000,
+    senderName: "Mrs Adeyemi",
+    senderBank: "GTBank",
+    transferReference: "NIP-123456",
+    transferDate: "2026-10-15",
+  });
+  assert.equal(overpay.ok, false);
+
+  const validBreakdown = buildPaymentBreakdown({
+    feeRecord: fees[1],
+    child: child2,
+    amount: 50000,
+    senderName: "Mrs Adeyemi",
+    senderBank: "GTBank",
+    transferReference: "NIP-884422",
+    transferDate: "2026-10-15",
+  });
+  assert.equal(validBreakdown.ok, true);
+  assert.equal(validBreakdown.breakdown.studentId, child2.id);
+  assert.equal(validBreakdown.breakdown.className, "JS 1A");
+  assert.equal(validBreakdown.breakdown.currentBalance, 85000);
+  assert.equal(validBreakdown.breakdown.remainingAfter, 35000);
+
+  // 6. Attendance Alerts & Academic Updates clearly tag each child
+  const alerts = buildAttendanceAlerts({ children, attendance });
+  assert.ok(alerts.some((a) => a.studentId === child2.id && a.type === "low_rate" && a.severity === "urgent"));
+  assert.ok(alerts.every((a) => a.studentName && a.className));
+
+  const updates = buildAcademicUpdates({ children, results });
+  assert.equal(updates.length, 3);
+  assert.equal(updates[2].studentName, "Zainab Adeyemi");
+  assert.equal(updates[2].className, "SS 2 Science");
+
+  // 7. Existing single-child parent account works identically without multi-child assumptions
+  const singleOverview = computeFamilyFeeOverview({
+    children: [children[0]],
+    fees: [fees[0]],
+    payments: [payments[0]],
+    proofs: [],
+  });
+  assert.equal(singleOverview.childCount, 1);
+  assert.equal(singleOverview.combinedDue, 120000);
+  assert.equal(singleOverview.combinedOutstanding, 0);
+  assert.equal(singleOverview.childrenWithBalance, 0);
+});
+
+// ---------------------------------------------------------------------------
+// 10. Multi-Child Parent API Integration & Cross-Parent Access Isolation
+// ---------------------------------------------------------------------------
+test("3-child parent API serves all 3 classes, binds transfer proofs to the exact child, and blocks another parent", async () => {
+  const schoolId = "22222222-2222-4222-8222-222222222222";
+  const parentAId = "aaaa1111-1111-4111-8111-111111111111";
+  const parentBId = "bbbb2222-2222-4222-8222-222222222222";
+
+  const child1Id = "c1111111-1111-4111-8111-111111111111";
+  const child2Id = "c2222222-2222-4222-8222-222222222222";
+  const child3Id = "c3333333-3333-4333-8333-333333333333";
+  const otherParentChildId = "c4444444-4444-4444-8444-444444444444";
+
+  const class1Id = "d1111111-1111-4111-8111-111111111111";
+  const class2Id = "d2222222-2222-4222-8222-222222222222";
+  const class3Id = "d3333333-3333-4333-8333-333333333333";
+
+  const fee1Id = "f1111111-1111-4111-8111-111111111111";
+  const fee2Id = "f2222222-2222-4222-8222-222222222222";
+
+  const storedProofs = [];
+  const feeTable = [
+    { id: fee1Id, school_id: schoolId, student_id: child1Id, amount_due: 120000, amount_paid: 20000 },
+    { id: fee2Id, school_id: schoolId, student_id: child2Id, amount_due: 185000, amount_paid: 100000 },
+  ];
+  const timetableTable = [
+    { id: "tt1", school_id: schoolId, class_id: class1Id, day_of_week: "Monday", start_time: "08:00", end_time: "08:45", subject: "English" },
+    { id: "tt2", school_id: schoolId, class_id: class2Id, day_of_week: "Monday", start_time: "09:00", end_time: "09:45", subject: "Maths" },
+    { id: "tt3", school_id: schoolId, class_id: class3Id, day_of_week: "Monday", start_time: "10:00", end_time: "10:45", subject: "Physics" },
+  ];
+  const homeworkTable = [
+    { id: "hw1", school_id: schoolId, class_id: class1Id, title: "Pri 4 Spelling" },
+    { id: "hw2", school_id: schoolId, class_id: class2Id, title: "JS 1A Equations" },
+    { id: "hw3", school_id: schoolId, class_id: class3Id, title: "SS 2 Optics" },
+  ];
+
+  const makeExtraHandler = () => async (url, opts = {}) => {
+    if (url.includes("/rest/v1/class_timetables")) {
+      const filtered = timetableTable.filter((row) => url.includes(row.class_id));
+      return jsonResponse(filtered);
+    }
+    if (url.includes("/rest/v1/class_homework")) {
+      const filtered = homeworkTable.filter((row) => url.includes(row.class_id));
+      return jsonResponse(filtered);
+    }
+    if (url.includes("/rest/v1/school_fee_records")) {
+      const matched = feeTable.filter(
+        (row) => url.includes(`id=eq.${row.id}`) && url.includes(`student_id=eq.${row.student_id}`)
+      );
+      return jsonResponse(matched);
+    }
+    if (url.includes("/rest/v1/student_fee_transfer_proofs")) {
+      if ((opts.method || "GET").toUpperCase() === "POST") {
+        const rec = JSON.parse(opts.body);
+        storedProofs.push(rec);
+        return jsonResponse([rec], 201);
+      }
+      const matched = storedProofs.filter((p) => url.includes(p.student_id));
+      return jsonResponse(matched);
+    }
+    return null;
+  };
+
+  // 1. Parent A linked to 3 children in 3 different classes sees all 3 classes on /api/academics/board
+  await withMockFetch(
+    createAuthMockFetch({
+      userId: parentAId,
+      schoolId,
+      portal: "parent",
+      role: "parent",
+      studentIds: [child1Id, child2Id, child3Id],
+      classIds: [class1Id, class2Id, class3Id],
+      extraHandler: makeExtraHandler(),
+    }),
+    async () => {
+      const boardRes = makeRes();
+      await handleAcademicsBoardRequest(
+        makeReq({ method: "GET", url: "/api/academics/board", headers: { "x-schoolflow-school-id": schoolId } }),
+        boardRes
+      );
+      assert.equal(boardRes.out.statusCode, 200);
+      assert.equal(boardRes.out.json.timetables.length, 3);
+      assert.equal(boardRes.out.json.homework.length, 3);
+
+      // 2. Parent A submits bank transfer proof for Child 2 -> succeeds and binds strictly to child2Id + fee2Id
+      const okProofRes = makeRes();
+      await handleFeeTransferProofRequest(
+        makeReq({
+          method: "POST",
+          url: "/api/fees/transfer-proof",
+          headers: { "x-schoolflow-school-id": schoolId },
+          body: {
+            action: "submit",
+            studentId: child2Id,
+            feeRecordId: fee2Id,
+            academicYear: "2026/2027",
+            term: "Term 1",
+            amountNgn: 50000,
+            senderName: "Mrs Adeyemi",
+            senderBank: "GTBank",
+            transferReference: "NIP-CH2-9911",
+            transferDate: "2026-10-15",
+          },
+        }),
+        okProofRes
+      );
+      assert.equal(okProofRes.out.statusCode, 201);
+      assert.equal(okProofRes.out.json.proof.student_id, child2Id);
+      assert.equal(okProofRes.out.json.proof.fee_record_id, fee2Id);
+
+      // 3. Parent A trying to pair Child 2 with Child 1's fee record is rejected (404)
+      const mismatchRes = makeRes();
+      await handleFeeTransferProofRequest(
+        makeReq({
+          method: "POST",
+          url: "/api/fees/transfer-proof",
+          headers: { "x-schoolflow-school-id": schoolId },
+          body: {
+            action: "submit",
+            studentId: child2Id,
+            feeRecordId: fee1Id,
+            academicYear: "2026/2027",
+            term: "Term 1",
+            amountNgn: 20000,
+            senderName: "Mrs Adeyemi",
+            senderBank: "GTBank",
+            transferReference: "NIP-MISMATCH",
+            transferDate: "2026-10-15",
+          },
+        }),
+        mismatchRes
+      );
+      assert.equal(mismatchRes.out.statusCode, 404);
+    }
+  );
+
+  // 4. Parent B (another parent in the same school) cannot submit proof for or read Parent A's children
+  await withMockFetch(
+    createAuthMockFetch({
+      userId: parentBId,
+      schoolId,
+      portal: "parent",
+      role: "parent",
+      studentIds: [otherParentChildId],
+      classIds: ["d4444444-4444-4444-8444-444444444444"],
+      extraHandler: makeExtraHandler(),
+    }),
+    async () => {
+      const forbiddenSubmitRes = makeRes();
+      await handleFeeTransferProofRequest(
+        makeReq({
+          method: "POST",
+          url: "/api/fees/transfer-proof",
+          headers: { "x-schoolflow-school-id": schoolId },
+          body: {
+            action: "submit",
+            studentId: child1Id,
+            feeRecordId: fee1Id,
+            academicYear: "2026/2027",
+            term: "Term 1",
+            amountNgn: 10000,
+            senderName: "Other Parent",
+            senderBank: "Access Bank",
+            transferReference: "NIP-INTRUDE",
+            transferDate: "2026-10-15",
+          },
+        }),
+        forbiddenSubmitRes
+      );
+      assert.equal(forbiddenSubmitRes.out.statusCode, 403);
+
+      const parentBListRes = makeRes();
+      await handleFeeTransferProofRequest(
+        makeReq({ method: "GET", url: "/api/fees/transfer-proof", headers: { "x-schoolflow-school-id": schoolId } }),
+        parentBListRes
+      );
+      assert.equal(parentBListRes.out.statusCode, 200);
+      assert.deepEqual(parentBListRes.out.json.proofs, []);
+    }
+  );
+
+  // 5. Verify additive multi-child migration exists and contains no destructive DDL
+  const migrationPath = path.resolve("supabase/migrations/20261210150000_multi_child_parent_guardians.sql");
+  assert.ok(fs.existsSync(migrationPath), "Expected multi-child additive migration file to exist");
+  const migrationSql = fs.readFileSync(migrationPath, "utf8").toLowerCase();
+  assert.ok(!migrationSql.includes("drop table"), "Migration must not drop tables");
+  assert.ok(!migrationSql.includes("truncate "), "Migration must not truncate data");
+  assert.ok(migrationSql.includes("add column if not exists photo_url"), "Migration should add photo_url safely");
+});
+
+

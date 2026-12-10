@@ -2094,17 +2094,36 @@ function renderParentLinks(){
    :('Showing '+filtered.length+' of '+total+' guardian records');
  }
  const isAdmin=profile?.role==='admin';
+ const canLinkExisting=['admin','head_teacher'].includes(profile?.role);
+ const familyByEmail=new Map();
+ for(const g of guardians){
+  const em=String(g.guardian_email||'').trim().toLowerCase();
+  if(!em)continue;
+  if(!familyByEmail.has(em))familyByEmail.set(em,{count:0,linkedUserId:null,studentNames:[]});
+  const entry=familyByEmail.get(em);
+  entry.count+=1;
+  if(g.guardian_user_id)entry.linkedUserId=g.guardian_user_id;
+  const st=studentMap.get(g.student_id);
+  if(st?.full_name)entry.studentNames.push(st.full_name);
+ }
  $('parentLinksList').innerHTML=filtered.map(g=>{
   const st=studentMap.get(g.student_id);
   const cl=st?classMap.get(st.class_id):null;
-  const hasEmail=Boolean(String(g.guardian_email||'').trim());
+  const cleanEm=String(g.guardian_email||'').trim().toLowerCase();
+  const hasEmail=Boolean(cleanEm);
   const isLinked=Boolean(g.guardian_user_id);
-  const badge=isLinked?'Parent account linked':hasEmail?'Email saved · ready to invite':'Email needed';
+  const fam=cleanEm?familyByEmail.get(cleanEm):null;
+  const hasExistingParentAccount=!isLinked&&Boolean(fam?.linkedUserId);
+  const badge=isLinked?'Parent account linked':hasExistingParentAccount?'Existing parent account found · ready to link':hasEmail?'Email saved · ready to invite':'Email needed';
+  const siblingNote=fam&&fam.count>1?(' · Multi-child household ('+fam.count+' children share this parent email)'):'';
   const studentLine=(st?.full_name||'Student record')+(st?.student_code?' · '+st.student_code:'')+(cl?' · '+cl.name:'');
   const inlineEmailForm=isAdmin&&!hasEmail
    ?'<form class="sf-inline-email-form" data-quick-email-form="'+esc(g.student_id)+'"><input type="email" name="email" required placeholder="Enter parent email…" aria-label="Guardian email for '+esc(g.guardian_name||'guardian')+'"><button type="submit" class="btn-sm">Save email</button></form>'
    :'';
-  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong> <small class="muted">· Guardian of '+esc(studentLine)+'</small><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+'</small><br><span class="status">'+esc(badge)+'</span>'+inlineEmailForm+'</div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(isAdmin?'<button type="button" class="secondary btn-sm" data-parent-select="'+esc(g.student_id)+'">'+(hasEmail?'Edit email':'Select')+'</button>':'')+(isAdmin&&hasEmail&&!isLinked?'<button type="button" class="btn-sm" data-parent-invite="'+esc(g.student_id)+'">Invite parent</button>':'')+'<button type="button" class="secondary btn-sm" data-parent-whatsapp="'+esc(g.student_id)+'">Copy WhatsApp msg</button>'+(st?'<button type="button" class="secondary btn-sm" data-parent-view-student="'+esc(st.id)+'">View student</button>':'')+'</div></div>';
+  const actionBtn=hasExistingParentAccount&&canLinkExisting
+   ?'<button type="button" class="btn-sm" data-parent-link-existing="'+esc(g.student_id)+'">Link to existing account</button>'
+   :(isAdmin&&hasEmail&&!isLinked?'<button type="button" class="btn-sm" data-parent-invite="'+esc(g.student_id)+'">Invite parent</button>':'');
+  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong> <small class="muted">· Guardian of '+esc(studentLine)+'</small><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+esc(siblingNote)+'</small><br><span class="status">'+esc(badge)+'</span>'+inlineEmailForm+'</div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(isAdmin?'<button type="button" class="secondary btn-sm" data-parent-select="'+esc(g.student_id)+'">'+(hasEmail?'Edit email':'Select')+'</button>':'')+actionBtn+'<button type="button" class="secondary btn-sm" data-parent-whatsapp="'+esc(g.student_id)+'">Copy WhatsApp msg</button>'+(st?'<button type="button" class="secondary btn-sm" data-parent-view-student="'+esc(st.id)+'">View student</button>':'')+'</div></div>';
  }).join('')||'<p class="muted">'+(total?'No guardian records match your current search or filter.':'No guardian records found for this school.')+'</p>';
  const bulkBtn=$('bulkInviteParentsBtn');
  if(bulkBtn){
@@ -2127,6 +2146,18 @@ $('parentLinkStudent')?.addEventListener('change',()=>syncGuardianSelectionFromS
 $('parentSearch')?.addEventListener('input',renderParentLinks);
 $('parentLinkFilter')?.addEventListener('change',renderParentLinks);
 
+async function linkSiblingToExistingAccount({studentId,email}){
+ if(!['admin','head_teacher'].includes(profile?.role))throw new Error('Only school leadership can link parent accounts.');
+ const cleanEmail=String(email||'').trim().toLowerCase();
+ if(!studentId||!cleanEmail)throw new Error('Choose a student and enter the guardian email.');
+ const {data,error}=await db.rpc('schoolflow_link_parent_account',{p_student_id:studentId,p_parent_email:cleanEmail});
+ if(error)throw error;
+ analyticsCentre.invalidate(['guardians','communication']);
+ await loadParentLinks();
+ loadOverviewAnalytics().catch(()=>{});
+ return 'Linked directly to the parent\'s existing SchoolFlow account ('+cleanEmail+') without creating a duplicate account. Guardian records linked: '+data+'.';
+}
+
 async function sendParentInviteFlow({studentId,email,guardianRecord}){
  if(profile?.role!=='admin')throw new Error('Only the school administrator can invite parents.');
  const cleanEmail=String(email||'').trim().toLowerCase();
@@ -2141,6 +2172,15 @@ async function sendParentInviteFlow({studentId,email,guardianRecord}){
   const {data:updated,error:updErr}=await db.from('student_guardians').update({guardian_email:cleanEmail}).eq('student_id',target.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
   if(updErr)throw updErr;
   guardians=guardians.map(g=>g.student_id===updated.student_id?updated:g);
+ }
+ // Reuse an already-verified parent account if this email is linked to a sibling in this school!
+ const existingSiblingLink=guardians.find(g=>g.guardian_user_id&&String(g.guardian_email||'').trim().toLowerCase()===cleanEmail);
+ if(existingSiblingLink){
+  try{
+   return await linkSiblingToExistingAccount({studentId,email:cleanEmail});
+  }catch(_linkErr){
+   // Fall back to invite flow only if RPC cannot link yet
+  }
  }
  const {data:emailData,error:emailError}=await db.functions.invoke('schoolflow-send-invite-email',{body:{email:cleanEmail,role:'parent',student_id:studentId}});
  if(emailError)throw new Error(emailError.message||'The parent invitation could not be sent.');
@@ -2160,6 +2200,21 @@ $('parentLinksList')?.addEventListener('click',async e=>{
    parentLinkMessage('');
    $('parentLinkEmail')?.focus();
    $('parentLinkEmail')?.scrollIntoView({behavior:'smooth',block:'center'});
+  }
+  return;
+ }
+ const linkExistingBtn=e.target.closest('[data-parent-link-existing]');
+ if(linkExistingBtn){
+  const g=guardians.find(x=>x.student_id===linkExistingBtn.dataset.parentLinkExisting);
+  if(!g)return;
+  linkExistingBtn.disabled=true;
+  try{
+   const summary=await linkSiblingToExistingAccount({studentId:g.student_id,email:g.guardian_email});
+   parentLinkMessage(summary,'success');
+  }catch(err){
+   parentLinkMessage(err.message||'Could not link sibling to existing parent account.','error');
+  }finally{
+   linkExistingBtn.disabled=false;
   }
   return;
  }

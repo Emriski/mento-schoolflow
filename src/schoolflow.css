@@ -12587,3 +12587,1339 @@ body.sf-call-open {
   margin-bottom: 8px;
   flex-wrap: wrap;
 }
+
+/* ==========================================================================
+   SchoolFlow UI/UX Redesign — Parent Portal, School Fees & Mobile-First System
+   ========================================================================== */
+
+/* Resilient dark-navy / slate fallback surfaces for photography frames */
+.sf-auth-photo-frame,
+.sf-section-photo-media,
+.sf-campus-photo-banner,
+.sf-parent-hero-media,
+.sf-fees-hero-photo,
+.sf-staff-fees-intro-media {
+  background: linear-gradient(135deg, #0b1838 0%, #1e3a6e 100%);
+}
+
+/* Accessible crisp keyboard focus states across interactive elements */
+.sf-child-pill:focus-visible,
+.sf-mobile-nav-btn:focus-visible,
+.sf-dash-child-card button:focus-visible,
+.sf-fee-stmt-actions button:focus-visible,
+.sf-fees-hero-actions button:focus-visible,
+.sf-parent-hero-actions button:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+/* Numeric tabular alignment & subtle semantic colors */
+.sf-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-meta-line {
+  font-size: 13px;
+  color: var(--sf-ink-secondary, #475569);
+  margin: 0;
+  line-height: 1.5;
+}
+
+.sf-meta-quiet {
+  font-size: 12.5px;
+  color: var(--sf-muted, #64748b);
+  font-weight: 500;
+}
+
+.is-good-txt {
+  color: #15803d;
+}
+
+.is-warn-txt {
+  color: #b45309;
+}
+
+/* Sidebar unread announcements count badge */
+.sf-nav-count {
+  margin-left: auto;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Additional KPI icon accent for amber / pending balances */
+.kpi-solid-amber {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+/* Multi-Child Switcher Bar */
+.sf-child-switcher {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 16px;
+  margin-bottom: 18px;
+  background: var(--sf-surface, #ffffff);
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: var(--sf-radius-lg, 14px);
+  box-shadow: var(--sf-shadow-card, 0 1px 2px rgba(15, 23, 42, 0.04));
+}
+
+.sf-child-switcher-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sf-muted, #64748b);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.sf-child-switcher-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sf-child-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 7px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: var(--sf-surface-subtle, #f8fafc);
+  color: var(--sf-ink, #0f172a);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.sf-child-pill small {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--sf-muted, #64748b);
+}
+
+.sf-child-pill:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.sf-child-pill.is-active {
+  background: #0b1838;
+  border-color: #0b1838;
+  color: #ffffff;
+}
+
+.sf-child-pill.is-active small {
+  color: rgba(226, 232, 240, 0.85);
+}
+
+/* Parent Dashboard Overview Container */
+.sf-parent-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+
+/* Parent Welcome Hero — balanced 2-column editorial layout */
+.sf-parent-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  align-items: stretch;
+  background: var(--sf-surface, #ffffff);
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: var(--sf-shadow-card, 0 1px 2px rgba(15, 23, 42, 0.04));
+}
+
+.sf-parent-hero-copy {
+  padding: 26px 28px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+
+.sf-parent-hero-kicker {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #2563eb;
+}
+
+.sf-parent-hero-copy h2 {
+  margin: 0;
+  font-size: clamp(22px, 2.3vw, 28px);
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-parent-hero-copy p {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--sf-ink-secondary, #475569);
+  max-width: 52ch;
+}
+
+.sf-parent-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.sf-parent-hero-media {
+  position: relative;
+  min-height: 230px;
+  overflow: hidden;
+}
+
+.sf-parent-hero-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+}
+
+/* 4-KPI Grid */
+.sf-parent-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.sf-parent-kpi-grid .kpi-solid-card {
+  margin: 0;
+  min-width: 0;
+}
+
+/* Dashboard Sections & Bento Activity Grid */
+.sf-dash-section {
+  background: var(--sf-surface, #ffffff);
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: var(--sf-shadow-card, 0 1px 2px rgba(15, 23, 42, 0.04));
+}
+
+.sf-dash-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.sf-dash-section-head h3 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-dash-children-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.sf-dash-child-card {
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--sf-surface-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.sf-dash-child-card:hover {
+  border-color: #cbd5e1;
+  background: #ffffff;
+}
+
+.sf-dash-child-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sf-dash-child-id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sf-dash-child-id strong {
+  font-size: 15px;
+  color: var(--sf-ink, #0f172a);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sf-dash-child-id span {
+  font-size: 12.5px;
+  color: var(--sf-muted, #64748b);
+}
+
+.sf-dash-child-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid var(--sf-border, #e2e8f0);
+  border-bottom: 1px solid var(--sf-border, #e2e8f0);
+}
+
+.sf-dash-child-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sf-dash-child-metrics span {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--sf-muted, #64748b);
+}
+
+.sf-dash-child-metrics strong {
+  font-size: 14px;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-dash-child-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 2-Column Bento Cards for Fees, Announcements, Meetings & Teacher Messages */
+.sf-dash-bento {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.sf-dash-card {
+  background: var(--sf-surface, #ffffff);
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 16px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: var(--sf-shadow-card, 0 1px 2px rgba(15, 23, 42, 0.04));
+}
+
+.sf-dash-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sf-dash-card-head h3 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-dash-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.sf-dash-list-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--sf-border, #e2e8f0);
+}
+
+.sf-dash-list-row:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.sf-dash-list-row > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sf-dash-list-row strong {
+  font-size: 13.5px;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-dash-list-row span {
+  font-size: 12.5px;
+  color: var(--sf-muted, #64748b);
+  line-height: 1.45;
+}
+
+.sf-dash-list-end {
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sf-ink, #0f172a);
+}
+
+/* ==========================================================================
+   Redesigned School Fees Experience (Parent Portal & Staff Portal)
+   ========================================================================== */
+.sf-fees-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.sf-fees-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: stretch;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--sf-surface-subtle, #f8fafc);
+}
+
+.sf-fees-hero-photo {
+  position: relative;
+  margin: 0;
+  min-height: 270px;
+  overflow: hidden;
+}
+
+.sf-fees-hero-photo img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+}
+
+.sf-fees-hero-photo figcaption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 28px 18px 14px;
+  background: linear-gradient(180deg, rgba(11, 24, 56, 0) 0%, rgba(11, 24, 56, 0.82) 100%);
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.sf-fees-hero-panel {
+  padding: 24px 26px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 16px;
+  background: var(--sf-surface, #ffffff);
+}
+
+.sf-fees-eyebrow {
+  display: inline-block;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #2563eb;
+  margin-bottom: 4px;
+}
+
+.sf-fees-hero-top h2 {
+  margin: 0 0 6px;
+  font-size: clamp(20px, 2vw, 25px);
+  line-height: 1.2;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-fees-reassure {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--sf-ink-secondary, #475569);
+  line-height: 1.55;
+}
+
+.sf-fees-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.sf-fees-metric {
+  padding: 12px 14px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 12px;
+  background: var(--sf-surface-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sf-fees-metric span {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--sf-muted, #64748b);
+}
+
+.sf-fees-metric strong {
+  font-size: clamp(17px, 1.8vw, 21px);
+  font-weight: 700;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-fees-metric.is-paid strong {
+  color: #15803d;
+}
+
+.sf-fees-metric.is-balance strong {
+  color: #b45309;
+}
+
+.sf-fees-metric.is-settled strong {
+  color: #15803d;
+}
+
+.sf-fee-progress-mini {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sf-fee-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--sf-muted, #64748b);
+}
+
+.sf-fee-progress-meta strong {
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-fee-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+
+.sf-fee-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2563eb 0%, #16a34a 100%);
+  transition: width 240ms ease;
+}
+
+.sf-fees-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Per-student Fee Statement Cards */
+.sf-fee-statement-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: 14px;
+}
+
+.sf-fee-statement-card {
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 14px;
+  padding: 18px 20px;
+  background: var(--sf-surface, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  transition: border-color 160ms ease;
+}
+
+.sf-fee-statement-card:hover {
+  border-color: #cbd5e1;
+}
+
+.sf-fee-stmt-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sf-fee-stmt-head h4 {
+  margin: 0 0 3px;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-fee-stmt-figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--sf-surface-subtle, #f8fafc);
+  border: 1px solid var(--sf-border, #e2e8f0);
+}
+
+.sf-fee-stmt-figures > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sf-fee-stmt-figures span {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--sf-muted, #64748b);
+}
+
+.sf-fee-stmt-figures strong {
+  font-size: 14.5px;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-fee-pending-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.sf-fee-stmt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Inline Bank-Transfer Proof Drawer */
+.sf-proof-drawer {
+  margin-top: 16px;
+  padding: 20px 22px;
+  border: 1px solid #bfdbfe;
+  border-radius: 14px;
+  background: #f8fafc;
+}
+
+.sf-proof-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.sf-proof-drawer-head h4 {
+  margin: 0 0 4px;
+  font-size: 15.5px;
+  color: var(--sf-ink, #0f172a);
+}
+
+/* Staff School Fees Contextual Banner (non-overwhelming) */
+.sf-staff-fees-intro {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  align-items: stretch;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--sf-surface-subtle, #f8fafc);
+  margin-bottom: 20px;
+}
+
+.sf-staff-fees-intro-media {
+  min-height: 148px;
+  overflow: hidden;
+}
+
+.sf-staff-fees-intro-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  display: block;
+}
+
+.sf-staff-fees-intro-copy {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+
+.sf-staff-fees-intro-copy h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-staff-fees-intro-copy p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--sf-ink-secondary, #475569);
+}
+
+/* Dedicated Parent Announcements Feed */
+.sf-ann-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sf-ann-card {
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 14px;
+  padding: 16px 18px;
+  background: var(--sf-surface, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sf-ann-card.is-unread {
+  border-color: #93c5fd;
+  background: #f8fbff;
+}
+
+.sf-ann-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sf-ann-card-head h3 {
+  margin: 0 0 3px;
+  font-size: 15.5px;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-ann-meta-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--sf-muted, #64748b);
+}
+
+.sf-ann-sev {
+  font-weight: 700;
+  color: #1d4ed8;
+}
+
+.sf-ann-sev.is-warn {
+  color: #b45309;
+}
+
+.sf-ann-sev.is-urgent {
+  color: #b91c1c;
+}
+
+.sf-ann-card p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--sf-ink-secondary, #334155);
+}
+
+/* School Information Summary Cards */
+.sf-school-info-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.sf-school-info-card {
+  padding: 14px 16px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 12px;
+  background: var(--sf-surface-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sf-school-info-card span {
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--sf-muted, #64748b);
+}
+
+.sf-school-info-card strong {
+  font-size: 14.5px;
+  color: var(--sf-ink, #0f172a);
+  word-break: break-word;
+}
+
+/* Clean Empty States */
+.sf-empty-state {
+  padding: 20px 18px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 12px;
+  background: var(--sf-surface-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sf-empty-state strong {
+  font-size: 14.5px;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-empty-state p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--sf-muted, #64748b);
+}
+
+/* Mobile-First Sticky Bottom Navigation (hidden on desktop) */
+.sf-mobile-bottom-nav {
+  display: none;
+}
+
+/* Tablet & Mobile Responsive Layouts */
+@media (max-width: 1080px) {
+  .sf-parent-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sf-fees-hero {
+    grid-template-columns: 1fr;
+  }
+  .sf-fees-hero-photo {
+    min-height: 220px;
+    max-height: 280px;
+  }
+}
+
+@media (max-width: 900px) {
+  html,
+  body {
+    overflow-x: hidden;
+  }
+
+  /* Keep top bar compact on phones so sticky top + bottom chrome stays <= 15% */
+  body.workspace-active .top,
+  body.workspace-active .topbar {
+    min-height: 52px;
+    padding: 6px 14px;
+  }
+
+  .sf-parent-hero {
+    grid-template-columns: 1fr;
+  }
+
+  .sf-parent-hero-copy {
+    padding: 20px 18px;
+  }
+
+  .sf-parent-hero-media {
+    min-height: 200px;
+    max-height: 250px;
+    order: -1;
+  }
+
+  .sf-dash-bento {
+    grid-template-columns: 1fr;
+  }
+
+  .sf-staff-fees-intro {
+    grid-template-columns: 1fr;
+  }
+
+  .sf-staff-fees-intro-media {
+    min-height: 170px;
+    max-height: 220px;
+  }
+
+  .sf-child-pill {
+    min-height: 44px;
+    padding: 9px 14px;
+  }
+
+  /* Compact 5-item Sticky Bottom Tab Bar for Parent Mobile Navigation */
+  body.workspace-active .sf-mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 42;
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-top: 1px solid var(--sf-border, #e2e8f0);
+    padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -4px 18px rgba(15, 23, 42, 0.06);
+  }
+
+  .sf-mobile-nav-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: #475569;
+    min-height: 48px;
+    padding: 5px 2px;
+    border-radius: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: none;
+  }
+
+  .sf-mobile-nav-btn:hover {
+    background: #f1f5f9;
+    color: #0b1838;
+    transform: none;
+    box-shadow: none;
+  }
+
+  .sf-mobile-nav-btn.active {
+    color: #2563eb;
+    background: #eff6ff;
+  }
+
+  .parent-main-wrap {
+    padding: 14px 14px 92px;
+  }
+
+  body.workspace-active .shell-footer-note {
+    padding-bottom: 86px;
+  }
+}
+
+@media (max-width: 760px) {
+  .sf-parent-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .sf-fees-summary-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .sf-fees-hero-panel {
+    padding: 18px 16px;
+  }
+
+  .sf-fee-statement-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sf-fee-stmt-figures {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .sf-dash-child-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .sf-parent-hero-actions button,
+  .sf-fees-hero-actions button,
+  .sf-fee-stmt-actions button,
+  .sf-dash-child-actions button {
+    min-height: 44px;
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  /* Responsive Card-Stacked Tables on Mobile — Eliminates Horizontal Scrolling */
+  .sf-responsive-table {
+    border: 0;
+  }
+
+  .sf-responsive-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .sf-responsive-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .sf-responsive-table tr {
+    display: block;
+    border: 1px solid var(--sf-border, #e2e8f0);
+    border-radius: 12px;
+    background: var(--sf-surface, #ffffff);
+    padding: 10px 14px;
+  }
+
+  .sf-responsive-table td {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 0;
+    border: 0;
+    border-bottom: 1px solid #f1f5f9;
+    text-align: right;
+    font-size: 13.5px;
+    word-break: break-word;
+  }
+
+  .sf-responsive-table td:last-child {
+    border-bottom: 0;
+  }
+
+  .sf-responsive-table td::before {
+    content: attr(data-label);
+    font-size: 11.5px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--sf-muted, #64748b);
+    text-align: left;
+    flex-shrink: 0;
+    max-width: 44%;
+  }
+}
+
+/* ==========================================================================
+   Multi-Child Parent Account — Avatars, Switcher, Family Fees & Payment Review
+   ========================================================================== */
+
+.sf-student-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+  overflow: hidden;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: #e2e8f0;
+  color: #1e293b;
+}
+
+.sf-student-avatar.is-sm {
+  width: 28px;
+  height: 28px;
+  font-size: 11px;
+}
+
+.sf-student-avatar.is-lg {
+  width: 52px;
+  height: 52px;
+  font-size: 16px;
+}
+
+.sf-student-avatar.has-photo {
+  background: #f1f5f9;
+  padding: 0;
+}
+
+.sf-student-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.sf-student-avatar.is-tone-0 { background: #dbeafe; color: #1e3a8a; border-color: #bfdbfe; }
+.sf-student-avatar.is-tone-1 { background: #dcfce7; color: #166534; border-color: #bbf7d0; }
+.sf-student-avatar.is-tone-2 { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+.sf-student-avatar.is-tone-3 { background: #ede9fe; color: #5b21b6; border-color: #ddd6fe; }
+.sf-student-avatar.is-tone-4 { background: #e0f2fe; color: #075985; border-color: #bae6fd; }
+
+.sf-child-switcher-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+}
+
+.sf-child-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+
+.sf-child-pill-copy {
+  display: inline-flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.sf-child-pill-copy strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sf-child-pill-copy small {
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.sf-child-switcher-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sf-border, #e2e8f0);
+  font-size: 13px;
+  color: var(--sf-muted, #475569);
+}
+
+.sf-dash-child-card.is-focused {
+  border-color: #2563eb;
+  background: #f8fbff;
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.14);
+}
+
+.sf-chat-scope-note {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: #f8fafc;
+  font-size: 12px;
+  color: var(--sf-muted, #475569);
+}
+
+.sf-chat-child-tag {
+  display: inline-block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1d4ed8;
+}
+
+.sf-family-fees-box {
+  margin-bottom: 18px;
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: #ffffff;
+}
+
+.sf-family-child-fee-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.sf-family-child-fee-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: #f8fafc;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.sf-family-child-fee-card.is-selected {
+  border-color: #2563eb;
+  background: #f8fbff;
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.14);
+}
+
+.sf-family-child-fee-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sf-family-child-fee-head > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.sf-family-child-fee-head strong {
+  display: block;
+  font-size: 14px;
+  color: #0f172a;
+}
+
+.sf-family-child-fee-nums {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sf-border, #e2e8f0);
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-family-child-fee-nums span {
+  display: block;
+  font-size: 11px;
+  color: var(--sf-muted, #64748b);
+  margin-bottom: 2px;
+}
+
+.sf-family-child-fee-nums strong {
+  font-size: 13.5px;
+  color: #0f172a;
+}
+
+.sf-payment-review-card {
+  margin-top: 14px;
+  padding: 18px;
+  border-radius: 12px;
+  border: 1px solid #bfdbfe;
+  background: #f8fbff;
+}
+
+.sf-payment-breakdown-list {
+  display: flex;
+  flex-direction: column;
+  margin: 12px 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: #ffffff;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-breakdown-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 9px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 13.5px;
+}
+
+.sf-breakdown-row:last-child {
+  border-bottom: 0;
+}
+
+.sf-breakdown-row span {
+  color: var(--sf-muted, #64748b);
+}
+
+.sf-breakdown-row strong {
+  color: #0f172a;
+  text-align: right;
+}
+
+.sf-breakdown-row.is-highlight {
+  background: #eff6ff;
+}
+
+.sf-breakdown-row.is-highlight strong {
+  color: #1d4ed8;
+  font-size: 15px;
+}
+
+@media (max-width: 760px) {
+  .sf-family-fees-box {
+    padding: 14px;
+  }
+
+  .sf-family-child-fee-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sf-family-child-fee-nums {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .sf-family-child-fee-nums > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+
+  .sf-breakdown-row {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .sf-breakdown-row strong {
+    text-align: left;
+  }
+}
+
+

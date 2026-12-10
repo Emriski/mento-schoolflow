@@ -682,7 +682,11 @@
               <small class="muted" style="display:block;margin-top:6px">Creates the school-wide parents, teachers and admins group, plus the admins-and-teachers group.</small>
             </div>
           </div>
-          <h3 style="margin-bottom:8px">Conversations</h3>
+          <div class="row-tight" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+            <h3 style="margin:0">Conversations</h3>
+            <span id="staffConversationCount" class="status-meta">0</span>
+          </div>
+          <input id="staffChatSearch" type="search" placeholder="Search conversations…" aria-label="Search conversations" style="margin-bottom:8px">
           <div id="staffConversationList" class="list"></div>
         </div>
 
@@ -1657,15 +1661,23 @@
       <div id="studentGradeBookSection" class="sub-section sf-gradebook-section" aria-live="polite"></div>
 
       <form id="resultForm" class="grid sub-section">
+        <div class="sf-gw-results-bar" id="resultWeightingBar" style="grid-column:1/-1">
+          <div class="sf-gw-results-copy">
+            <span class="sf-gw-results-label">Class grade weightings</span>
+            <strong id="resultWeightingSummary" class="sf-num">Tests 20% · Homework 20% · Exams 60%</strong>
+            <span id="resultWeightingSplitHint" class="muted sf-num">CA max 40 · Exam max 60</span>
+          </div>
+          <button id="openGradeWeightingsFromResultsBtn" type="button" class="secondary btn-sm">Configure weights</button>
+        </div>
         <h3 style="grid-column:1/-1;margin-bottom:0">Enter or update a subject score</h3>
         <div class="field"><label for="resultStudent">Student</label><select id="resultStudent" required><option value="">Choose a student</option></select></div>
-        <div class="field"><label for="resultSubject">Subject</label><input id="resultSubject" maxlength="100" required placeholder="e.g. Mathematics"></div>
-        <div class="field"><label for="resultCa1Score">CA 1 (optional)</label><input id="resultCa1Score" type="number" min="0" step="0.01" placeholder="e.g. 15"></div>
-        <div class="field"><label for="resultCa2Score">CA 2 (optional)</label><input id="resultCa2Score" type="number" min="0" step="0.01" placeholder="e.g. 15"></div>
+        <div class="field"><label for="resultSubject">Subject</label><input id="resultSubject" list="schoolSubjectsDatalist" maxlength="100" required placeholder="e.g. Mathematics"></div>
+        <div class="field"><label id="resultCa1Label" for="resultCa1Score">Tests (max 20)</label><input id="resultCa1Score" type="number" min="0" step="0.01" placeholder="e.g. 16"></div>
+        <div class="field"><label id="resultCa2Label" for="resultCa2Score">Homework (max 20)</label><input id="resultCa2Score" type="number" min="0" step="0.01" placeholder="e.g. 18"></div>
         <div class="field"><label for="resultCaScore">Total CA score</label><input id="resultCaScore" type="number" min="0" step="0.01" value="0" required></div>
-        <div class="field"><label for="resultCaMax">CA maximum</label><input id="resultCaMax" type="number" min="0.01" step="0.01" value="20" required></div>
+        <div class="field"><label for="resultCaMax">CA maximum</label><input id="resultCaMax" type="number" min="0.01" step="0.01" value="40" required></div>
         <div class="field"><label for="resultExamScore">Exam score</label><input id="resultExamScore" type="number" min="0" step="0.01" value="0" required></div>
-        <div class="field"><label for="resultExamMax">Exam maximum</label><input id="resultExamMax" type="number" min="0.01" step="0.01" value="80" required></div>
+        <div class="field"><label for="resultExamMax">Exam maximum</label><input id="resultExamMax" type="number" min="0.01" step="0.01" value="60" required></div>
         <div class="row-tight" style="grid-column:1/-1;flex-wrap:wrap;gap:8px;margin-top:-4px">
           <span class="muted" style="font-size:12px">Quick split:</span>
           <button id="presetSplit4060" type="button" class="secondary btn-sm">40 / 60 (Nigerian Standard)</button>
@@ -1698,7 +1710,7 @@
         </summary>
         <div class="sf-csv-body">
           <div class="grid three">
-            <div class="field"><label for="bulkResultSubject">Subject name (fallback if omitted in CSV)</label><input id="bulkResultSubject" maxlength="100" placeholder="e.g. Mathematics"></div>
+            <div class="field"><label for="bulkResultSubject">Subject name (fallback if omitted in CSV)</label><input id="bulkResultSubject" list="schoolSubjectsDatalist" maxlength="100" placeholder="e.g. Mathematics"></div>
             <div class="field"><label for="bulkResultCaMax">CA maximum</label><input id="bulkResultCaMax" type="number" min="0.01" step="0.01" value="20"></div>
             <div class="field"><label for="bulkResultExamMax">Exam maximum</label><input id="bulkResultExamMax" type="number" min="0.01" step="0.01" value="80"></div>
           </div>
@@ -1754,9 +1766,13 @@
                 <select id="affStudent" required><option value="">Choose a student</option></select>
               </div>
               <div class="field" style="align-self:end">
-                <button id="autoSuggestTermRemarksBtn" type="button" class="secondary">Auto-suggest Teacher &amp; Principal remarks</button>
+                <div class="row-tight" style="flex-wrap:wrap;gap:6px">
+                  <button id="autoSuggestTermRemarksBtn" type="button" class="secondary">Auto-suggest Teacher &amp; Principal remarks</button>
+                  <button id="aiStudentInsightsBtn" type="button" class="secondary hidden">AI insights &amp; remark draft</button>
+                </div>
               </div>
             </div>
+            <div id="aiStudentInsightsOut" class="sf-ai-box hidden" role="status" aria-live="polite" style="margin-bottom:12px"></div>
             <div class="sf-domain-grid">
               <div class="field"><label for="affPunctuality">Punctuality (1–5)</label><select id="affPunctuality"><option value="5">5 · Excellent</option><option value="4" selected>4 · Very Good</option><option value="3">3 · Good</option><option value="2">2 · Fair</option><option value="1">1 · Needs Improvement</option></select></div>
               <div class="field"><label for="affNeatness">Neatness (1–5)</label><select id="affNeatness"><option value="5">5 · Excellent</option><option value="4" selected>4 · Very Good</option><option value="3">3 · Good</option><option value="2">2 · Fair</option><option value="1">1 · Needs Improvement</option></select></div>
@@ -1895,11 +1911,11 @@
     <section id="tab-academics" class="panel hidden">
       <div class="section-bar">
         <div>
-          <h2>Class timetable &amp; homework board</h2>
-          <p class="muted">Publish each class's Monday–Friday timetable and post homework assignments with due dates. Parents view their children's schedule and homework automatically in the free Parent Portal.</p>
+          <h2>Academics, timetable &amp; grade weightings</h2>
+          <p class="muted">Configure class grade weightings for tests, homework, and exams, publish Monday–Friday timetables, and post homework assignments with due dates.</p>
         </div>
         <div class="row-tight">
-          <select id="acadClassSelect" aria-label="Choose class for timetable and homework" style="min-width:180px">
+          <select id="acadClassSelect" aria-label="Choose class for academics board" style="min-width:180px">
             <option value="">Choose a class</option>
           </select>
         </div>
@@ -1910,24 +1926,173 @@
           <img src="/assets/school/students-library-learning.jpg" alt="Secondary school students in uniform collaborating over textbooks and notebooks in a bright school library" loading="lazy" decoding="async" referrerpolicy="no-referrer">
         </div>
         <div class="sf-section-photo-copy">
-          <strong>Shared Weekly Schedules &amp; Homework</strong>
-          <p>Every timetable period and assignment posted here syncs directly to parents so families can prepare for classwork and deadlines at home.</p>
+          <strong>Shared Weekly Schedules, Grading Rules &amp; Homework</strong>
+          <p>Grade weightings set here automatically guide Results &amp; Report Card score entry, while timetables and homework sync straight to the Parent Portal.</p>
         </div>
       </div>
 
+      <div id="gradeWeightingsPanel" class="sub-section sf-gw-panel">
+        <div class="sf-gw-header">
+          <div>
+            <h3 style="margin:0">Grade weightings configuration</h3>
+            <p class="muted" style="margin:4px 0 0;font-size:13px">Assign exact percentages to Tests, Homework, and Exams for <strong id="gwClassNameLabel">the selected class</strong>. Totals must equal 100%.</p>
+          </div>
+          <div id="gwActiveSummary" class="sf-gw-summary-meta sf-num">Tests 20% · Homework 20% · Exams 60%</div>
+        </div>
+
+        <div id="gwVisualBarWrap" class="sf-gw-bar-wrap"></div>
+
+        <form id="gradeWeightingsForm" class="sf-gw-form">
+          <div class="sf-gw-cards">
+            <div class="sf-gw-card">
+              <div class="sf-gw-card-head">
+                <label for="gwTestsInput"><span class="sf-gw-dot sf-gw-dot-tests"></span>Tests</label>
+                <div class="sf-gw-pct-input-wrap">
+                  <input id="gwTestsInput" type="number" min="0" max="100" step="1" value="20" required aria-label="Tests percentage">
+                  <span>%</span>
+                </div>
+              </div>
+              <input id="gwTestsRange" class="sf-gw-range sf-gw-range-tests" type="range" min="0" max="100" step="1" value="20" aria-label="Tests weight slider">
+              <small class="muted">Class tests, quizzes &amp; mid-term checks</small>
+            </div>
+
+            <div class="sf-gw-card">
+              <div class="sf-gw-card-head">
+                <label for="gwHomeworkInput"><span class="sf-gw-dot sf-gw-dot-homework"></span>Homework</label>
+                <div class="sf-gw-pct-input-wrap">
+                  <input id="gwHomeworkInput" type="number" min="0" max="100" step="1" value="20" required aria-label="Homework percentage">
+                  <span>%</span>
+                </div>
+              </div>
+              <input id="gwHomeworkRange" class="sf-gw-range sf-gw-range-homework" type="range" min="0" max="100" step="1" value="20" aria-label="Homework weight slider">
+              <small class="muted">Take-home assignments, projects &amp; classwork</small>
+            </div>
+
+            <div class="sf-gw-card">
+              <div class="sf-gw-card-head">
+                <label for="gwExamsInput"><span class="sf-gw-dot sf-gw-dot-exams"></span>Exams</label>
+                <div class="sf-gw-pct-input-wrap">
+                  <input id="gwExamsInput" type="number" min="0" max="100" step="1" value="60" required aria-label="Exams percentage">
+                  <span>%</span>
+                </div>
+              </div>
+              <input id="gwExamsRange" class="sf-gw-range sf-gw-range-exams" type="range" min="0" max="100" step="1" value="60" aria-label="Exams weight slider">
+              <small class="muted">End-of-term written &amp; practical examinations</small>
+            </div>
+          </div>
+
+          <div class="sf-gw-presets">
+            <span class="muted" style="font-size:12px">Quick presets:</span>
+            <button type="button" class="secondary btn-sm" data-gw-preset="20,20,60">20 / 20 / 60 Standard</button>
+            <button type="button" class="secondary btn-sm" data-gw-preset="20,10,70">20 / 10 / 70 Exam-Focused</button>
+            <button type="button" class="secondary btn-sm" data-gw-preset="15,15,70">15 / 15 / 70 Balanced CA</button>
+            <button type="button" class="secondary btn-sm" data-gw-preset="10,10,80">10 / 10 / 80 Traditional</button>
+            <button type="button" class="secondary btn-sm" data-gw-preset="25,25,50">25 / 25 / 50 Continuous</button>
+          </div>
+
+          <div class="sf-gw-footer">
+            <div id="gwValidationState" class="sf-gw-total is-valid sf-num" role="status" aria-live="polite">Total: 100% · Ready to save</div>
+            <div class="row-tight" style="flex-wrap:wrap;gap:8px">
+              <button id="gwResetBtn" type="button" class="secondary btn-sm">Reset default</button>
+              <button id="gwSaveBtn" type="submit">Save weightings</button>
+            </div>
+          </div>
+        </form>
+
+        <div id="gwPreviewStrip" class="sf-gw-preview sf-num"></div>
+        <div id="gwClassSummaryWrap" class="sf-gw-overview"></div>
+      </div>
+
+      <datalist id="schoolSubjectsDatalist"></datalist>
+
+      <div id="subjectsCataloguePanel" class="sub-section">
+        <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div>
+            <h3 style="margin:0">Subject catalogue &amp; class teacher assignments</h3>
+            <p class="muted" style="margin:3px 0 0;font-size:13px">Manage your school's subjects once and reuse them across timetables, homework, and term results.</p>
+          </div>
+          <div id="subjectsSeedActions" class="row-tight" style="flex-wrap:wrap;gap:6px">
+            <button id="seedPrimarySubjectsBtn" type="button" class="secondary btn-sm">Seed Primary subjects</button>
+            <button id="seedSecondarySubjectsBtn" type="button" class="secondary btn-sm">Seed Secondary subjects</button>
+          </div>
+        </div>
+        <form id="subjectAddForm" class="grid" style="margin-bottom:12px">
+          <div class="field"><label for="subjectNameInput">Subject name</label><input id="subjectNameInput" maxlength="80" required placeholder="e.g. Mathematics"></div>
+          <div class="field"><label for="subjectCodeInput">Short code (optional)</label><input id="subjectCodeInput" maxlength="20" placeholder="e.g. MTH"></div>
+          <div class="field"><label for="subjectCategorySelect">Category</label><select id="subjectCategorySelect"><option value="core">Core</option><option value="science">Science</option><option value="arts">Arts &amp; Humanities</option><option value="commercial">Commercial</option><option value="vocational">Vocational &amp; Tech</option><option value="elective">Elective</option></select></div>
+          <div class="field" style="align-self:end"><button type="submit">Add subject</button></div>
+        </form>
+        <div id="schoolSubjectsList" class="sf-subject-chips"><p class="muted">Loading school subject catalogue…</p></div>
+
+        <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--sf-border)">
+          <h4 style="margin:0 0 8px">Subject teachers for <span id="subjectAssignClassName">selected class</span></h4>
+          <form id="subjectAssignForm" class="grid" style="margin-bottom:10px">
+            <div class="field"><label for="assignSubjectSelect">Subject</label><select id="assignSubjectSelect" required><option value="">Choose a subject</option></select></div>
+            <div class="field"><label for="assignTeacherSelect">Subject teacher</label><select id="assignTeacherSelect"><option value="">Unassigned</option></select></div>
+            <div class="field" style="align-self:end"><button type="submit" class="secondary">Assign to class</button></div>
+          </form>
+          <div id="classSubjectAssignmentsList" class="list"><p class="muted">No subject teachers assigned for this class yet.</p></div>
+        </div>
+      </div>
+
+      <details id="gradingScalePanel" class="sf-tool-disclosure sub-section">
+        <summary class="sf-tool-summary">
+          <div>
+            <strong>School grading scale (Report cards &amp; broadsheet)</strong>
+            <span id="gradingScaleSummaryText" class="muted">Nigerian Standard (A–F) · A ≥ 70%, B ≥ 60%, C ≥ 50%, D ≥ 45%, E ≥ 40%, F &lt; 40%</span>
+          </div>
+          <span class="status">Grading rules</span>
+        </summary>
+        <div class="sf-csv-body">
+          <div class="row-tight" style="flex-wrap:wrap;gap:6px;margin-bottom:12px">
+            <span class="muted" style="font-size:12px">Presets:</span>
+            <button type="button" class="secondary btn-sm" data-gs-preset="nigerian_standard">Nigerian Standard (A–F)</button>
+            <button type="button" class="secondary btn-sm" data-gs-preset="waec_standard">WAEC / NECO (A1–F9)</button>
+            <button type="button" class="secondary btn-sm" data-gs-preset="distinction_75">Distinction 75+ (A–F)</button>
+          </div>
+          <div id="gradingScaleEditorWrap" class="report-table-wrap"></div>
+          <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:10px">
+            <span id="gradingScaleStatus" class="status-meta"></span>
+            <div class="row-tight" style="gap:8px">
+              <button id="resetGradingScaleBtn" type="button" class="secondary btn-sm">Reset default</button>
+              <button id="saveGradingScaleBtn" type="button" class="btn-sm">Save grading scale</button>
+            </div>
+          </div>
+        </div>
+      </details>
+
       <div class="sub-section">
         <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-          <h3 style="margin:0">Weekly class timetable (Monday–Friday)</h3>
-          <span id="acadTimetableCount" class="status">0 periods</span>
+          <div>
+            <h3 style="margin:0">Weekly timetable (Monday–Friday)</h3>
+            <small class="muted">Automatically checks for class and teacher time overlaps before saving.</small>
+          </div>
+          <div class="row-tight" style="flex-wrap:wrap;gap:6px">
+            <div class="segmented-tabs" style="margin:0" role="tablist" aria-label="Timetable view mode">
+              <button type="button" class="active btn-sm" data-tt-view="class">Class View</button>
+              <button type="button" class="btn-sm" data-tt-view="my">My Weekly Schedule</button>
+            </div>
+            <button id="printTimetableBtn" type="button" class="secondary btn-sm">Print Timetable</button>
+            <span id="acadTimetableCount" class="status">0 periods</span>
+          </div>
         </div>
         <form id="timetableForm" class="grid">
+          <input id="ttEditId" type="hidden" value="">
           <div class="field"><label for="ttDay">Day</label><select id="ttDay"><option>Monday</option><option>Tuesday</option><option>Wednesday</option><option>Thursday</option><option>Friday</option></select></div>
           <div class="field"><label for="ttStart">Start time</label><input id="ttStart" type="time" value="08:00" required></div>
           <div class="field"><label for="ttEnd">End time</label><input id="ttEnd" type="time" value="08:45" required></div>
-          <div class="field"><label for="ttSubject">Subject / Activity</label><input id="ttSubject" required maxlength="100" placeholder="e.g. Mathematics"></div>
-          <div class="field"><label for="ttTeacher">Teacher name (optional)</label><input id="ttTeacher" maxlength="120" placeholder="e.g. Mr. Adeyemi"></div>
-          <div class="field" style="align-self:end"><button type="submit">Add period</button></div>
+          <div class="field"><label for="ttSubject">Subject / Activity</label><input id="ttSubject" list="schoolSubjectsDatalist" required maxlength="100" placeholder="e.g. Mathematics"></div>
+          <div class="field"><label for="ttTeacherSelect">Teacher (optional)</label><select id="ttTeacherSelect"><option value="">Choose staff or type below</option></select></div>
+          <div class="field"><label for="ttTeacher">Teacher name</label><input id="ttTeacher" maxlength="120" placeholder="e.g. Mr. Adeyemi"></div>
+          <div class="field"><label for="ttRoom">Room / Lab (optional)</label><input id="ttRoom" maxlength="40" placeholder="e.g. Room 4 / Science Lab"></div>
+          <div class="field" style="align-self:end">
+            <div class="row-tight" style="gap:6px">
+              <button id="ttSubmitBtn" type="submit">Add period</button>
+              <button id="ttCancelEditBtn" type="button" class="secondary hidden">Cancel</button>
+            </div>
+          </div>
         </form>
+        <div id="ttConflictNotice" class="message error hidden" role="alert" style="margin-top:8px"></div>
         <div id="acadTimetableBoard" class="sf-timetable-grid" style="margin-top:14px"><p class="muted">Choose a class to view or build its weekly timetable.</p></div>
       </div>
 
@@ -1937,13 +2102,58 @@
           <span id="acadHomeworkCount" class="status">0 assignments</span>
         </div>
         <form id="homeworkForm" class="grid">
-          <div class="field"><label for="hwSubject">Subject</label><input id="hwSubject" required maxlength="100" placeholder="e.g. English Language"></div>
+          <input id="hwEditId" type="hidden" value="">
+          <div class="field"><label for="hwSubject">Subject</label><input id="hwSubject" list="schoolSubjectsDatalist" required maxlength="100" placeholder="e.g. English Language"></div>
           <div class="field"><label for="hwTitle">Assignment title</label><input id="hwTitle" required maxlength="160" placeholder="e.g. Comprehension Exercise Unit 4"></div>
           <div class="field"><label for="hwDueDate">Due date</label><input id="hwDueDate" type="date" required></div>
           <div class="field" style="grid-column:1/-1"><label for="hwInstructions">Instructions / page numbers (optional)</label><textarea id="hwInstructions" rows="2" maxlength="800" placeholder="Read passage on page 42 and answer questions 1–6 in your notebook."></textarea></div>
-          <div class="field" style="grid-column:1/-1;margin-bottom:0"><button type="submit">Post homework to class</button></div>
+          <div class="field" style="grid-column:1/-1;margin-bottom:0">
+            <div class="row-tight" style="gap:8px">
+              <button id="hwSubmitBtn" type="submit">Post homework to class</button>
+              <button id="hwCancelEditBtn" type="button" class="secondary hidden">Cancel edit</button>
+            </div>
+          </div>
         </form>
         <div id="acadHomeworkList" class="list" style="margin-top:14px"><p class="muted">No homework posted for this class yet.</p></div>
+
+        <div id="hwSubmissionsPanel" class="sf-sub-checklist hidden" style="margin-top:14px">
+          <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div>
+              <h4 id="hwSubmissionsTitle" style="margin:0">Homework submissions</h4>
+              <small id="hwSubmissionsSummary" class="muted"></small>
+            </div>
+            <div class="row-tight" style="gap:6px">
+              <button id="hwBulkSubmitBtn" type="button" class="secondary btn-sm">Mark all submitted</button>
+              <button id="hwCloseSubmissionsBtn" type="button" class="secondary btn-sm">Close</button>
+            </div>
+          </div>
+          <div id="hwSubmissionsRows" class="report-table-wrap"></div>
+        </div>
+      </div>
+
+      <div id="aiAcademicStudio" class="sub-section sf-ai-studio hidden">
+        <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div>
+            <h3 style="margin:0">AI Teaching Studio (Optional)</h3>
+            <p class="muted" style="margin:3px 0 0;font-size:13px">Draft structured lesson plans or classroom quizzes tailored to your class, then post directly to the Homework board in one click.</p>
+          </div>
+          <span class="status">Staff only · Rate limited</span>
+        </div>
+        <form id="aiAcademicForm" class="grid">
+          <div class="field">
+            <label for="aiAcademicTask">Generator mode</label>
+            <select id="aiAcademicTask">
+              <option value="lesson_plan">Lesson Plan (Objectives, Steps &amp; Homework)</option>
+              <option value="quiz">Classroom Quiz / Worksheet with Answer Key</option>
+            </select>
+          </div>
+          <div class="field"><label for="aiAcademicSubject">Subject</label><input id="aiAcademicSubject" list="schoolSubjectsDatalist" maxlength="80" required placeholder="e.g. Basic Science"></div>
+          <div class="field"><label for="aiAcademicTopic">Topic</label><input id="aiAcademicTopic" maxlength="140" required placeholder="e.g. States of Matter &amp; Changes"></div>
+          <div class="field" id="aiDurationField"><label for="aiAcademicDuration">Duration (minutes)</label><input id="aiAcademicDuration" type="number" min="15" max="180" value="40"></div>
+          <div class="field hidden" id="aiCountField"><label for="aiAcademicCount">Questions</label><input id="aiAcademicCount" type="number" min="3" max="12" value="5"></div>
+          <div class="field" style="align-self:end"><button id="aiAcademicGenerateBtn" type="submit">Generate draft</button></div>
+        </form>
+        <div id="aiAcademicOutput" class="sf-ai-box hidden" style="margin-top:12px"></div>
       </div>
     </section>
 
@@ -2050,6 +2260,21 @@
         <div class="sub-section">
           <h3>Recent fee receipts</h3>
           <div id="financeFeePayments" class="report-table-wrap"></div>
+        </div>
+        <div id="financeReconciliationPanel" class="sub-section">
+          <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div>
+              <h3 style="margin:0">Financial reconciliation &amp; payment reversals</h3>
+              <p class="muted" style="margin:3px 0 0;font-size:13px">Compare billed fees against net collected receipts by payment channel. Reversing a posted payment requires School Administrator access and a mandatory written audit reason.</p>
+            </div>
+            <div class="row-tight" style="gap:6px">
+              <button type="button" class="secondary btn-sm" id="exportReconciliationCsvBtn">Export CSV</button>
+              <button type="button" class="secondary btn-sm" id="refreshReconciliationBtn">Refresh</button>
+            </div>
+          </div>
+          <div id="reconKpis" class="report-kpis"></div>
+          <div id="reconMethodBreakdown" class="report-table-wrap" style="margin-top:12px"></div>
+          <div id="reconPaymentsTable" class="report-table-wrap" style="margin-top:12px"><p class="muted">Loading reconciliation ledger…</p></div>
         </div>
       </section>
 

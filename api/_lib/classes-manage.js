@@ -120,15 +120,48 @@ async function reassignClassRecords(cfg, schoolId, fromClassId, toClassId) {
     }
   }
 
-  // 3. Reassign meetings referencing this class (best-effort)
-  await fetch(
-    `${cfg.url}/rest/v1/school_meetings?school_id=eq.${encodeURIComponent(schoolId)}&class_id=eq.${encodeURIComponent(fromClassId)}`,
-    {
-      method: "PATCH",
-      headers: { ...cfg.headers, Prefer: "return=minimal" },
-      body: JSON.stringify({ class_id: toClassId }),
-    }
-  ).catch(() => {});
+  // 3. Reassign meetings, results, timetables, homework & grade weightings referencing this class (best-effort)
+  await Promise.all([
+    fetch(
+      `${cfg.url}/rest/v1/school_meetings?school_id=eq.${encodeURIComponent(schoolId)}&class_id=eq.${encodeURIComponent(fromClassId)}`,
+      {
+        method: "PATCH",
+        headers: { ...cfg.headers, Prefer: "return=minimal" },
+        body: JSON.stringify({ class_id: toClassId }),
+      }
+    ).catch(() => {}),
+    fetch(
+      `${cfg.url}/rest/v1/student_results?school_id=eq.${encodeURIComponent(schoolId)}&class_id=eq.${encodeURIComponent(fromClassId)}`,
+      {
+        method: "PATCH",
+        headers: { ...cfg.headers, Prefer: "return=minimal" },
+        body: JSON.stringify({ class_id: toClassId }),
+      }
+    ).catch(() => {}),
+    fetch(
+      `${cfg.url}/rest/v1/class_timetables?school_id=eq.${encodeURIComponent(schoolId)}&class_id=eq.${encodeURIComponent(fromClassId)}`,
+      {
+        method: "PATCH",
+        headers: { ...cfg.headers, Prefer: "return=minimal" },
+        body: JSON.stringify({ class_id: toClassId }),
+      }
+    ).catch(() => {}),
+    fetch(
+      `${cfg.url}/rest/v1/class_homework?school_id=eq.${encodeURIComponent(schoolId)}&class_id=eq.${encodeURIComponent(fromClassId)}`,
+      {
+        method: "PATCH",
+        headers: { ...cfg.headers, Prefer: "return=minimal" },
+        body: JSON.stringify({ class_id: toClassId }),
+      }
+    ).catch(() => {}),
+    fetch(
+      `${cfg.url}/rest/v1/class_grade_weightings?school_id=eq.${encodeURIComponent(schoolId)}&class_id=eq.${encodeURIComponent(fromClassId)}`,
+      {
+        method: "DELETE",
+        headers: { ...cfg.headers, Prefer: "return=minimal" },
+      }
+    ).catch(() => {}),
+  ]);
 }
 
 async function deleteClassRow(cfg, schoolId, classId) {

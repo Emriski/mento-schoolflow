@@ -3,7 +3,7 @@ import { schoolFlowSupabaseClientOptions } from "./supabase-preview-guard.js";
 import { createAudioRecorder, attachMicDictationButton, mountGeminiAssistant, setAiAuthTokenProvider, fetchFeatureFlags } from "./ai-helpers.js";
 import { mountPwaInstallPrompt } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
-import { openConfirmModal } from "./dialog-helpers.js";
+import { openConfirmModal, openPromptModal, printHtmlDocument } from "./dialog-helpers.js";
 import {
  buildStudentQrPayload,
  matchStudentFromQr,
@@ -16,6 +16,35 @@ import {
 import { renderTermScoreTrendHtml } from "./score-trend-chart.js";
 import { renderTermProgressWidget } from "./term-progress.js";
 import { createGradeBookController } from "./gradebook.js";
+import {
+ DEFAULT_GRADE_WEIGHTING,
+ computeCaAndExamMax,
+ computeWeightedExample,
+ formatWeightingSummary,
+ loadCachedSchoolWeightings,
+ mergeWeightingRecords,
+ normalizeGradeWeighting,
+ renderWeightingBarHtml,
+ saveCachedClassWeighting,
+ validateGradeWeighting,
+} from "./grade-weightings.js";
+import {
+ buildPrintableTimetableHtml,
+ computeHomeworkProgress,
+ detectTimetableConflicts,
+ isHomeworkOverdue,
+ normalizeHomeworkStatus,
+} from "./academics-utils.js";
+import {
+ DEFAULT_GRADING_SCALE,
+ GRADING_SCALE_PRESETS,
+ formatGradingScaleSummary,
+ gradeForPercentage,
+ loadCachedGradingScale,
+ normalizeGradingScale,
+ saveCachedGradingScale,
+ validateGradingScale,
+} from "./grading-scales.js";
  import {
  applySchoolBrandLogo,
  compressReceiptImageToDataUrl,
@@ -154,6 +183,8 @@ async function applyStaffFeatureFlags(){
  const chatReady=Boolean(flags.aiChatReady);
  $('openStaffAssistant')?.classList.toggle('hidden',!chatReady);
  $('financeSearchAssistantBtn')?.classList.toggle('hidden',!(inApp&&chatReady));
+ $('aiAcademicStudio')?.classList.toggle('hidden',!(inApp&&chatReady));
+ $('aiStudentInsightsBtn')?.classList.toggle('hidden',!(inApp&&chatReady));
  $('voiceAttendance')?.classList.toggle('hidden',!(inApp&&flags.aiTranscribe));
  $('dictateRemarkBtn')?.classList.toggle('hidden',!flags.aiTranscribe);
  $('dictateRemarkStatus')?.classList.toggle('hidden',!flags.aiTranscribe);
@@ -487,11 +518,22 @@ function setStaffChatComposeMode(mode){
  staffNewStatus('');
 }
 document.querySelectorAll('[data-staff-chat-mode]').forEach(btn=>btn.addEventListener('click',()=>setStaffChatComposeMode(btn.dataset.staffChatMode)));
+let staffConversationsCache=[];
+function renderStaffConversationList(){
+ const q=($('staffChatSearch')?.value||'').trim().toLowerCase();
+ const list=q
+  ?staffConversationsCache.filter(x=>String(x.subject||'').toLowerCase().includes(q)||String(x.conversation_type||'').toLowerCase().includes(q))
+  :staffConversationsCache;
+ if($('staffConversationCount'))$('staffConversationCount').textContent=String(list.length);
+ $('staffConversationList').innerHTML=list.map(x=>'<button type="button" class="chat-item'+(x.id===staffActiveConversation?' active':'')+'" data-staff-conversation="'+esc(x.id)+'"><strong>'+esc(x.subject)+'</strong><small class="sf-chat-badge sf-chat-badge-'+esc(x.conversation_type)+'">'+esc(formatConversationTypeLabel(x.conversation_type))+'</small></button>').join('')||'<p class="notice">'+(q?'No conversations match your search.':'No conversations yet.')+'</p>';
+}
+$('staffChatSearch')?.addEventListener('input',renderStaffConversationList);
 async function loadStaffConversations(){
  if(!profile?.school_id)return;
  const {data,error}=await db.from('school_conversations').select('id,subject,conversation_type,student_id,updated_at').eq('school_id',profile.school_id).order('updated_at',{ascending:false});
  if(error)throw error;
- $('staffConversationList').innerHTML=(data||[]).map(x=>'<button type="button" class="chat-item'+(x.id===staffActiveConversation?' active':'')+'" data-staff-conversation="'+esc(x.id)+'"><strong>'+esc(x.subject)+'</strong><small class="sf-chat-badge sf-chat-badge-'+esc(x.conversation_type)+'">'+esc(formatConversationTypeLabel(x.conversation_type))+'</small></button>').join('')||'<p class="notice">No conversations yet.</p>';
+ staffConversationsCache=data||[];
+ renderStaffConversationList();
 }
 async function prepareStaffNewChat(){
  const activeProfile=profile;
@@ -1355,9 +1397,110 @@ async function loadFinanceFees(){
  $('financeFeeStudent').innerHTML='<option value="">Choose a student fee record</option>'+records.map(r=>'<option value="'+esc(r.id)+'">'+esc(names.get(r.student_id)||'Student')+' · '+esc(r.academic_year)+' · '+esc(r.term)+' · balance '+esc(money(Number(r.amount_due)-Number(r.amount_paid)))+'</option>').join('');
  $('financeFeeRows').innerHTML=records.length?'<table class="report-table"><thead><tr><th>Student</th><th>Year / term</th><th>Due</th><th>Paid</th><th>Balance</th></tr></thead><tbody>'+records.map(r=>'<tr><td>'+esc(names.get(r.student_id)||'Student')+'</td><td>'+esc(r.academic_year)+' · '+esc(r.term)+'</td><td>'+esc(money(r.amount_due))+'</td><td>'+esc(money(r.amount_paid))+'</td><td>'+esc(money(Number(r.amount_due)-Number(r.amount_paid)))+'</td></tr>').join('')+'</tbody></table>':'<p class="muted">No fee records have been created yet. Add fee obligations in School fees first.</p>';
  const pays=await financeQuery('school_fee_payments','id,fee_record_id,amount,paid_at,payment_method,reference,status','finance.fees.view','paid_at');
- const byId=new Map(records.map(r=>[r.id,r]));$('financeFeePayments').innerHTML=pays.length?'<table class="report-table"><thead><tr><th>Date</th><th>Student</th><th>Amount</th><th>Method</th><th>Status</th></tr></thead><tbody>'+pays.map(p=>'<tr><td>'+esc(new Date(p.paid_at).toLocaleDateString('en-GB'))+'</td><td>'+esc(names.get(byId.get(p.fee_record_id)?.student_id)||'Student')+'</td><td>'+esc(money(p.amount))+'</td><td>'+esc(p.payment_method)+'</td><td>'+esc(p.status)+'</td></tr>').join('')+'</tbody></table>':'<p class="muted">No fee receipts recorded yet.</p>';
+ const byId=new Map(records.map(r=>[r.id,r]));$('financeFeePayments').innerHTML=pays.length?'<table class="report-table"><thead><tr><th>Date</th><th>Student</th><th>Amount</th><th>Method</th><th>Status</th></tr></thead><tbody>'+pays.map(p=>'<tr><td>'+esc(new Date(p.paid_at).toLocaleDateString('en-GB'))+'</td><td>'+esc(names.get(byId.get(p.fee_record_id)?.student_id)||'Student')+'</td><td class="sf-num">'+esc(money(p.amount))+'</td><td>'+esc(p.payment_method)+'</td><td>'+esc(p.status)+'</td></tr>').join('')+'</tbody></table>':'<p class="muted">No fee receipts recorded yet.</p>';
  $('financeFeeForm').classList.toggle('hidden',!financeCan('finance.fees.record'));
+ loadFinanceReconciliation().catch(()=>{});
 }
+let latestReconciliationData=null;
+async function loadFinanceReconciliation(){
+ const panel=$('financeReconciliationPanel');
+ if(!panel||!profile)return;
+ const canView=['admin','head_teacher'].includes(profile.role);
+ panel.classList.toggle('hidden',!canView);
+ if(!canView)return;
+ const kpiEl=$('reconKpis'),methodEl=$('reconMethodBreakdown'),tableEl=$('reconPaymentsTable');
+ try{
+  const json=await academicsApiFetch('/api/finance/reconciliation');
+  latestReconciliationData=json;
+  const s=json.summary||{};
+  if(kpiEl){
+   kpiEl.innerHTML=[
+    ['Total billed',money(s.totalBilled||0)],
+    ['Net collected',money(s.netCollected||0)],
+    ['Reversed',money(s.totalReversed||0)],
+    ['Outstanding',money(s.outstandingBalance||0)],
+    ['Collection rate',String(s.collectionRatePct||0)+'%'],
+    ['Pending proofs',String(s.proofsSummary?.pending||0)],
+   ].map(([k,v])=>'<div class="report-kpi">'+esc(k)+'<strong class="sf-num">'+esc(v)+'</strong></div>').join('');
+  }
+  if(methodEl){
+   const methods=Object.entries(s.byMethod||{}).filter(([,v])=>v.count>0||v.amount>0);
+   methodEl.innerHTML=methods.length
+    ?'<table class="report-table"><thead><tr><th>Payment channel</th><th class="sf-num">Receipts</th><th class="sf-num">Net amount</th></tr></thead><tbody>'+methods.map(([m,v])=>'<tr><td>'+esc(m.replaceAll('_',' '))+'</td><td class="sf-num">'+v.count+'</td><td class="sf-num">'+esc(money(v.amount))+'</td></tr>').join('')+'</tbody></table>'
+    :'<p class="muted" style="margin:0;font-size:13px">No posted fee receipts recorded by payment channel yet.</p>';
+  }
+  if(tableEl){
+   const payments=Array.isArray(json.payments)?json.payments:[];
+   const canReverse=Boolean(json.canReverse&&profile.role==='admin');
+   tableEl.innerHTML=payments.length
+    ?'<table class="report-table"><thead><tr><th>Date</th><th>Student</th><th>Method</th><th class="sf-num">Amount</th><th>Status &amp; Audit</th>'+(canReverse?'<th>Action</th>':'')+'</tr></thead><tbody>'+payments.map(p=>{
+     const dt=p.paid_at?new Date(p.paid_at).toLocaleDateString('en-GB'):'—';
+     const statusText=p.is_reversed
+      ?('<span class="status" style="border-color:#fca5a5;color:#b91c1c">Reversed</span>'+(p.reversal_reason?'<br><small class="muted">'+esc(p.reversal_reason)+'</small>':''))
+      :'<span class="status">Posted</span>';
+     const actCell=canReverse
+      ?('<td>'+(p.is_reversed?'<span class="muted">—</span>':'<button type="button" class="sf-btn-danger-ghost btn-sm" data-reverse-payment="'+esc(p.id)+'" data-reverse-student="'+esc(p.student_name||'Student')+'" data-reverse-amount="'+esc(money(p.amount))+'">Reverse</button>')+'</td>')
+      :'';
+     return '<tr><td>'+esc(dt)+'</td><td><strong>'+esc(p.student_name||'Student')+'</strong>'+(p.class_name?'<br><small class="muted">'+esc(p.class_name)+'</small>':'')+'</td><td>'+esc(String(p.payment_method||'other').replaceAll('_',' '))+(p.reference?'<br><small class="muted">'+esc(p.reference)+'</small>':'')+'</td><td class="sf-num">'+esc(money(p.amount))+'</td><td>'+statusText+'</td>'+actCell+'</tr>';
+    }).join('')+'</tbody></table>'
+    :'<p class="muted">No posted fee payments to reconcile yet.</p>';
+  }
+ }catch(err){
+  if(tableEl)tableEl.innerHTML='<p class="muted">'+esc(err.message||'Could not load reconciliation ledger.')+'</p>';
+ }
+}
+$('refreshReconciliationBtn')?.addEventListener('click',()=>loadFinanceReconciliation().catch(e=>financeMsg(e.message,'error')));
+$('exportReconciliationCsvBtn')?.addEventListener('click',()=>{
+ const list=latestReconciliationData?.payments||[];
+ if(!list.length){financeMsg('No payment rows available to export yet.','error');return}
+ const rows=list.map(p=>[
+  p.paid_at?new Date(p.paid_at).toISOString().slice(0,10):'',
+  p.student_name||'',
+  p.class_name||'',
+  p.academic_year||'',
+  p.term||'',
+  p.payment_method||'',
+  p.reference||'',
+  String(p.amount||0),
+  p.is_reversed?'Reversed':'Posted',
+  p.reversal_reason||p.note||''
+ ]);
+ downloadCsv('schoolflow-finance-reconciliation-'+today()+'.csv',['Date','Student','Class','Academic Year','Term','Method','Reference','Amount','Status','Audit / Note'],rows);
+ financeMsg('Reconciliation CSV exported.','success');
+});
+$('reconPaymentsTable')?.addEventListener('click',async e=>{
+ const btn=e.target.closest('button[data-reverse-payment]');
+ if(!btn)return;
+ if(profile?.role!=='admin'){financeMsg('Only a School Administrator can reverse posted payments.','error');return}
+ const paymentId=btn.dataset.reversePayment;
+ const studentName=btn.dataset.reverseStudent||'Student';
+ const amountLabel=btn.dataset.reverseAmount||'';
+ const reason=await openPromptModal({
+  title:'Reverse posted payment?',
+  subtitle:`Reversing ${amountLabel} for ${studentName} deducts this payment from the fee record and records an immutable audit trail.`,
+  label:'Mandatory audit reason (min 10 characters)',
+  placeholder:'e.g. Duplicate bank transfer entry posted twice on 12 Oct',
+  required:true,
+  minLength:10,
+  maxLength:300,
+  submitLabel:'Reverse payment',
+  danger:true
+ });
+ if(!reason)return;
+ btn.disabled=true;
+ try{
+  const json=await academicsApiFetch('/api/finance/reconciliation',{
+   method:'POST',
+   body:{action:'reverse_payment',paymentId,reason}
+  });
+  financeMsg(json.notice||'Payment reversed and audit reason recorded.','success');
+  analyticsCentre.invalidate(['finance','fees']);
+  await Promise.allSettled([loadFinanceReconciliation(),loadFinanceFees(),loadFeeRecords(),loadOverviewAnalytics()]);
+ }catch(err){
+  financeMsg(err.message||'Could not reverse payment.','error');
+  btn.disabled=false;
+ }
+});
 $('financeFeeForm').addEventListener('submit',async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button[type=submit]');b.disabled=true;try{const amount=Number($('financeFeeAmount').value);const {error}=await db.rpc('schoolflow_record_fee_payment',{p_fee_record_id:$('financeFeeStudent').value,p_amount:amount,p_payment_method:$('financeFeeMethod').value,p_reference:$('financeFeeReference').value.trim()||null,p_note:$('financeFeeNote').value.trim()||null});if(error)throw error;e.currentTarget.reset();financeMsg('Fee payment saved. A receipt entry has been added to the ledger.','success');analyticsCentre.invalidate(['finance','fees']);await loadFinanceFees();if(profile?.role==='admin')loadFeeRecords().catch(()=>{});loadOverviewAnalytics().catch(()=>{})}catch(err){financeMsg(err.message||'Could not record fee payment.','error')}finally{b.disabled=false}});
 $('financeRefreshFees').addEventListener('click',()=>loadFinanceFees().catch(e=>financeMsg(e.message,'error')));
 async function loadFinanceIncome(){
@@ -2681,7 +2824,11 @@ function renderClasses(){
   const teacherControls=canManage
    ? '<div class="row" style="flex:1;min-width:220px;gap:8px;align-items:end"><div class="field" style="flex:1;margin:0"><label for="teacher-'+esc(c.id)+'">Assigned teacher</label><select id="teacher-'+esc(c.id)+'" data-class-teacher="'+esc(c.id)+'">'+options+'</select></div><button type="button" class="secondary btn-sm" data-assign-class-teacher="'+esc(c.id)+'">Save teacher</button></div>'
    : '';
-  return '<div class="item"><div style="flex:1;min-width:200px"><strong>'+esc(c.name)+'</strong><br><small>'+esc(countLabel)+' · '+esc(assigned?.full_name||'Teacher unassigned')+'</small></div>'+teacherControls+manageBtns+'</div>';
+  const assignedSubjectsCount=(typeof acadSubjectAssignments!=='undefined'&&Array.isArray(acadSubjectAssignments))
+   ?acadSubjectAssignments.filter(a=>a.class_id===c.id).length
+   :0;
+  const subjectSuffix=assignedSubjectsCount>0?(' · '+assignedSubjectsCount+' subject'+(assignedSubjectsCount===1?'':'s')):'';
+  return '<div class="item"><div style="flex:1;min-width:200px"><strong>'+esc(c.name)+'</strong><br><small>'+esc(countLabel+subjectSuffix)+' · '+esc(assigned?.full_name||'Teacher unassigned')+'</small></div>'+teacherControls+manageBtns+'</div>';
  }).join('');
  if(typeof populateClassPromotionOptions==='function')populateClassPromotionOptions();
  analyticsCentre.renderModuleStrips('classes');
@@ -3100,6 +3247,12 @@ async function loadResults(){
  else if(classes.length)$('resultClass').value=classes[0].id;
  fillResultStudentOptions();
  const classId=$('resultClass').value,year=$('resultYear').value.trim(),term=$('resultTerm').value;
+ if(typeof ensureGradeWeightingsLoaded==='function'){
+  ensureGradeWeightingsLoaded().then(()=>{if(typeof applyClassWeightingToResultsForm==='function')applyClassWeightingToResultsForm($('resultClass')?.value||'',{overwriteMax:!activeResultId});}).catch(()=>{});
+ }
+ if(typeof applyClassWeightingToResultsForm==='function'){
+  applyClassWeightingToResultsForm(classId,{overwriteMax:!activeResultId});
+ }
  if(!classId||!year){yearResultRecords=[];resultRecords=[];renderResults();return}
  const {data,error}=await db.from('student_results').select('id,student_id,class_id,subject,academic_year,term,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks,updated_at').eq('school_id',profile.school_id).eq('class_id',classId).eq('academic_year',year).order('subject');
  if(error)throw error;
@@ -3109,14 +3262,7 @@ async function loadResults(){
  if(typeof syncAffectiveFormForSelectedStudent==='function')syncAffectiveFormForSelectedStudent().catch(()=>{});
 }
 function gradeFromPercent(pct){
- const n=Number(pct);
- if(!Number.isFinite(n))return '—';
- if(n>=70)return 'A';
- if(n>=60)return 'B';
- if(n>=50)return 'C';
- if(n>=45)return 'D';
- if(n>=40)return 'E';
- return 'F';
+ return gradeForPercentage(pct,typeof activeGradingScale!=='undefined'?activeGradingScale:DEFAULT_GRADING_SCALE);
 }
 function suggestSubjectRemark(pct){
  const n=Number(pct);
@@ -3250,7 +3396,7 @@ function renderClassBroadsheet(){
 }
 function renderResults(){
  $('resultCount').textContent=resultRecords.length+' subject records';
- $('resultList').innerHTML=resultRecords.map(r=>{const s=students.find(x=>x.id===r.student_id);return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(s?.full_name||'Student')+' · '+esc(r.subject)+'</strong><br><small>CA '+esc(r.ca_score)+'/'+esc(r.ca_max)+' · Exam '+esc(r.exam_score)+'/'+esc(r.exam_max)+' · Total '+esc(r.total_score)+'/'+esc(r.total_max)+' · '+esc(r.percentage)+'% · Grade '+esc(r.grade)+'</small>'+(r.remarks?'<br><small>Remark: '+esc(r.remarks)+'</small>':'')+'</div><button class="secondary" type="button" data-result-edit="'+esc(r.id)+'">Edit score</button></div>'}).join('')||'<p class="muted">No scores recorded for this class, year and term yet.</p>';
+ $('resultList').innerHTML=resultRecords.map(r=>{const s=students.find(x=>x.id===r.student_id);return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(s?.full_name||'Student')+' · '+esc(r.subject)+'</strong><br><small>CA '+esc(r.ca_score)+'/'+esc(r.ca_max)+' · Exam '+esc(r.exam_score)+'/'+esc(r.exam_max)+' · Total '+esc(r.total_score)+'/'+esc(r.total_max)+' · '+esc(r.percentage)+'% · Grade '+esc(r.grade)+'</small>'+(r.remarks?'<br><small>Remark: '+esc(r.remarks)+'</small>':'')+'</div><div class="row-tight" style="gap:6px;flex-shrink:0"><button class="secondary btn-sm" type="button" data-result-edit="'+esc(r.id)+'">Edit score</button><button class="sf-btn-danger-ghost btn-sm" type="button" data-result-delete="'+esc(r.id)+'">Delete</button></div></div>'}).join('')||'<p class="muted">No scores recorded for this class, year and term yet.</p>';
  renderClassBroadsheet();
  const classId=$('resultClass')?.value||'';
  const clsName=classes.find(c=>c.id===classId)?.name||'Selected class';
@@ -3269,7 +3415,14 @@ function clearResultForm(){
  activeResultId=null;$('resultForm').reset();
  if($('resultCa1Score'))$('resultCa1Score').value='';
  if($('resultCa2Score'))$('resultCa2Score').value='';
- $('resultCaScore').value='0';$('resultCaMax').value='20';$('resultExamScore').value='0';$('resultExamMax').value='80';
+ const classId=$('resultClass')?.value||'';
+ const w=typeof getActiveClassWeighting==='function'?getActiveClassWeighting(classId):DEFAULT_GRADE_WEIGHTING;
+ const split=computeCaAndExamMax(w);
+ $('resultCaScore').value='0';
+ $('resultCaMax').value=String(split.caMax);
+ $('resultExamScore').value='0';
+ $('resultExamMax').value=String(split.examMax);
+ if(typeof applyClassWeightingToResultsForm==='function')applyClassWeightingToResultsForm(classId,{overwriteMax:true});
 }
 function syncCaSplitInputs(){
  const v1=$('resultCa1Score')?.value;
@@ -3427,6 +3580,53 @@ $('autoSuggestTermRemarksBtn')?.addEventListener('click',()=>{
  if($('affPrincipalComment'))$('affPrincipalComment').value=suggested.principal;
  if($('affectiveStatus'))$('affectiveStatus').textContent=Number.isFinite(avg)?('Suggested remarks based on '+avg.toFixed(1)+'% term average.'):'Suggested standard remarks (no scores saved for this student yet).';
 });
+$('aiStudentInsightsBtn')?.addEventListener('click',async()=>{
+ const studentId=$('affStudent')?.value||'';
+ const year=$('resultYear')?.value.trim()||'';
+ const term=$('resultTerm')?.value||'First Term';
+ const outEl=$('aiStudentInsightsOut');
+ const btn=$('aiStudentInsightsBtn');
+ if(!studentId){msg('Select a student first.','error');return}
+ const stu=students.find(s=>s.id===studentId);
+ const cls=classes.find(c=>c.id===stu?.class_id);
+ const studentRows=resultRecords.filter(r=>r.student_id===studentId);
+ if(!studentRows.length){msg('Save at least one subject score for this student first so AI insights use real data.','error');return}
+ const avg=studentRows.reduce((s,r)=>s+Number(r.percentage||0),0)/studentRows.length;
+ btn.disabled=true;btn.textContent='Analyzing scores…';
+ try{
+  const json=await academicsApiFetch('/api/ai/academic',{
+   method:'POST',
+   body:{
+    task:'student_insights',
+    studentName:stu?.full_name||'Student',
+    className:cls?.name||'',
+    term,
+    academicYear:year,
+    overallAverage:Math.round(avg*10)/10,
+    subjects:studentRows.map(r=>({subject:r.subject,percentage:Number(r.percentage||0),grade:gradeFromPercent(r.percentage)}))
+   }
+  });
+  const d=json.data||{};
+  if(outEl){
+   outEl.innerHTML='<div class="sf-ai-box-head"><strong>AI Performance Insights · '+esc(stu?.full_name||'Student')+'</strong><button type="button" class="secondary btn-sm" id="applyAiRemarksBtn">Apply remarks to form</button></div>'
+    +'<p style="margin:6px 0 8px">'+esc(d.summary||'')+'</p>'
+    +'<div class="grid"><div><strong>Strengths</strong><ul>'+(Array.isArray(d.strengths)?d.strengths.map(x=>'<li>'+esc(x)+'</li>').join(''):'')+'</ul></div>'
+    +'<div><strong>Focus areas</strong><ul>'+(Array.isArray(d.focusAreas)?d.focusAreas.map(x=>'<li>'+esc(x)+'</li>').join(''):'')+'</ul></div></div>'
+    +(Array.isArray(d.actionSteps)&&d.actionSteps.length?'<div><strong>Recommended next steps</strong><ul>'+d.actionSteps.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></div>':'')
+    +'<div style="margin-top:8px;font-size:13px"><strong>Teacher draft:</strong> '+esc(d.teacherRemarkDraft||'')+'<br><strong>Principal draft:</strong> '+esc(d.principalRemarkDraft||'')+'</div>';
+   outEl.classList.remove('hidden');
+   outEl.querySelector('#applyAiRemarksBtn')?.addEventListener('click',()=>{
+    if($('affTeacherComment')&&d.teacherRemarkDraft)$('affTeacherComment').value=d.teacherRemarkDraft;
+    if($('affPrincipalComment')&&d.principalRemarkDraft)$('affPrincipalComment').value=d.principalRemarkDraft;
+    msg('AI remark drafts applied. Review and save when ready.','success');
+   });
+  }
+ }catch(err){
+  msg(err.message||'Could not generate AI insights right now.','error');
+ }finally{
+  btn.disabled=false;btn.textContent='AI insights & remark draft';
+ }
+});
 $('affectiveRatingForm')?.addEventListener('submit',async e=>{
  e.preventDefault();
  const studentId=$('affStudent')?.value||'';
@@ -3484,11 +3684,54 @@ async function computeCumulativeSummaryForStudents(studentIds,year){
 }
 $('resultClass').addEventListener('change',()=>{fillResultStudentOptions();loadResults().catch(e=>msg(e.message||'Unable to load results.','error'))});
 ['resultYear','resultTerm'].forEach(id=>$(id).addEventListener('change',()=>loadResults().catch(e=>msg(e.message||'Unable to load results.','error'))));
-$('resultList').addEventListener('click',e=>{
- const b=e.target.closest('button[data-result-edit]');if(!b)return;
- const r=resultRecords.find(x=>x.id===b.dataset.resultEdit);if(!r)return;
- activeResultId=r.id;$('resultStudent').value=r.student_id;$('resultSubject').value=r.subject;$('resultCaScore').value=r.ca_score;$('resultCaMax').value=r.ca_max;$('resultExamScore').value=r.exam_score;$('resultExamMax').value=r.exam_max;$('resultRemarks').value=r.remarks||'';
- $('resultForm').scrollIntoView({behavior:'smooth',block:'start'});
+$('resultList').addEventListener('click',async e=>{
+ const editBtn=e.target.closest('button[data-result-edit]');
+ if(editBtn){
+  const r=resultRecords.find(x=>x.id===editBtn.dataset.resultEdit);if(!r)return;
+  activeResultId=r.id;
+  if($('resultCa1Score'))$('resultCa1Score').value='';
+  if($('resultCa2Score'))$('resultCa2Score').value='';
+  $('resultStudent').value=r.student_id;$('resultSubject').value=r.subject;$('resultCaScore').value=r.ca_score;$('resultCaMax').value=r.ca_max;$('resultExamScore').value=r.exam_score;$('resultExamMax').value=r.exam_max;$('resultRemarks').value=r.remarks||'';
+  $('resultForm').scrollIntoView({behavior:'smooth',block:'start'});
+  return;
+ }
+ const delBtn=e.target.closest('button[data-result-delete]');
+ if(delBtn){
+  const r=resultRecords.find(x=>x.id===delBtn.dataset.resultDelete);if(!r)return;
+  const st=students.find(x=>x.id===r.student_id);
+  const ok=await openConfirmModal({
+   title:'Delete subject score',
+   message:'Remove '+String(r.subject||'this subject')+' score for '+String(st?.full_name||'this student')+' ('+r.term+', '+r.academic_year+')? This cannot be undone.',
+   confirmText:'Delete score',
+   danger:true,
+  });
+  if(!ok)return;
+  delBtn.disabled=true;
+  try{
+   const {error}=await db.from('student_results').delete().eq('id',r.id).eq('school_id',profile.school_id);
+   if(error)throw error;
+   if(activeResultId===r.id)clearResultForm();
+   analyticsCentre.invalidate(['results']);
+   await loadResults();
+   loadOverviewAnalytics().catch(()=>{});
+   msg('Subject score deleted.','');
+  }catch(err){
+   delBtn.disabled=false;
+   msg(err.message||'Could not delete subject score.','error');
+  }
+ }
+});
+$('openGradeWeightingsFromResultsBtn')?.addEventListener('click',()=>{
+ const classId=$('resultClass')?.value||'';
+ if(typeof showTab==='function')showTab('academics');
+ else document.querySelector('.nav-item[data-tab="academics"], button[data-tab="academics"]')?.click();
+ setTimeout(()=>{
+  if(classId&&$('acadClassSelect')&&[...$('acadClassSelect').options].some(o=>o.value===classId)){
+   $('acadClassSelect').value=classId;
+   loadAcademicsBoard().catch(()=>{});
+  }
+  $('gradeWeightingsPanel')?.scrollIntoView({behavior:'smooth',block:'start'});
+ },60);
 });
 $('clearResultForm').addEventListener('click',clearResultForm);
 $('resultForm').addEventListener('submit',async e=>{
@@ -5098,7 +5341,26 @@ async function refreshStudentProfileScoreTrend(studentId,studentName){
   el.innerHTML='<div class="score-trend-empty"><strong>Score trends unavailable</strong><p class="muted">'+esc(error.message||'Please try again.')+'</p></div>';
   return;
  }
- el.innerHTML=renderTermScoreTrendHtml(data||[],{studentName});
+ const rows=Array.isArray(data)?data:[];
+ let historyHtml='';
+ if(rows.length){
+  const byTerm=new Map();
+  for(const r of rows){
+   const key=(r.academic_year||'Session')+'||'+(r.term||'Term');
+   if(!byTerm.has(key))byTerm.set(key,{year:r.academic_year||'Session',term:r.term||'Term',scores:[]});
+   if(Number.isFinite(Number(r.percentage)))byTerm.get(key).scores.push(Number(r.percentage));
+  }
+  const summaryRows=[...byTerm.values()].sort((a,b)=>String(b.year).localeCompare(String(a.year))||String(a.term).localeCompare(String(b.term)));
+  if(summaryRows.length){
+   historyHtml='<div style="margin-top:14px"><h4 style="margin:0 0 8px">Multi-term academic history</h4><div class="report-table-wrap"><table class="report-table"><thead><tr><th>Academic Year</th><th>Term</th><th class="sf-num">Subjects</th><th class="sf-num">Term Average</th><th>Grade</th></tr></thead><tbody>'
+    +summaryRows.map(g=>{
+     const avg=g.scores.length?g.scores.reduce((a,b)=>a+b,0)/g.scores.length:NaN;
+     return '<tr><td>'+esc(g.year)+'</td><td>'+esc(g.term)+'</td><td class="sf-num">'+g.scores.length+'</td><td class="sf-num">'+(Number.isFinite(avg)?avg.toFixed(1)+'%':'—')+'</td><td><strong>'+esc(gradeFromPercent(avg))+'</strong></td></tr>';
+    }).join('')
+    +'</tbody></table></div></div>';
+  }
+ }
+ el.innerHTML=renderTermScoreTrendHtml(rows,{studentName})+historyHtml;
 }
 function renderStudentProfileSummary(s,records){
  const cl=classes.find(x=>x.id===s.class_id);
@@ -8473,9 +8735,15 @@ document.addEventListener('keydown',e=>{
  }
 });
 
-/* --- Milestone 5: Weekly Class Timetable & Homework Board --- */
+/* --- Milestone 5 & Phase 2: Subjects, Grading Scales, Timetable, Homework & Grade Weightings --- */
 const WEEK_DAYS=['Monday','Tuesday','Wednesday','Thursday','Friday'];
-let acadTimetables=[],acadHomework=[],acadStorageMode='supabase';
+let acadTimetables=[],acadAllTimetables=[],acadHomework=[],acadHomeworkSubmissions=[],acadSubjects=[],acadSubjectAssignments=[],acadStorageMode='supabase';
+let acadTimetableView='class',activeSubmissionsHwId='',latestAiAcademicDraft=null;
+let acadWeightingsMap=new Map(),acadWeightingsLoaded=false,acadWeightingsStorage='supabase';
+let activeGradingScale=normalizeGradingScale(DEFAULT_GRADING_SCALE);
+let gradingScaleDraft=normalizeGradingScale(DEFAULT_GRADING_SCALE);
+let gwDraft={testsPct:DEFAULT_GRADE_WEIGHTING.testsPct,homeworkPct:DEFAULT_GRADE_WEIGHTING.homeworkPct,examsPct:DEFAULT_GRADE_WEIGHTING.examsPct};
+
 async function academicsApiFetch(path,{method='GET',body=null}={}){
  const {data:{session}}=await db.auth.getSession();
  const token=session?.access_token||'';
@@ -8488,6 +8756,154 @@ async function academicsApiFetch(path,{method='GET',body=null}={}){
  const json=await res.json().catch(()=>({}));
  if(!res.ok)throw new Error(json.error||'Academics board request failed.');
  return json;
+}
+function getActiveClassWeighting(classId){
+ const raw=classId?acadWeightingsMap.get(classId):null;
+ return normalizeGradeWeighting(raw);
+}
+async function ensureGradeWeightingsLoaded(){
+ if(!profile?.school_id)return;
+ if(acadWeightingsLoaded)return;
+ const cached=loadCachedSchoolWeightings(profile.school_id);
+ acadWeightingsMap=mergeWeightingRecords([],cached);
+ const cachedScale=loadCachedGradingScale(profile.school_id);
+ if(cachedScale){activeGradingScale=normalizeGradingScale(cachedScale);gradingScaleDraft=normalizeGradingScale(cachedScale);}
+ try{
+  const json=await academicsApiFetch('/api/academics/board');
+  acadWeightingsMap=mergeWeightingRecords(json.weightings||[],cached);
+  acadWeightingsStorage=json.weightingsStorage||'supabase';
+  if(Array.isArray(json.subjects)){acadSubjects=json.subjects;syncSubjectsDatalistAndSelects();}
+  if(Array.isArray(json.subjectAssignments))acadSubjectAssignments=json.subjectAssignments;
+  if(json.gradingScale){
+   activeGradingScale=normalizeGradingScale(json.gradingScale);
+   gradingScaleDraft=normalizeGradingScale(json.gradingScale);
+   saveCachedGradingScale(profile.school_id,activeGradingScale);
+  }
+  acadWeightingsLoaded=true;
+ }catch{
+  // Keep local cache if offline
+ }
+}
+function applyClassWeightingToResultsForm(classId,{overwriteMax=true}={}){
+ const w=getActiveClassWeighting(classId);
+ const split=computeCaAndExamMax(w);
+ if($('resultWeightingSummary'))$('resultWeightingSummary').textContent=formatWeightingSummary(w);
+ if($('resultWeightingSplitHint'))$('resultWeightingSplitHint').textContent='CA max '+split.caMax+' · Exam max '+split.examMax;
+ if($('resultCa1Label'))$('resultCa1Label').textContent='Tests (max '+split.testsMax+')';
+ if($('resultCa2Label'))$('resultCa2Label').textContent='Homework (max '+split.homeworkMax+')';
+ if($('resultCa1Score'))$('resultCa1Score').max=String(split.testsMax);
+ if($('resultCa2Score'))$('resultCa2Score').max=String(split.homeworkMax);
+ if(overwriteMax){
+  if($('resultCaMax'))$('resultCaMax').value=String(split.caMax);
+  if($('resultExamMax'))$('resultExamMax').value=String(split.examMax);
+  if($('bulkResultCaMax'))$('bulkResultCaMax').value=String(split.caMax);
+  if($('bulkResultExamMax'))$('bulkResultExamMax').value=String(split.examMax);
+ }
+}
+function canEditClassWeighting(classId){
+ if(!profile||!classId)return false;
+ if(profile.role==='admin'||profile.role==='head_teacher')return true;
+ if(profile.role==='teacher'){
+  const cls=classes.find(c=>c.id===classId);
+  return Boolean(cls&&cls.teacher_id===user?.id);
+ }
+ return false;
+}
+function setGradeWeightingInputs(w){
+ gwDraft={
+  testsPct:Number.isFinite(Number(w.testsPct))?Math.round(Number(w.testsPct)):DEFAULT_GRADE_WEIGHTING.testsPct,
+  homeworkPct:Number.isFinite(Number(w.homeworkPct))?Math.round(Number(w.homeworkPct)):DEFAULT_GRADE_WEIGHTING.homeworkPct,
+  examsPct:Number.isFinite(Number(w.examsPct))?Math.round(Number(w.examsPct)):DEFAULT_GRADE_WEIGHTING.examsPct,
+ };
+ if($('gwTestsInput'))$('gwTestsInput').value=String(gwDraft.testsPct);
+ if($('gwTestsRange'))$('gwTestsRange').value=String(Math.max(0,Math.min(100,gwDraft.testsPct)));
+ if($('gwHomeworkInput'))$('gwHomeworkInput').value=String(gwDraft.homeworkPct);
+ if($('gwHomeworkRange'))$('gwHomeworkRange').value=String(Math.max(0,Math.min(100,gwDraft.homeworkPct)));
+ if($('gwExamsInput'))$('gwExamsInput').value=String(gwDraft.examsPct);
+ if($('gwExamsRange'))$('gwExamsRange').value=String(Math.max(0,Math.min(100,gwDraft.examsPct)));
+ renderGradeWeightingsLiveState();
+}
+function renderGradeWeightingsLiveState(){
+ const classId=$('acadClassSelect')?.value||'';
+ const cls=classes.find(c=>c.id===classId);
+ const editable=canEditClassWeighting(classId);
+ const check=validateGradeWeighting(gwDraft);
+ const t=Math.max(0,Number(gwDraft.testsPct)||0);
+ const h=Math.max(0,Number(gwDraft.homeworkPct)||0);
+ const e=Math.max(0,Number(gwDraft.examsPct)||0);
+ const sum=t+h+e;
+
+ if($('gwClassNameLabel'))$('gwClassNameLabel').textContent=cls?.name||'the selected class';
+ if($('gwActiveSummary')){
+  const saved=getActiveClassWeighting(classId);
+  $('gwActiveSummary').textContent=classId
+   ?(formatWeightingSummary(saved)+(saved.isDefault?' (Default)':' (Custom)'))
+   :'Select a class';
+ }
+ if($('gwVisualBarWrap')){
+  const barW=check.ok?{testsPct:t,homeworkPct:h,examsPct:e}:(sum>0?{testsPct:Math.round((t/sum)*100),homeworkPct:Math.round((h/sum)*100),examsPct:Math.max(0,100-Math.round((t/sum)*100)-Math.round((h/sum)*100))}:DEFAULT_GRADE_WEIGHTING);
+  $('gwVisualBarWrap').innerHTML=renderWeightingBarHtml(barW)
+   +'<div class="sf-gw-legend">'
+   +'<span class="sf-gw-legend-item"><span class="sf-gw-dot sf-gw-dot-tests"></span>Tests: <strong>'+t+'%</strong></span>'
+   +'<span class="sf-gw-legend-item"><span class="sf-gw-dot sf-gw-dot-homework"></span>Homework: <strong>'+h+'%</strong></span>'
+   +'<span class="sf-gw-legend-item"><span class="sf-gw-dot sf-gw-dot-exams"></span>Exams: <strong>'+e+'%</strong></span>'
+   +'<span class="sf-gw-legend-item">Total CA: <strong>'+(t+h)+'%</strong></span>'
+   +'</div>';
+ }
+ const valEl=$('gwValidationState');
+ if(valEl){
+  if(!classId){
+   valEl.className='sf-gw-total sf-num muted';
+   valEl.textContent='Choose a class above to configure its grade weightings.';
+  }else if(check.ok){
+   valEl.className='sf-gw-total is-valid sf-num';
+   valEl.textContent='Total: 100% · CA '+check.caMax+'% / Exams '+check.examMax+'% · Ready to save';
+  }else{
+   valEl.className='sf-gw-total is-invalid sf-num';
+   valEl.textContent=check.error;
+  }
+ }
+ if($('gwSaveBtn'))$('gwSaveBtn').disabled=!classId||!editable||!check.ok;
+ if($('gwResetBtn'))$('gwResetBtn').disabled=!classId||!editable;
+ ['gwTestsInput','gwTestsRange','gwHomeworkInput','gwHomeworkRange','gwExamsInput','gwExamsRange'].forEach(id=>{
+  if($(id))$(id).disabled=!classId||!editable;
+ });
+ if($('gwPreviewStrip')){
+  if(check.ok){
+   const ex=computeWeightedExample({testsScorePct:80,homeworkScorePct:90,examScorePct:75,weighting:{testsPct:t,homeworkPct:h,examsPct:e}});
+   $('gwPreviewStrip').innerHTML='Example student (80% Tests, 90% Homework, 75% Exams): '
+    +'<strong>'+ex.testsEarned+'/'+t+'</strong> Tests + '
+    +'<strong>'+ex.homeworkEarned+'/'+h+'</strong> Homework + '
+    +'<strong>'+ex.examsEarned+'/'+e+'</strong> Exams = '
+    +'<strong>'+ex.total.toFixed(1)+'%</strong> (Grade <strong>'+gradeFromPercent(ex.total)+'</strong>)';
+  }else{
+   $('gwPreviewStrip').innerHTML='Adjust percentages to total <strong>100%</strong> to preview weighted term scores.';
+  }
+ }
+}
+function renderGradeWeightingsClassOverview(){
+ const wrap=$('gwClassSummaryWrap');
+ if(!wrap)return;
+ const scoped=profile?.role==='teacher'?classes.filter(c=>c.teacher_id===user?.id||classes.length===1):classes;
+ const list=scoped.length?scoped:classes;
+ if(!list.length){wrap.innerHTML='';return}
+ const activeId=$('acadClassSelect')?.value||'';
+ const rows=list.map(c=>{
+  const w=getActiveClassWeighting(c.id);
+  const split=computeCaAndExamMax(w);
+  const isSelected=c.id===activeId;
+  return '<tr'+(isSelected?' style="background:rgba(37,99,235,0.05)"':'')+'>'
+   +'<td><strong>'+esc(c.name)+'</strong></td>'
+   +'<td class="sf-num">'+w.testsPct+'%</td>'
+   +'<td class="sf-num">'+w.homeworkPct+'%</td>'
+   +'<td class="sf-num">'+w.examsPct+'%</td>'
+   +'<td class="sf-num">'+split.caMax+' / '+split.examMax+'</td>'
+   +'<td>'+(w.isDefault?'<span class="muted">Default</span>':'Custom')+'</td>'
+   +'<td><button type="button" class="secondary btn-sm" data-gw-select-class="'+esc(c.id)+'">'+(isSelected?'Editing':'Configure')+'</button></td>'
+   +'</tr>';
+ }).join('');
+ wrap.innerHTML='<div class="sf-gw-overview-head"><h4>Class grading rules ('+list.length+' '+(list.length===1?'class':'classes')+')</h4><small class="muted">Syncs automatically to Results &amp; Parent Portal</small></div>'
+  +'<div class="report-table-wrap"><table class="report-table"><thead><tr><th>Class</th><th class="sf-num">Tests</th><th class="sf-num">Homework</th><th class="sf-num">Exams</th><th class="sf-num">CA / Exam</th><th>Rule</th><th>Action</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
 }
 function populateAcadClassOptions(){
  const sel=$('acadClassSelect');
@@ -8503,71 +8919,528 @@ function populateAcadClassOptions(){
   $('hwDueDate').value=[dt.getFullYear(),String(dt.getMonth()+1).padStart(2,'0'),String(dt.getDate()).padStart(2,'0')].join('-');
  }
 }
+function syncSubjectsDatalistAndSelects(){
+ const dl=$('schoolSubjectsDatalist');
+ if(dl){
+  dl.innerHTML=acadSubjects.map(s=>'<option value="'+esc(s.name)+'">').join('');
+ }
+ const assignSubSel=$('assignSubjectSelect');
+ if(assignSubSel){
+  const prev=assignSubSel.value;
+  assignSubSel.innerHTML='<option value="">Choose a subject</option>'+acadSubjects.map(s=>'<option value="'+esc(s.id)+'">'+esc(s.name)+(s.code?' ('+esc(s.code)+')':'')+'</option>').join('');
+  if(prev&&acadSubjects.some(s=>s.id===prev))assignSubSel.value=prev;
+ }
+ const staffTeachers=staff.filter(p=>['teacher','head_teacher','admin'].includes(p.role));
+ const teacherOpts='<option value="">Unassigned</option>'+staffTeachers.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.full_name)+'</option>').join('');
+ if($('assignTeacherSelect')){
+  const prev=$('assignTeacherSelect').value;
+  $('assignTeacherSelect').innerHTML=teacherOpts;
+  if(prev&&staffTeachers.some(p=>p.id===prev))$('assignTeacherSelect').value=prev;
+ }
+ if($('ttTeacherSelect')){
+  const prev=$('ttTeacherSelect').value;
+  $('ttTeacherSelect').innerHTML='<option value="">Choose staff or type below</option>'+staffTeachers.map(p=>'<option value="'+esc(p.id)+'" data-name="'+esc(p.full_name)+'">'+esc(p.full_name)+'</option>').join('');
+  if(prev&&staffTeachers.some(p=>p.id===prev))$('ttTeacherSelect').value=prev;
+ }
+}
+function renderSubjectsPanel(){
+ const canManage=['admin','head_teacher'].includes(profile?.role);
+ $('subjectsSeedActions')?.classList.toggle('hidden',!canManage);
+ $('subjectAddForm')?.classList.toggle('hidden',!canManage);
+ $('subjectAssignForm')?.classList.toggle('hidden',!canManage);
+ syncSubjectsDatalistAndSelects();
+ const listEl=$('schoolSubjectsList');
+ if(listEl){
+  if(!acadSubjects.length){
+   listEl.innerHTML='<p class="muted" style="margin:0">'+(canManage?'No subjects added yet. Add subjects above or click Seed Primary / Secondary subjects.':'No subjects configured for this school yet.')+'</p>';
+  }else{
+   listEl.innerHTML=acadSubjects.map(s=>'<span class="sf-subject-chip"><strong>'+esc(s.name)+'</strong>'+(s.code?' <small class="muted">('+esc(s.code)+')</small>':'')+(canManage?' <button type="button" class="sf-chip-del" data-del-subject="'+esc(s.id)+'" aria-label="Delete '+esc(s.name)+'">×</button>':'')+'</span>').join('');
+  }
+ }
+ const classId=$('acadClassSelect')?.value||'';
+ const cls=classes.find(c=>c.id===classId);
+ if($('subjectAssignClassName'))$('subjectAssignClassName').textContent=cls?.name||'selected class';
+ const assignList=$('classSubjectAssignmentsList');
+ if(assignList){
+  const classAssigns=acadSubjectAssignments.filter(a=>a.class_id===classId);
+  if(!classId){
+   assignList.innerHTML='<p class="muted">Choose a class to manage subject teacher assignments.</p>';
+  }else if(!classAssigns.length){
+   assignList.innerHTML='<p class="muted">No subject teachers assigned for '+esc(cls?.name||'this class')+' yet.</p>';
+  }else{
+   assignList.innerHTML=classAssigns.map(a=>{
+    const sub=acadSubjects.find(s=>s.id===a.subject_id);
+    const teacher=staff.find(p=>p.id===a.teacher_id);
+    return '<div class="item"><div><strong>'+esc(sub?.name||'Subject')+'</strong>'+(sub?.code?' <small class="muted">('+esc(sub.code)+')</small>':'')+'<br><small>Teacher: '+esc(teacher?.full_name||'Unassigned')+'</small></div>'+(canManage?'<button type="button" class="secondary btn-sm" data-del-subject-assign="'+esc(a.id)+'">Remove</button>':'')+'</div>';
+   }).join('');
+  }
+ }
+}
+function renderGradingScaleEditor(){
+ const canManage=['admin','head_teacher'].includes(profile?.role);
+ if($('gradingScaleSummaryText'))$('gradingScaleSummaryText').textContent=formatGradingScaleSummary(activeGradingScale);
+ if($('saveGradingScaleBtn'))$('saveGradingScaleBtn').disabled=!canManage;
+ if($('resetGradingScaleBtn'))$('resetGradingScaleBtn').disabled=!canManage;
+ const wrap=$('gradingScaleEditorWrap');
+ if(!wrap)return;
+ const bands=gradingScaleDraft.bands||[];
+ wrap.innerHTML='<table class="report-table"><thead><tr><th>Grade</th><th class="sf-num">Minimum %</th><th>Remark label</th></tr></thead><tbody>'
+  +bands.map((b,idx)=>'<tr><td><input type="text" maxlength="8" data-gs-field="grade" data-gs-idx="'+idx+'" value="'+esc(b.grade)+'" '+(canManage?'':'disabled')+' style="max-width:76px"></td>'
+   +'<td class="sf-num"><input type="number" min="0" max="100" step="1" data-gs-field="minScore" data-gs-idx="'+idx+'" value="'+esc(String(b.minScore))+'" '+(canManage?'':'disabled')+' style="max-width:90px"></td>'
+   +'<td><input type="text" maxlength="40" data-gs-field="remark" data-gs-idx="'+idx+'" value="'+esc(b.remark||'')+'" '+(canManage?'':'disabled')+'></td></tr>').join('')
+  +'</tbody></table>';
+}
+function resetTimetableEditMode(){
+ if($('ttEditId'))$('ttEditId').value='';
+ if($('ttSubmitBtn'))$('ttSubmitBtn').textContent='Add period';
+ $('ttCancelEditBtn')?.classList.add('hidden');
+ $('ttConflictNotice')?.classList.add('hidden');
+}
+function resetHomeworkEditMode(){
+ if($('hwEditId'))$('hwEditId').value='';
+ if($('hwSubmitBtn'))$('hwSubmitBtn').textContent='Post homework to class';
+ $('hwCancelEditBtn')?.classList.add('hidden');
+}
+function renderHomeworkSubmissionsPanel(){
+ const panel=$('hwSubmissionsPanel');
+ if(!panel)return;
+ if(!activeSubmissionsHwId){panel.classList.add('hidden');return}
+ const hw=acadHomework.find(x=>x.id===activeSubmissionsHwId);
+ if(!hw){activeSubmissionsHwId='';panel.classList.add('hidden');return}
+ panel.classList.remove('hidden');
+ const classStudents=students.filter(s=>s.class_id===hw.class_id&&s.active!==false&&(s.admission_status||'admitted')==='admitted').sort((a,b)=>String(a.full_name||'').localeCompare(String(b.full_name||'')));
+ const subsForHw=acadHomeworkSubmissions.filter(x=>x.homework_id===hw.id);
+ const subMap=new Map(subsForHw.map(x=>[x.student_id,x]));
+ const progress=computeHomeworkProgress(classStudents.map(s=>s.id),subsForHw);
+ if($('hwSubmissionsTitle'))$('hwSubmissionsTitle').textContent='Submissions · '+hw.subject+' — '+hw.title;
+ if($('hwSubmissionsSummary'))$('hwSubmissionsSummary').textContent=progress.submitted+' / '+progress.total+' submitted ('+progress.completionRate+'%) · '+progress.missing+' missing · '+progress.pending+' pending · Due '+hw.due_date;
+ const rowsEl=$('hwSubmissionsRows');
+ if(!rowsEl)return;
+ if(!classStudents.length){
+  rowsEl.innerHTML='<p class="muted">No active students in this class yet.</p>';
+  return;
+ }
+ rowsEl.innerHTML='<table class="report-table"><thead><tr><th>Student</th><th>Admission ID</th><th>Status</th><th>Teacher note</th></tr></thead><tbody>'
+  +classStudents.map(s=>{
+   const cur=subMap.get(s.id);
+   const status=normalizeHomeworkStatus(cur?.status||'pending');
+   return '<tr><td><strong>'+esc(s.full_name)+'</strong></td><td>'+esc(s.student_code||'—')+'</td><td><select data-hw-sub-student="'+esc(s.id)+'" aria-label="Homework status for '+esc(s.full_name)+'">'
+    +['pending','submitted','missing','excused'].map(opt=>'<option value="'+opt+'"'+(status===opt?' selected':'')+'>'+opt[0].toUpperCase()+opt.slice(1)+'</option>').join('')
+    +'</select></td><td><small class="muted">'+esc(cur?.submitted_at?('Updated '+new Date(cur.submitted_at).toLocaleDateString('en-GB')):'Not marked')+'</small></td></tr>';
+  }).join('')
+  +'</tbody></table>';
+}
 async function loadAcademicsBoard(){
  if(!profile)return;
  populateAcadClassOptions();
  const classId=$('acadClassSelect')?.value||'';
- if(!classId){acadTimetables=[];acadHomework=[];acadStorageMode='supabase';renderAcademicsBoard();return}
+ const cached=loadCachedSchoolWeightings(profile.school_id);
+ const cachedScale=loadCachedGradingScale(profile.school_id);
+ if(cachedScale&&!acadWeightingsLoaded){
+  activeGradingScale=normalizeGradingScale(cachedScale);
+  gradingScaleDraft=normalizeGradingScale(cachedScale);
+ }
+ if(!classId){
+  acadTimetables=[];acadAllTimetables=[];acadHomework=[];acadHomeworkSubmissions=[];acadStorageMode='supabase';
+  acadWeightingsMap=mergeWeightingRecords([],cached);
+  renderAcademicsBoard();
+  return;
+ }
  const json=await academicsApiFetch('/api/academics/board?classId='+encodeURIComponent(classId));
  acadTimetables=Array.isArray(json.timetables)?json.timetables:[];
+ acadAllTimetables=Array.isArray(json.allTimetables)?json.allTimetables:acadTimetables;
  acadHomework=Array.isArray(json.homework)?json.homework:[];
+ acadHomeworkSubmissions=Array.isArray(json.homeworkSubmissions)?json.homeworkSubmissions:[];
+ acadSubjects=Array.isArray(json.subjects)?json.subjects:[];
+ acadSubjectAssignments=Array.isArray(json.subjectAssignments)?json.subjectAssignments:[];
  acadStorageMode=json.storage||'supabase';
+ acadWeightingsMap=mergeWeightingRecords(json.weightings||[],cached);
+ acadWeightingsStorage=json.weightingsStorage||'supabase';
+ if(json.gradingScale){
+  activeGradingScale=normalizeGradingScale(json.gradingScale);
+  gradingScaleDraft=normalizeGradingScale(json.gradingScale);
+  saveCachedGradingScale(profile.school_id,activeGradingScale);
+ }
+ acadWeightingsLoaded=true;
  renderAcademicsBoard();
+ renderClasses();
+ const resClassId=$('resultClass')?.value||'';
+ if(resClassId&&resClassId===classId){
+  applyClassWeightingToResultsForm(resClassId,{overwriteMax:!activeResultId});
+ }
 }
 function renderAcademicsBoard(){
  const ttBoard=$('acadTimetableBoard'),hwList=$('acadHomeworkList');
- if($('acadTimetableCount'))$('acadTimetableCount').textContent=acadTimetables.length+' period'+(acadTimetables.length===1?'':'s');
+ const classId=$('acadClassSelect')?.value||'';
+ setGradeWeightingInputs(getActiveClassWeighting(classId));
+ renderGradeWeightingsClassOverview();
+ renderSubjectsPanel();
+ renderGradingScaleEditor();
+ const myName=String(profile?.full_name||'').trim().toLowerCase();
+ const visibleTimetables=acadTimetableView==='my'
+  ?acadAllTimetables.filter(x=>(x.teacher_id&&x.teacher_id===user?.id)||(myName&&String(x.teacher_name||'').trim().toLowerCase()===myName))
+  :acadTimetables;
+ if($('acadTimetableCount'))$('acadTimetableCount').textContent=visibleTimetables.length+' period'+(visibleTimetables.length===1?'':'s');
  if($('acadHomeworkCount'))$('acadHomeworkCount').textContent=acadHomework.length+' assignment'+(acadHomework.length===1?'':'s');
  const fallbackNotice=acadStorageMode==='preview_fallback'
   ?'<div class="message warning" style="grid-column:1/-1;margin-bottom:8px">Timetable &amp; Homework database tables are not installed yet in this Supabase environment. Entries shown here are stored in temporary server memory and may reset on restart.</div>'
   :'';
  if(ttBoard){
-  const classId=$('acadClassSelect')?.value||'';
-  if(!classId){
+  if(!classId&&acadTimetableView==='class'){
    ttBoard.innerHTML='<p class="muted">Choose a class to manage its weekly timetable.</p>';
   }else{
+   const classNameById=new Map(classes.map(c=>[c.id,c.name]));
    ttBoard.innerHTML=fallbackNotice+WEEK_DAYS.map(day=>{
-    const items=acadTimetables.filter(x=>x.day_of_week===day).sort((a,b)=>String(a.start_time||'').localeCompare(String(b.start_time||'')));
+    const items=visibleTimetables.filter(x=>x.day_of_week===day).sort((a,b)=>String(a.start_time||'').localeCompare(String(b.start_time||'')));
     return '<div class="sf-tt-day-col"><h4>'+esc(day)+'</h4>'
      +(items.length
-      ?items.map(it=>'<div class="sf-tt-slot"><div class="sf-tt-time">'+esc(it.start_time)+' – '+esc(it.end_time)+'</div><strong>'+esc(it.subject)+'</strong>'+(it.teacher_name?'<small class="muted">'+esc(it.teacher_name)+'</small>':'')+'<button type="button" class="sf-tt-del" data-del-tt="'+esc(it.id)+'" aria-label="Remove period">Remove</button></div>').join('')
+      ?items.map(it=>{
+       const clsTag=acadTimetableView==='my'?'<small class="muted">'+esc(classNameById.get(it.class_id)||'Class')+'</small>':'';
+       const meta=[it.teacher_name,it.room?('Room: '+it.room):''].filter(Boolean).join(' · ');
+       return '<div class="sf-tt-slot"><div class="sf-tt-time sf-num">'+esc(it.start_time)+' – '+esc(it.end_time)+'</div><strong>'+esc(it.subject)+'</strong>'+clsTag+(meta?'<small class="muted">'+esc(meta)+'</small>':'')+'<div class="row-tight" style="gap:6px;margin-top:4px"><button type="button" class="secondary btn-sm" data-edit-tt="'+esc(it.id)+'">Edit</button><button type="button" class="sf-tt-del" data-del-tt="'+esc(it.id)+'" aria-label="Remove period">Remove</button></div></div>';
+      }).join('')
       :'<p class="muted" style="font-size:12px;margin:4px 0 0">No periods set</p>')
      +'</div>';
    }).join('');
   }
  }
  if(hwList){
+  const classStudents=students.filter(s=>s.class_id===classId&&s.active!==false&&(s.admission_status||'admitted')==='admitted');
+  const studentIds=classStudents.map(s=>s.id);
   hwList.innerHTML=acadHomework.length
-   ?acadHomework.map(hw=>'<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(hw.subject)+' · '+esc(hw.title)+'</strong><br><small>Due: <strong>'+esc(hw.due_date)+'</strong>'+(hw.posted_by_name?' · Posted by '+esc(hw.posted_by_name):'')+'</small>'+(hw.instructions?'<br><small>'+esc(hw.instructions)+'</small>':'')+'</div><button type="button" class="secondary btn-sm" data-del-hw="'+esc(hw.id)+'">Delete</button></div>').join('')
+   ?acadHomework.map(hw=>{
+    const subs=acadHomeworkSubmissions.filter(x=>x.homework_id===hw.id);
+    const prog=computeHomeworkProgress(studentIds,subs);
+    const overdue=isHomeworkOverdue(hw.due_date);
+    return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(hw.subject)+' · '+esc(hw.title)+'</strong>'+(overdue?' <span class="status" style="border-color:#fca5a5;color:#b91c1c">Past due</span>':'')+'<br><small>Due: <strong class="sf-num">'+esc(hw.due_date)+'</strong>'+(hw.posted_by_name?' · Posted by '+esc(hw.posted_by_name):'')+(studentIds.length?' · <span class="sf-num">'+prog.submitted+'/'+prog.total+' submitted</span>':'')+'</small>'+(hw.instructions?'<br><small>'+esc(hw.instructions)+'</small>':'')+'</div><div class="row-tight" style="flex-wrap:wrap;gap:6px"><button type="button" class="secondary btn-sm" data-subs-hw="'+esc(hw.id)+'">Submissions</button><button type="button" class="secondary btn-sm" data-edit-hw="'+esc(hw.id)+'">Edit</button><button type="button" class="secondary btn-sm" data-del-hw="'+esc(hw.id)+'">Delete</button></div></div>';
+   }).join('')
    :'<p class="muted">No homework assignments posted for this class yet.</p>';
  }
+ renderHomeworkSubmissionsPanel();
 }
-$('acadClassSelect')?.addEventListener('change',()=>loadAcademicsBoard().catch(e=>msg(e.message||'Could not load class timetable.','error')));
-$('timetableForm')?.addEventListener('submit',async e=>{
+// Subject Catalogue & Assignments Events
+$('subjectAddForm')?.addEventListener('submit',async e=>{
  e.preventDefault();
- const classId=$('acadClassSelect')?.value||'';
- if(!classId){msg('Choose a class first.','error');return}
  const form=e.currentTarget;busy(form,true);
  try{
   await academicsApiFetch('/api/academics/board',{
    method:'POST',
    body:{
-    action:'add_timetable',
-    classId,
-    dayOfWeek:$('ttDay')?.value||'Monday',
-    startTime:$('ttStart')?.value||'08:00',
-    endTime:$('ttEnd')?.value||'08:45',
-    subject:($('ttSubject')?.value||'').trim(),
-    teacherName:($('ttTeacher')?.value||'').trim()
+    action:'add_subject',
+    name:($('subjectNameInput')?.value||'').trim(),
+    code:($('subjectCodeInput')?.value||'').trim(),
+    category:$('subjectCategorySelect')?.value||'core'
    }
   });
-  if($('ttSubject'))$('ttSubject').value='';
+  form.reset();
   await loadAcademicsBoard();
-  msg('Timetable period added.','success');
- }catch(err){msg(err.message||'Could not add period.','error')}
+  msg('Subject added to school catalogue.','success');
+ }catch(err){msg(err.message||'Could not add subject.','error')}
+ finally{busy(form,false)}
+});
+['seedPrimarySubjectsBtn','seedSecondarySubjectsBtn'].forEach(btnId=>{
+ $(btnId)?.addEventListener('click',async()=>{
+  const preset=btnId==='seedPrimarySubjectsBtn'?'primary':'secondary';
+  const btn=$(btnId);btn.disabled=true;
+  try{
+   const json=await academicsApiFetch('/api/academics/board',{method:'POST',body:{action:'seed_subjects',preset}});
+   await loadAcademicsBoard();
+   msg('Added '+(json.addedCount||0)+' starter '+(preset==='primary'?'Primary':'Secondary')+' subjects.','success');
+  }catch(err){msg(err.message||'Could not seed subjects.','error')}
+  finally{btn.disabled=false}
+ });
+});
+$('schoolSubjectsList')?.addEventListener('click',async e=>{
+ const btn=e.target.closest('button[data-del-subject]');
+ if(!btn)return;
+ btn.disabled=true;
+ try{
+  await academicsApiFetch('/api/academics/board',{method:'POST',body:{action:'delete_subject',id:btn.dataset.delSubject}});
+  await loadAcademicsBoard();
+  msg('Subject removed from catalogue.','');
+ }catch(err){msg(err.message||'Could not delete subject.','error');btn.disabled=false}
+});
+$('subjectAssignForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();
+ const classId=$('acadClassSelect')?.value||'';
+ const subjectId=$('assignSubjectSelect')?.value||'';
+ const teacherId=$('assignTeacherSelect')?.value||null;
+ if(!classId||!subjectId){msg('Choose both a class and a subject.','error');return}
+ const form=e.currentTarget;busy(form,true);
+ try{
+  await academicsApiFetch('/api/academics/board',{
+   method:'POST',
+   body:{action:'assign_subject_teacher',classId,subjectId,teacherId}
+  });
+  await loadAcademicsBoard();
+  msg('Subject teacher assignment saved.','success');
+ }catch(err){msg(err.message||'Could not assign subject teacher.','error')}
+ finally{busy(form,false)}
+});
+$('classSubjectAssignmentsList')?.addEventListener('click',async e=>{
+ const btn=e.target.closest('button[data-del-subject-assign]');
+ if(!btn)return;
+ btn.disabled=true;
+ try{
+  await academicsApiFetch('/api/academics/board',{method:'POST',body:{action:'remove_subject_assignment',id:btn.dataset.delSubjectAssign}});
+  await loadAcademicsBoard();
+  msg('Subject assignment removed.','');
+ }catch(err){msg(err.message||'Could not remove assignment.','error');btn.disabled=false}
+});
+// School Grading Scale Events
+$('gradingScalePanel')?.addEventListener('click',e=>{
+ const pBtn=e.target.closest('button[data-gs-preset]');
+ if(!pBtn)return;
+ const preset=GRADING_SCALE_PRESETS[pBtn.dataset.gsPreset];
+ if(!preset)return;
+ gradingScaleDraft=normalizeGradingScale({name:preset.name,bands:preset.bands});
+ renderGradingScaleEditor();
+ if($('gradingScaleStatus'))$('gradingScaleStatus').textContent='Preset loaded ('+preset.name+'). Click Save grading scale to apply.';
+});
+$('gradingScaleEditorWrap')?.addEventListener('input',e=>{
+ const idx=Number(e.target?.dataset?.gsIdx);
+ const field=e.target?.dataset?.gsField;
+ if(!Number.isInteger(idx)||!field||!gradingScaleDraft.bands[idx])return;
+ gradingScaleDraft.bands[idx][field]=field==='minScore'?Number(e.target.value||0):String(e.target.value||'');
+});
+$('saveGradingScaleBtn')?.addEventListener('click',async()=>{
+ const check=validateGradingScale(gradingScaleDraft);
+ if(!check.ok){msg(check.error,'error');return}
+ const btn=$('saveGradingScaleBtn');btn.disabled=true;
+ try{
+  const json=await academicsApiFetch('/api/academics/board',{
+   method:'POST',
+   body:{action:'save_grading_scale',name:check.name,bands:check.bands}
+  });
+  activeGradingScale=normalizeGradingScale(json.gradingScale||{name:check.name,bands:check.bands});
+  gradingScaleDraft=normalizeGradingScale(activeGradingScale);
+  saveCachedGradingScale(profile.school_id,activeGradingScale);
+  renderGradingScaleEditor();
+  renderGradeWeightingsLiveState();
+  if($('gradingScaleStatus'))$('gradingScaleStatus').textContent='Saved! Applied across Results, Broadsheet, and Report Cards.';
+  msg('School grading scale saved ('+activeGradingScale.name+').','success');
+ }catch(err){msg(err.message||'Could not save grading scale.','error')}
+ finally{btn.disabled=false}
+});
+$('resetGradingScaleBtn')?.addEventListener('click',async()=>{
+ const btn=$('resetGradingScaleBtn');btn.disabled=true;
+ try{
+  await academicsApiFetch('/api/academics/board',{method:'POST',body:{action:'reset_grading_scale'}});
+  activeGradingScale=normalizeGradingScale(DEFAULT_GRADING_SCALE);
+  gradingScaleDraft=normalizeGradingScale(DEFAULT_GRADING_SCALE);
+  saveCachedGradingScale(profile.school_id,null);
+  renderGradingScaleEditor();
+  renderGradeWeightingsLiveState();
+  if($('gradingScaleStatus'))$('gradingScaleStatus').textContent='Reset to Nigerian Standard (A–F).';
+  msg('Grading scale reset to Nigerian Standard (A–F).','success');
+ }catch(err){msg(err.message||'Could not reset grading scale.','error')}
+ finally{btn.disabled=false}
+});
+// Timetable View Toggle, Staff Sync, Edit, Print & Conflict Check
+document.querySelectorAll('button[data-tt-view]').forEach(btn=>{
+ btn.addEventListener('click',()=>{
+  acadTimetableView=btn.dataset.ttView==='my'?'my':'class';
+  document.querySelectorAll('button[data-tt-view]').forEach(b=>b.classList.toggle('active',b.dataset.ttView===acadTimetableView));
+  renderAcademicsBoard();
+ });
+});
+$('ttTeacherSelect')?.addEventListener('change',e=>{
+ const opt=e.target.selectedOptions?.[0];
+ if(opt?.dataset?.name&&$('ttTeacher'))$('ttTeacher').value=opt.dataset.name;
+});
+$('ttCancelEditBtn')?.addEventListener('click',()=>{
+ resetTimetableEditMode();
+ $('timetableForm')?.reset();
+ if($('ttStart'))$('ttStart').value='08:00';
+ if($('ttEnd'))$('ttEnd').value='08:45';
+});
+$('printTimetableBtn')?.addEventListener('click',async()=>{
+ const classId=$('acadClassSelect')?.value||'';
+ const cls=classes.find(c=>c.id===classId);
+ const myName=String(profile?.full_name||'').trim().toLowerCase();
+ const entries=acadTimetableView==='my'
+  ?acadAllTimetables.filter(x=>(x.teacher_id&&x.teacher_id===user?.id)||(myName&&String(x.teacher_name||'').trim().toLowerCase()===myName))
+  :acadTimetables;
+ const title=acadTimetableView==='my'?((profile?.full_name||'My')+' Weekly Schedule'):((cls?.name||'Class')+' Weekly Timetable');
+ const html=buildPrintableTimetableHtml({
+  schoolName:typeof schoolDisplayName==='function'?schoolDisplayName():(profile?.schools?.name||'SchoolFlow'),
+  title,
+  entries
+ });
+ try{
+  await printHtmlDocument({title,bodyHtml:html});
+ }catch(err){msg(err.message||'Could not open timetable print preview.','error')}
+});
+[
+ ['gwTestsInput','gwTestsRange','testsPct'],
+ ['gwHomeworkInput','gwHomeworkRange','homeworkPct'],
+ ['gwExamsInput','gwExamsRange','examsPct'],
+].forEach(([numId,rangeId,key])=>{
+ $(numId)?.addEventListener('input',e=>{
+  const val=Math.max(0,Math.min(100,Math.round(Number(e.target.value||0))));
+  gwDraft[key]=Number.isFinite(val)?val:0;
+  if($(rangeId))$(rangeId).value=String(gwDraft[key]);
+  renderGradeWeightingsLiveState();
+ });
+ $(rangeId)?.addEventListener('input',e=>{
+  const val=Math.max(0,Math.min(100,Math.round(Number(e.target.value||0))));
+  gwDraft[key]=Number.isFinite(val)?val:0;
+  if($(numId))$(numId).value=String(gwDraft[key]);
+  renderGradeWeightingsLiveState();
+ });
+});
+$('gradeWeightingsPanel')?.addEventListener('click',e=>{
+ const presetBtn=e.target.closest('button[data-gw-preset]');
+ if(presetBtn){
+  const parts=String(presetBtn.dataset.gwPreset||'').split(',').map(Number);
+  if(parts.length===3&&parts.every(Number.isFinite)){
+   setGradeWeightingInputs({testsPct:parts[0],homeworkPct:parts[1],examsPct:parts[2]});
+  }
+  return;
+ }
+ const selBtn=e.target.closest('button[data-gw-select-class]');
+ if(selBtn&&$('acadClassSelect')){
+  $('acadClassSelect').value=selBtn.dataset.gwSelectClass;
+  loadAcademicsBoard().catch(err=>msg(err.message||'Could not load class academics.','error'));
+  $('gradeWeightingsPanel')?.scrollIntoView({behavior:'smooth',block:'start'});
+ }
+});
+$('gradeWeightingsForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();
+ const classId=$('acadClassSelect')?.value||'';
+ if(!classId){msg('Choose a class first.','error');return}
+ const check=validateGradeWeighting(gwDraft);
+ if(!check.ok){msg(check.error,'error');return}
+ const form=e.currentTarget;busy(form,true);
+ try{
+  const json=await academicsApiFetch('/api/academics/board',{
+   method:'POST',
+   body:{
+    action:'save_grade_weighting',
+    classId,
+    testsPct:check.testsPct,
+    homeworkPct:check.homeworkPct,
+    examsPct:check.examsPct,
+   }
+  });
+  const saved=json.weighting||{
+   class_id:classId,
+   tests_pct:check.testsPct,
+   homework_pct:check.homeworkPct,
+   exams_pct:check.examsPct,
+   updated_at:new Date().toISOString(),
+  };
+  acadWeightingsMap.set(classId,saved);
+  saveCachedClassWeighting(profile.school_id,classId,saved);
+  renderGradeWeightingsLiveState();
+  renderGradeWeightingsClassOverview();
+  if($('resultClass')?.value===classId){
+   applyClassWeightingToResultsForm(classId,{overwriteMax:!activeResultId});
+  }
+  const clsName=classes.find(c=>c.id===classId)?.name||'class';
+  msg('Saved grade weightings for '+clsName+' ('+formatWeightingSummary(saved)+').','success');
+ }catch(err){msg(err.message||'Could not save grade weightings.','error')}
+ finally{busy(form,false)}
+});
+$('gwResetBtn')?.addEventListener('click',async()=>{
+ const classId=$('acadClassSelect')?.value||'';
+ if(!classId){msg('Choose a class first.','error');return}
+ const btn=$('gwResetBtn');
+ btn.disabled=true;
+ try{
+  await academicsApiFetch('/api/academics/board',{
+   method:'POST',
+   body:{action:'reset_grade_weighting',classId}
+  });
+  acadWeightingsMap.delete(classId);
+  saveCachedClassWeighting(profile.school_id,classId,null);
+  setGradeWeightingInputs(DEFAULT_GRADE_WEIGHTING);
+  renderGradeWeightingsClassOverview();
+  if($('resultClass')?.value===classId){
+   applyClassWeightingToResultsForm(classId,{overwriteMax:!activeResultId});
+  }
+  msg('Reset class weightings to 20% Tests · 20% Homework · 60% Exams.','success');
+ }catch(err){msg(err.message||'Could not reset grade weightings.','error')}
+ finally{btn.disabled=false}
+});
+$('acadClassSelect')?.addEventListener('change',()=>{
+ activeSubmissionsHwId='';
+ resetTimetableEditMode();
+ resetHomeworkEditMode();
+ loadAcademicsBoard().catch(e=>msg(e.message||'Could not load class timetable.','error'));
+});
+$('timetableForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();
+ const classId=$('acadClassSelect')?.value||'';
+ if(!classId){msg('Choose a class first.','error');return}
+ const editId=($('ttEditId')?.value||'').trim();
+ const payload={
+  class_id:classId,
+  day_of_week:$('ttDay')?.value||'Monday',
+  start_time:$('ttStart')?.value||'08:00',
+  end_time:$('ttEnd')?.value||'08:45',
+  subject:($('ttSubject')?.value||'').trim(),
+  teacher_id:$('ttTeacherSelect')?.value||null,
+  teacher_name:($('ttTeacher')?.value||'').trim(),
+  room:($('ttRoom')?.value||'').trim()
+ };
+ const conflicts=detectTimetableConflicts(acadAllTimetables,payload,{excludeId:editId||null});
+ const conflictEl=$('ttConflictNotice');
+ if(conflicts.length){
+  if(conflictEl){conflictEl.textContent=conflicts[0].message;conflictEl.classList.remove('hidden');}
+  msg(conflicts[0].message,'error');
+  return;
+ }
+ conflictEl?.classList.add('hidden');
+ const form=e.currentTarget;busy(form,true);
+ try{
+  await academicsApiFetch('/api/academics/board',{
+   method:'POST',
+   body:{
+    action:editId?'update_timetable':'add_timetable',
+    ...(editId?{id:editId}:{}),
+    classId,
+    dayOfWeek:payload.day_of_week,
+    startTime:payload.start_time,
+    endTime:payload.end_time,
+    subject:payload.subject,
+    teacherId:payload.teacher_id,
+    teacherName:payload.teacher_name,
+    room:payload.room
+   }
+  });
+  resetTimetableEditMode();
+  if($('ttSubject'))$('ttSubject').value='';
+  if($('ttRoom'))$('ttRoom').value='';
+  await loadAcademicsBoard();
+  msg(editId?'Timetable period updated.':'Timetable period added.','success');
+ }catch(err){
+  if(conflictEl){conflictEl.textContent=err.message||'Could not save period.';conflictEl.classList.remove('hidden');}
+  msg(err.message||'Could not save period.','error');
+ }
  finally{busy(form,false)}
 });
 $('acadTimetableBoard')?.addEventListener('click',async e=>{
+ const editBtn=e.target.closest('button[data-edit-tt]');
+ if(editBtn){
+  const item=acadAllTimetables.find(x=>x.id===editBtn.dataset.editTt)||acadTimetables.find(x=>x.id===editBtn.dataset.editTt);
+  if(!item)return;
+  if($('acadClassSelect')&&item.class_id&&$('acadClassSelect').value!==item.class_id){
+   $('acadClassSelect').value=item.class_id;
+  }
+  if($('ttEditId'))$('ttEditId').value=item.id;
+  if($('ttDay'))$('ttDay').value=item.day_of_week||'Monday';
+  if($('ttStart'))$('ttStart').value=item.start_time||'08:00';
+  if($('ttEnd'))$('ttEnd').value=item.end_time||'08:45';
+  if($('ttSubject'))$('ttSubject').value=item.subject||'';
+  if($('ttTeacherSelect'))$('ttTeacherSelect').value=item.teacher_id||'';
+  if($('ttTeacher'))$('ttTeacher').value=item.teacher_name||'';
+  if($('ttRoom'))$('ttRoom').value=item.room||'';
+  if($('ttSubmitBtn'))$('ttSubmitBtn').textContent='Update period';
+  $('ttCancelEditBtn')?.classList.remove('hidden');
+  $('timetableForm')?.scrollIntoView({behavior:'smooth',block:'center'});
+  return;
+ }
  const btn=e.target.closest('button[data-del-tt]');
  if(!btn)return;
  btn.disabled=true;
@@ -8577,16 +9450,23 @@ $('acadTimetableBoard')?.addEventListener('click',async e=>{
   msg('Period removed from timetable.','');
  }catch(err){msg(err.message||'Could not remove period.','error');btn.disabled=false}
 });
+$('hwCancelEditBtn')?.addEventListener('click',()=>{
+ resetHomeworkEditMode();
+ if($('hwTitle'))$('hwTitle').value='';
+ if($('hwInstructions'))$('hwInstructions').value='';
+});
 $('homeworkForm')?.addEventListener('submit',async e=>{
  e.preventDefault();
  const classId=$('acadClassSelect')?.value||'';
  if(!classId){msg('Choose a class first.','error');return}
+ const editId=($('hwEditId')?.value||'').trim();
  const form=e.currentTarget;busy(form,true);
  try{
   await academicsApiFetch('/api/academics/board',{
    method:'POST',
    body:{
-    action:'add_homework',
+    action:editId?'update_homework':'add_homework',
+    ...(editId?{id:editId}:{}),
     classId,
     subject:($('hwSubject')?.value||'').trim(),
     title:($('hwTitle')?.value||'').trim(),
@@ -8594,22 +9474,140 @@ $('homeworkForm')?.addEventListener('submit',async e=>{
     instructions:($('hwInstructions')?.value||'').trim()
    }
   });
+  resetHomeworkEditMode();
   if($('hwTitle'))$('hwTitle').value='';
   if($('hwInstructions'))$('hwInstructions').value='';
   await loadAcademicsBoard();
-  msg('Homework posted to class and visible to parents.','success');
- }catch(err){msg(err.message||'Could not post homework.','error')}
+  msg(editId?'Homework updated.':'Homework posted to class and visible to parents.','success');
+ }catch(err){msg(err.message||'Could not save homework.','error')}
  finally{busy(form,false)}
 });
 $('acadHomeworkList')?.addEventListener('click',async e=>{
+ const subsBtn=e.target.closest('button[data-subs-hw]');
+ if(subsBtn){
+  activeSubmissionsHwId=subsBtn.dataset.subsHw;
+  renderHomeworkSubmissionsPanel();
+  $('hwSubmissionsPanel')?.scrollIntoView({behavior:'smooth',block:'nearest'});
+  return;
+ }
+ const editBtn=e.target.closest('button[data-edit-hw]');
+ if(editBtn){
+  const hw=acadHomework.find(x=>x.id===editBtn.dataset.editHw);
+  if(!hw)return;
+  if($('hwEditId'))$('hwEditId').value=hw.id;
+  if($('hwSubject'))$('hwSubject').value=hw.subject||'';
+  if($('hwTitle'))$('hwTitle').value=hw.title||'';
+  if($('hwDueDate'))$('hwDueDate').value=hw.due_date||'';
+  if($('hwInstructions'))$('hwInstructions').value=hw.instructions||'';
+  if($('hwSubmitBtn'))$('hwSubmitBtn').textContent='Update homework';
+  $('hwCancelEditBtn')?.classList.remove('hidden');
+  $('homeworkForm')?.scrollIntoView({behavior:'smooth',block:'center'});
+  return;
+ }
  const btn=e.target.closest('button[data-del-hw]');
  if(!btn)return;
  btn.disabled=true;
  try{
   await academicsApiFetch('/api/academics/board',{method:'POST',body:{action:'delete_homework',id:btn.dataset.delHw}});
+  if(activeSubmissionsHwId===btn.dataset.delHw)activeSubmissionsHwId='';
   await loadAcademicsBoard();
   msg('Homework assignment deleted.','');
  }catch(err){msg(err.message||'Could not delete homework.','error');btn.disabled=false}
+});
+$('hwCloseSubmissionsBtn')?.addEventListener('click',()=>{activeSubmissionsHwId='';renderHomeworkSubmissionsPanel();});
+$('hwSubmissionsRows')?.addEventListener('change',async e=>{
+ const sel=e.target.closest('select[data-hw-sub-student]');
+ if(!sel||!activeSubmissionsHwId)return;
+ const studentId=sel.dataset.hwSubStudent;
+ const status=sel.value;
+ sel.disabled=true;
+ try{
+  await academicsApiFetch('/api/academics/board',{
+   method:'POST',
+   body:{action:'save_homework_submission',homeworkId:activeSubmissionsHwId,studentId,status}
+  });
+  const idx=acadHomeworkSubmissions.findIndex(x=>x.homework_id===activeSubmissionsHwId&&x.student_id===studentId);
+  const updated={homework_id:activeSubmissionsHwId,student_id:studentId,status,submitted_at:status==='submitted'?new Date().toISOString():null};
+  if(idx>=0)acadHomeworkSubmissions[idx]={...acadHomeworkSubmissions[idx],...updated};
+  else acadHomeworkSubmissions.push(updated);
+  renderAcademicsBoard();
+ }catch(err){msg(err.message||'Could not update submission status.','error')}
+ finally{sel.disabled=false}
+});
+$('hwBulkSubmitBtn')?.addEventListener('click',async()=>{
+ if(!activeSubmissionsHwId)return;
+ const hw=acadHomework.find(x=>x.id===activeSubmissionsHwId);
+ if(!hw)return;
+ const classStudents=students.filter(s=>s.class_id===hw.class_id&&s.active!==false&&(s.admission_status||'admitted')==='admitted');
+ if(!classStudents.length)return;
+ const btn=$('hwBulkSubmitBtn');btn.disabled=true;
+ try{
+  await academicsApiFetch('/api/academics/board',{
+   method:'POST',
+   body:{action:'bulk_homework_submissions',homeworkId:hw.id,studentIds:classStudents.map(s=>s.id),status:'submitted'}
+  });
+  await loadAcademicsBoard();
+  msg('Marked all '+classStudents.length+' students as submitted.','success');
+ }catch(err){msg(err.message||'Could not bulk update submissions.','error')}
+ finally{btn.disabled=false}
+});
+// Optional AI Teaching Studio (Lesson Plan & Quiz Generator)
+$('aiAcademicTask')?.addEventListener('change',()=>{
+ const isQuiz=$('aiAcademicTask')?.value==='quiz';
+ $('aiDurationField')?.classList.toggle('hidden',isQuiz);
+ $('aiCountField')?.classList.toggle('hidden',!isQuiz);
+});
+$('aiAcademicForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();
+ const task=$('aiAcademicTask')?.value||'lesson_plan';
+ const subject=($('aiAcademicSubject')?.value||'').trim();
+ const topic=($('aiAcademicTopic')?.value||'').trim();
+ const classId=$('acadClassSelect')?.value||'';
+ const cls=classes.find(c=>c.id===classId);
+ const outEl=$('aiAcademicOutput');
+ const form=e.currentTarget;busy(form,true);
+ try{
+  const json=await academicsApiFetch('/api/ai/academic',{
+   method:'POST',
+   body:{
+    task,
+    subject,
+    topic,
+    className:cls?.name||'',
+    durationMinutes:Number($('aiAcademicDuration')?.value||40),
+    questionCount:Number($('aiAcademicCount')?.value||5)
+   }
+  });
+  const d=json.data||{};
+  latestAiAcademicDraft={task,subject,topic,classId,data:d};
+  if(outEl){
+   if(task==='lesson_plan'){
+    outEl.innerHTML='<div class="sf-ai-box-head"><strong>'+esc(d.title||topic)+' ('+esc(String(d.durationMinutes||40))+' mins)</strong><button type="button" class="secondary btn-sm" id="aiPostHomeworkBtn">Post homework idea to class</button></div>'
+     +'<div><strong>Learning objectives</strong><ul>'+(d.objectives||[]).map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></div>'
+     +'<p><strong>Starter:</strong> '+esc(d.starterActivity||'')+'</p>'
+     +'<div><strong>Teaching steps</strong><ol>'+(d.teachingSteps||[]).map(x=>'<li>'+esc(x)+'</li>').join('')+'</ol></div>'
+     +'<p><strong>Class activity:</strong> '+esc(d.classActivity||'')+'</p>'
+     +'<p><strong>Homework idea:</strong> '+esc(d.homeworkIdea||'')+'</p>';
+   }else{
+    outEl.innerHTML='<div class="sf-ai-box-head"><strong>'+esc(d.title||topic)+'</strong><button type="button" class="secondary btn-sm" id="aiPostHomeworkBtn">Post quiz as homework</button></div>'
+     +'<p class="muted">'+esc(d.instructions||'')+'</p>'
+     +'<ol>'+(d.questions||[]).map(q=>'<li><strong>'+esc(q.question||'')+'</strong>'+(Array.isArray(q.options)&&q.options.length?'<br><small>'+q.options.map(o=>esc(o)).join(' · ')+'</small>':'')+'<br><small class="muted">Answer: <strong>'+esc(q.answer||'')+'</strong>'+(q.explanation?' — '+esc(q.explanation):'')+'</small></li>').join('')+'</ol>';
+   }
+   outEl.classList.remove('hidden');
+   outEl.querySelector('#aiPostHomeworkBtn')?.addEventListener('click',()=>{
+    if($('hwSubject'))$('hwSubject').value=subject;
+    if($('hwTitle'))$('hwTitle').value=(d.title||topic).slice(0,150);
+    if($('hwInstructions')){
+     $('hwInstructions').value=task==='lesson_plan'
+      ?String(d.homeworkIdea||'').slice(0,780)
+      :(d.questions||[]).map((q,i)=>`${i+1}. ${q.question}${Array.isArray(q.options)&&q.options.length?' ('+q.options.join(' / ')+')':''}`).join('\n').slice(0,780);
+    }
+    $('homeworkForm')?.scrollIntoView({behavior:'smooth',block:'center'});
+    msg('Copied AI draft into Homework form. Review the due date and click Post homework to class.','success');
+   });
+  }
+ }catch(err){msg(err.message||'Could not generate AI teaching draft.','error')}
+ finally{busy(form,false)}
 });
 
 // --- QR Code Attendance Scanner & Printable Student QR Badges ---

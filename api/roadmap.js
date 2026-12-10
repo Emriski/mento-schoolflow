@@ -9,7 +9,8 @@ import { handleMeetingsRequest } from "./_lib/meetings.js";
 import { handleAnnouncementsRequest } from "./_lib/announcements.js";
 import { handleSchoolBrandingRequest } from "./_lib/school-branding.js";
 import { handleClassesManageRequest } from "./_lib/classes-manage.js";
-import { sendJson } from "./_lib/gemini.js";
+import { handleFinanceReconciliationRequest } from "./_lib/finance-reconciliation.js";
+import { handleAcademicAiToolRequest, sendJson } from "./_lib/gemini.js";
 
 export default async function handler(req, res) {
   if (blockReadOnlyPreviewMutation(req, res, { allowReadMethods: true })) return;
@@ -28,5 +29,7 @@ export default async function handler(req, res) {
   if (route === "announcements") return handleAnnouncementsRequest(req, res);
   if (route === "school-branding") return handleSchoolBrandingRequest(req, res);
   if (route === "classes-manage") return handleClassesManageRequest(req, res);
+  if (route === "finance-reconcile") return handleFinanceReconciliationRequest(req, res);
+  if (route === "ai-academic") return handleAcademicAiToolRequest(req, res);
   return sendJson(res, 404, { error: "Roadmap API route not found." });
 }

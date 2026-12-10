@@ -3,13 +3,29 @@ import { schoolFlowSupabaseClientOptions } from "./supabase-preview-guard.js";
 import { attachMicDictationButton, mountGeminiAssistant, setAiAuthTokenProvider, fetchFeatureFlags } from "./ai-helpers.js";
 import { mountPwaInstallPrompt } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
-import { openConfirmModal } from "./dialog-helpers.js";
+import { openConfirmModal, printHtmlDocument } from "./dialog-helpers.js";
 import { renderTermScoreTrendHtml } from "./score-trend-chart.js";
 import { renderTermProgressWidget, getActiveTermForDate } from "./term-progress.js";
 import { renderParentChildInsightsHtml } from "./analytics-centre.js";
 import { renderMiniStripHtml } from "./analytics-charts.js";
 import { formatCurrency } from "./currency.js";
 import { applySchoolBrandLogo, fetchSchoolBrandLogo } from "./school-media.js";
+import {
+ formatWeightingSummary,
+ normalizeGradeWeighting,
+ renderWeightingBarHtml,
+} from "./grade-weightings.js";
+import {
+ buildPrintableTimetableHtml,
+ isHomeworkOverdue,
+ normalizeHomeworkStatus,
+} from "./academics-utils.js";
+import {
+ DEFAULT_GRADING_SCALE,
+ formatGradingScaleSummary,
+ gradeForPercentage,
+ normalizeGradingScale,
+} from "./grading-scales.js";
 import {
  openMeetingRoom,
  closeActiveMeetingRoom,
@@ -63,7 +79,7 @@ const getSessionAccessToken=async()=>{const {data:{session}}=await db.auth.getSe
 setAiAuthTokenProvider(getSessionAccessToken);
 setMapsAuthTokenProvider(getSessionAccessToken);
 let featureFlags={aiChat:false,aiChatReady:false,aiTranscribe:false,maps:false};
-const $=id=>document.getElementById(id);let user=null,children=[],results=[],fees=[],feeProofs=[],attendance=[],timetables=[],homework=[],academicsStorageMode='supabase',parentMeetings=[],parentMeetingsStorage='supabase',schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],pendingChatMessageId=null,recoveryMode=false,activeProofFeeId=null;
+const $=id=>document.getElementById(id);let user=null,children=[],results=[],affectiveRatings=[],fees=[],feeProofs=[],attendance=[],timetables=[],homework=[],homeworkSubmissions=[],gradeWeightings=[],parentGradingScale=normalizeGradingScale(DEFAULT_GRADING_SCALE),academicsStorageMode='supabase',parentMeetings=[],parentMeetingsStorage='supabase',schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],parentConversationsCache=[],pendingChatMessageId=null,recoveryMode=false,activeProofFeeId=null;
 let parentSchools=[],preferredParentSchoolId=null,parentSchoolCurrency={code:'NGN',symbol:'₦'};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=v=>formatCurrency(v,parentSchoolCurrency);
@@ -265,7 +281,7 @@ async function load(){
  parentSchools=Array.isArray(schoolRows)?schoolRows:[];
  const availableSchoolIds=new Set(parentSchools.map(s=>s.school_id));
  if(!availableSchoolIds.size){
-  schoolId=null;children=[];results=[];fees=[];attendance=[];feeProofs=[];timetables=[];homework=[];
+  schoolId=null;children=[];results=[];fees=[];attendance=[];feeProofs=[];timetables=[];homework=[];gradeWeightings=[];
   renderParentWorkspaceSwitcher();showApp(true);await applyParentFeatureFlags();render();
   message('No children are linked to '+(user.email||'this account')+' yet. Ask the school administrator to link your parent account.','');
   return;
@@ -300,7 +316,11 @@ async function load(){
   db.from('attendance_records').select('id,student_id,status,marked_at,session_id').in('student_id',ids).order('marked_at',{ascending:false})
  ]);
  for(const x of [s,r,f,a])if(x.error)throw x.error;
- children=s.data||[];results=r.data||[];fees=f.data||[];attendance=a.data||[];
+ children=s.data||[];results=r.data||[];fees=f.data||[];attendance=a.data||[];affectiveRatings=[];
+ try{
+  const aff=await db.from('student_affective_ratings').select('student_id,academic_year,term,punctuality,neatness,politeness,honesty,attentiveness,handwriting,sports,teacher_comment,principal_comment').eq('school_id',schoolId).in('student_id',ids);
+  if(!aff.error&&Array.isArray(aff.data))affectiveRatings=aff.data;
+ }catch(_e){}
  const sessionIds=[...new Set(attendance.map(x=>x.session_id).filter(Boolean))];
  if(sessionIds.length){const ss=await db.from('attendance_sessions').select('id,attendance_date,class_id').in('id',sessionIds);if(ss.error)throw ss.error;const map=new Map((ss.data||[]).map(x=>[x.id,x]));attendance=attendance.map(x=>({...x,session:map.get(x.session_id)}));}
  await Promise.all([loadParentFeeProofs().catch(()=>{}),loadParentAcademics().catch(()=>{}),loadParentMeetings().catch(()=>{}),parentAnnouncementTicker.refresh().catch(()=>{})]);
@@ -319,15 +339,18 @@ async function loadParentFeeProofs(){
 }
 async function loadParentAcademics(){
  const token=await getSessionAccessToken();
- if(!token){timetables=[];homework=[];academicsStorageMode='supabase';return}
+ if(!token){timetables=[];homework=[];homeworkSubmissions=[];gradeWeightings=[];parentGradingScale=normalizeGradingScale(DEFAULT_GRADING_SCALE);academicsStorageMode='supabase';return}
  const res=await fetch('/api/academics/board',{headers:{Authorization:'Bearer '+token,'x-schoolflow-school-id':schoolId||''}});
  const json=await res.json().catch(()=>({}));
  if(res.ok){
   timetables=Array.isArray(json.timetables)?json.timetables:[];
   homework=Array.isArray(json.homework)?json.homework:[];
+  homeworkSubmissions=Array.isArray(json.homeworkSubmissions)?json.homeworkSubmissions:[];
+  gradeWeightings=Array.isArray(json.weightings)?json.weightings:[];
+  parentGradingScale=json.gradingScale?normalizeGradingScale(json.gradingScale):normalizeGradingScale(DEFAULT_GRADING_SCALE);
   academicsStorageMode=json.storage||'supabase';
  }else{
-  timetables=[];homework=[];academicsStorageMode='supabase';
+  timetables=[];homework=[];homeworkSubmissions=[];gradeWeightings=[];academicsStorageMode='supabase';
  }
 }
 
@@ -829,11 +852,19 @@ function formatParentConvType(t){
  const map={parent_teacher:'Parent–Teacher',parent_admin:'Parent–Admin',school_community:'School Community'};
  return map[t]||String(t||'').replaceAll('_',' ');
 }
+function renderParentConversationList(){
+ const q=($('parentChatSearch')?.value||'').trim().toLowerCase();
+ const rows=q
+  ?parentConversationsCache.filter(x=>String(x.subject||'').toLowerCase().includes(q)||String(x.conversation_type||'').toLowerCase().includes(q))
+  :parentConversationsCache;
+ $('conversationList').innerHTML=rows.length?rows.map(x=>'<button type="button" class="chat-item '+(x.id===activeConversation?'active':'')+'" data-conversation="'+esc(x.id)+'"><strong>'+esc(x.subject)+'</strong><br><small class="sf-chat-badge sf-chat-badge-'+esc(x.conversation_type)+'">'+esc(formatParentConvType(x.conversation_type))+'</small></button>').join(''):'<p class="notice">'+(q?'No conversations match your search.':'No conversations yet.')+'</p>';
+}
+$('parentChatSearch')?.addEventListener('input',renderParentConversationList);
 async function loadConversations(){
  const {data,error}=await db.from('school_conversations').select('id,subject,conversation_type,student_id,updated_at').eq('school_id',schoolId).order('updated_at',{ascending:false});
  if(error)throw error;
- const rows=data||[];
- $('conversationList').innerHTML=rows.length?rows.map(x=>'<button type="button" class="chat-item '+(x.id===activeConversation?'active':'')+'" data-conversation="'+esc(x.id)+'"><strong>'+esc(x.subject)+'</strong><br><small class="sf-chat-badge sf-chat-badge-'+esc(x.conversation_type)+'">'+esc(formatParentConvType(x.conversation_type))+'</small></button>').join(''):'<p class="notice">No conversations yet.</p>';
+ parentConversationsCache=data||[];
+ renderParentConversationList();
 }
 async function loadParentChatRecipients(){
  const studentId=$('chatStudent')?.value||'';
@@ -955,9 +986,30 @@ function render(){
  const sortedRes=[...results].filter(r=>Number.isFinite(Number(r.percentage))).sort((a,b)=>Number(b.percentage)-Number(a.percentage));
  const topSubj=sortedRes[0],lowSubj=sortedRes.length>1?sortedRes[sortedRes.length-1]:null;
  const resInsight=results.length
-  ? ('<div class="sf-insight-strip"><div class="sf-insight-inner '+(avgPct!==null&&avgPct>=70?'is-good':avgPct!==null&&avgPct<50?'is-alert':'is-neutral')+'"><span class="sf-insight-tag">What these scores mean</span><p>'+(topSubj?'Strongest subject: <strong>'+esc(topSubj.subject)+' ('+esc(topSubj.percentage)+'%)</strong>. ':'')+(lowSubj&&Number(lowSubj.percentage)<65?'Area to encourage at home: <strong>'+esc(lowSubj.subject)+' ('+esc(lowSubj.percentage)+'%)</strong>. ':'')+'Grading guide: <strong>A</strong> (70–100%), <strong>B</strong> (60–69%), <strong>C</strong> (50–59% Pass), <strong>D–E</strong> (40–49%), <strong>F</strong> (&lt;40%).</p></div></div>')
+  ? ('<div class="sf-insight-strip"><div class="sf-insight-inner '+(avgPct!==null&&avgPct>=70?'is-good':avgPct!==null&&avgPct<50?'is-alert':'is-neutral')+'"><span class="sf-insight-tag">What these scores mean</span><p>'+(topSubj?'Strongest subject: <strong>'+esc(topSubj.subject)+' ('+esc(topSubj.percentage)+'%)</strong>. ':'')+(lowSubj&&Number(lowSubj.percentage)<65?'Area to encourage at home: <strong>'+esc(lowSubj.subject)+' ('+esc(lowSubj.percentage)+'%)</strong>. ':'')+'School grading scale: <strong>'+esc(formatGradingScaleSummary(parentGradingScale))+'</strong>.</p></div></div>')
   : '';
- $('results').innerHTML='<h2>Academic results</h2>'+resultsStrip+resInsight+(results.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Subject</th><th>Score</th><th>Grade</th><th>Remarks</th></tr></thead><tbody>'+results.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td>'+esc(x.subject)+'</td><td>'+esc(x.total_score)+' / '+esc(x.total_max)+' ('+esc(x.percentage)+'%)</td><td>'+esc(x.grade)+'</td><td>'+esc(x.remarks||'—')+'</td></tr>').join('')+'</tbody></table></div>':'<p>No results have been published for your linked children yet.</p>');
+ // Multi-Term Academic History grouped by Child + Academic Year + Term
+ const termGroups=new Map();
+ for(const r of results){
+  const key=[r.student_id,r.academic_year||'Session',r.term||'Term'].join('||');
+  if(!termGroups.has(key))termGroups.set(key,{studentId:r.student_id,year:r.academic_year||'Session',term:r.term||'Term',scores:[]});
+  if(Number.isFinite(Number(r.percentage)))termGroups.get(key).scores.push(Number(r.percentage));
+ }
+ const termHistoryRows=[...termGroups.values()].sort((a,b)=>String(b.year).localeCompare(String(a.year))||String(a.term).localeCompare(String(b.term)));
+ const termHistoryHtml=termHistoryRows.length
+  ?('<div class="sub-section" style="margin-top:16px"><h3>Multi-term academic history</h3><div class="tablewrap"><table><thead><tr><th>Student</th><th>Academic Year</th><th>Term</th><th class="sf-num">Subjects</th><th class="sf-num">Term Average</th><th>Grade</th></tr></thead><tbody>'
+   +termHistoryRows.map(g=>{
+    const avg=g.scores.length?g.scores.reduce((a,b)=>a+b,0)/g.scores.length:NaN;
+    return '<tr><td>'+esc(childName(g.studentId))+'</td><td>'+esc(g.year)+'</td><td>'+esc(g.term)+'</td><td class="sf-num">'+g.scores.length+'</td><td class="sf-num">'+(Number.isFinite(avg)?avg.toFixed(1)+'%':'—')+'</td><td><strong>'+esc(gradeForPercentage(avg,parentGradingScale))+'</strong></td></tr>';
+   }).join('')
+   +'</tbody></table></div></div>')
+  :'';
+ const affectiveHtml=affectiveRatings.length
+  ?('<div class="sub-section" style="margin-top:16px"><h3>Character, Psychomotor Ratings &amp; Remarks</h3><div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th class="sf-num">Punctuality</th><th class="sf-num">Neatness</th><th class="sf-num">Attentiveness</th><th>Teacher &amp; Principal Remarks</th></tr></thead><tbody>'
+   +affectiveRatings.map(af=>'<tr><td>'+esc(childName(af.student_id))+'</td><td>'+esc(af.academic_year)+' / '+esc(af.term)+'</td><td class="sf-num">'+esc(af.punctuality||'—')+'/5</td><td class="sf-num">'+esc(af.neatness||'—')+'/5</td><td class="sf-num">'+esc(af.attentiveness||'—')+'/5</td><td>'+(af.teacher_comment?'<div><strong>Teacher:</strong> '+esc(af.teacher_comment)+'</div>':'')+(af.principal_comment?'<div><strong>Principal:</strong> '+esc(af.principal_comment)+'</div>':'')+'</td></tr>').join('')
+   +'</tbody></table></div></div>')
+  :'';
+ $('results').innerHTML='<h2>Academic results</h2>'+resultsStrip+resInsight+(results.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Subject</th><th>Score</th><th>Grade</th><th>Remarks</th></tr></thead><tbody>'+results.map(x=>'<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td>'+esc(x.subject)+'</td><td class="sf-num">'+esc(x.total_score)+' / '+esc(x.total_max)+' ('+esc(x.percentage)+'%)</td><td><strong>'+esc(x.grade||gradeForPercentage(x.percentage,parentGradingScale))+'</strong></td><td>'+esc(x.remarks||'—')+'</td></tr>').join('')+'</tbody></table></div>':'<p>No results have been published for your linked children yet.</p>')+termHistoryHtml+affectiveHtml;
  const attPresent=attendance.filter(a=>a.status==='present').length;
  const attLate=attendance.filter(a=>a.status==='late').length;
  const attAbsent=attendance.filter(a=>a.status==='absent').length;
@@ -977,21 +1029,42 @@ function render(){
   const acadHtml=children.length?children.map(c=>{
    const childTt=timetables.filter(t=>t.class_id===c.class_id);
    const childHw=homework.filter(h=>h.class_id===c.class_id);
+   const rawW=gradeWeightings.find(w=>w.class_id===c.class_id)||null;
+   const childW=normalizeGradeWeighting(rawW);
+   const gwHtml='<div class="sf-gw-parent-card">'
+    +'<div class="sf-gw-parent-head"><strong>Class grade weightings</strong><span class="sf-num">'+esc(formatWeightingSummary(childW))+'</span></div>'
+    +renderWeightingBarHtml(childW)
+    +'<div class="sf-gw-legend">'
+    +'<span class="sf-gw-legend-item"><span class="sf-gw-dot sf-gw-dot-tests"></span>Tests: <strong>'+childW.testsPct+'%</strong></span>'
+    +'<span class="sf-gw-legend-item"><span class="sf-gw-dot sf-gw-dot-homework"></span>Homework: <strong>'+childW.homeworkPct+'%</strong></span>'
+    +'<span class="sf-gw-legend-item"><span class="sf-gw-dot sf-gw-dot-exams"></span>Exams: <strong>'+childW.examsPct+'%</strong></span>'
+    +'</div></div>';
    const ttHtml=childTt.length
     ?('<div class="sf-timetable-grid">'+DAYS.map(d=>{
       const slots=childTt.filter(x=>x.day_of_week===d).sort((a,b)=>String(a.start_time||'').localeCompare(String(b.start_time||'')));
-      return '<div class="sf-tt-day-col"><h4>'+esc(d)+'</h4>'+(slots.length?slots.map(s=>'<div class="sf-tt-slot"><div class="sf-tt-time">'+esc(s.start_time)+' – '+esc(s.end_time)+'</div><strong>'+esc(s.subject)+'</strong>'+(s.teacher_name?'<small class="muted">'+esc(s.teacher_name)+'</small>':'')+'</div>').join(''):'<p class="muted" style="font-size:12px;margin:4px 0 0">No classes</p>')+'</div>';
+      return '<div class="sf-tt-day-col"><h4>'+esc(d)+'</h4>'+(slots.length?slots.map(s=>{
+       const meta=[s.teacher_name,s.room?('Room: '+s.room):''].filter(Boolean).join(' · ');
+       return '<div class="sf-tt-slot"><div class="sf-tt-time sf-num">'+esc(s.start_time)+' – '+esc(s.end_time)+'</div><strong>'+esc(s.subject)+'</strong>'+(meta?'<small class="muted">'+esc(meta)+'</small>':'')+'</div>';
+      }).join(''):'<p class="muted" style="font-size:12px;margin:4px 0 0">No classes</p>')+'</div>';
      }).join('')+'</div>')
     :'<p class="muted">No weekly timetable published for this class yet.</p>';
    const hwHtml=childHw.length
-    ?('<div class="list">'+childHw.map(h=>'<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(h.subject)+' · '+esc(h.title)+'</strong><br><small>Due: <strong>'+esc(h.due_date)+'</strong>'+(h.posted_by_name?' · '+esc(h.posted_by_name):'')+'</small>'+(h.instructions?'<br><small>'+esc(h.instructions)+'</small>':'')+'</div></div>').join('')+'</div>')
+    ?('<div class="list">'+childHw.map(h=>{
+      const subRow=homeworkSubmissions.find(s=>s.homework_id===h.id&&s.student_id===c.id);
+      const status=normalizeHomeworkStatus(subRow?.status||'pending');
+      const overdue=status==='pending'&&isHomeworkOverdue(h.due_date);
+      const badgeLabel=status==='submitted'?'Submitted ✓':status==='missing'?'Missing':status==='excused'?'Excused':overdue?'Past due':'Pending';
+      const badgeStyle=status==='submitted'?'border-color:#86efac;color:#15803d':(status==='missing'||overdue)?'border-color:#fca5a5;color:#b91c1c':'';
+      return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(h.subject)+' · '+esc(h.title)+'</strong><br><small>Due: <strong class="sf-num">'+esc(h.due_date)+'</strong>'+(h.posted_by_name?' · '+esc(h.posted_by_name):'')+'</small>'+(h.instructions?'<br><small>'+esc(h.instructions)+'</small>':'')+'</div><span class="status" style="'+badgeStyle+'">'+esc(badgeLabel)+'</span></div>';
+     }).join('')+'</div>')
     :'<p class="muted">No homework assignments posted for this class yet.</p>';
-   return '<div class="sub-section" style="margin-top:16px"><h3>'+esc(c.full_name)+' — Weekly Timetable</h3>'+ttHtml+'<h3 style="margin-top:16px">Homework &amp; Deadlines</h3>'+hwHtml+'</div>';
-  }).join(''):'<p class="muted">Link your child\'s account to view class timetables and homework.</p>';
+   const printBtn=childTt.length?'<button type="button" class="secondary btn-sm" data-parent-print-tt="'+esc(c.id)+'">Print Timetable</button>':'';
+   return '<div class="sub-section" style="margin-top:16px"><div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px"><h3 style="margin:0">'+esc(c.full_name)+' — Grading &amp; Weekly Timetable</h3>'+printBtn+'</div>'+gwHtml+ttHtml+'<h3 style="margin-top:16px">Homework &amp; Deadlines</h3>'+hwHtml+'</div>';
+  }).join(''):'<p class="muted">Link your child\'s account to view class grade weightings, timetables, and homework.</p>';
   const acadFallbackNotice=academicsStorageMode==='preview_fallback'
    ?'<div class="message warning" style="margin-bottom:12px">Timetable &amp; Homework database tables are not yet active in this environment. Entries shown here are temporary preview data.</div>'
    :'';
-  $('academics').innerHTML='<h2>Timetable &amp; Homework</h2><p class="muted" style="margin-top:0">Weekly Mon–Fri class schedule and active homework deadlines posted by your child\'s teachers.</p>'+acadFallbackNotice+acadHtml;
+  $('academics').innerHTML='<h2>Academics, Timetable &amp; Homework</h2><p class="muted" style="margin-top:0">Class grading rules, weekly Mon–Fri schedules, and active homework deadlines posted by your child\'s teachers.</p>'+acadFallbackNotice+acadHtml;
  }
  const feeDueTotal=fees.reduce((n,x)=>n+Math.max(0,Number(x.amount_due||0)),0);
  const feePaidTotal=fees.reduce((n,x)=>n+Math.max(0,Number(x.amount_paid||0)),0);
@@ -1005,14 +1078,60 @@ function render(){
  const activeFeeForProof=activeProofFeeId?fees.find(f=>f.id===activeProofFeeId):null;
  const todayIso=new Date().toISOString().slice(0,10);
  const proofFormHtml=activeFeeForProof?('<form id="parentProofForm" class="sf-proof-drawer"><h3>Submit Bank Transfer Proof · '+esc(childName(activeFeeForProof.student_id))+' ('+esc(activeFeeForProof.academic_year)+' · '+esc(activeFeeForProof.term)+')</h3><p class="muted" style="margin:0 0 12px;font-size:13px">Pay directly into your school\'s bank account with zero online gateway fees, then submit your transfer details below for verification.</p><div class="grid"><div class="field"><label for="pProofAmount">Amount transferred (₦)</label><input id="pProofAmount" type="number" min="1" step="0.01" required value="'+esc(String(Math.max(1,Number(activeFeeForProof.amount_due||0)-Number(activeFeeForProof.amount_paid||0))))+'"></div><div class="field"><label for="pProofDate">Transfer date</label><input id="pProofDate" type="date" required value="'+esc(todayIso)+'"></div><div class="field"><label for="pProofSender">Sender account name</label><input id="pProofSender" required maxlength="140" placeholder="Name on the sending bank account"></div><div class="field"><label for="pProofBank">Sending bank</label><input id="pProofBank" required maxlength="100" placeholder="e.g. GTBank, Access, Zenith, OPay"></div><div class="field"><label for="pProofRef">Transfer reference / Session ID</label><input id="pProofRef" required maxlength="120" placeholder="Receipt or bank session ID"></div><div class="field"><label for="pProofNote">Note (optional)</label><input id="pProofNote" maxlength="240" placeholder="e.g. Part payment for tuition"></div></div><div class="row-tight" style="flex-wrap:wrap;gap:8px;margin-top:8px"><button type="submit">Submit proof for school approval</button><button type="button" class="secondary" id="cancelParentProofBtn">Cancel</button></div></form>'):'';
- const proofsListHtml=feeProofs.length?('<div class="sub-section" style="margin-top:18px"><h3 style="margin-bottom:8px">Submitted bank-transfer proofs</h3><div class="tablewrap"><table><thead><tr><th>Student</th><th>Term</th><th>Amount</th><th>Bank &amp; Reference</th><th>Status</th></tr></thead><tbody>'+feeProofs.map(p=>'<tr><td>'+esc(childName(p.student_id))+'</td><td>'+esc(p.academic_year)+' / '+esc(p.term)+'</td><td>'+money(p.amount_ngn)+'</td><td>'+esc(p.sender_bank)+' · <span class="sf-mono">'+esc(p.transfer_reference)+'</span><br><small class="muted">'+esc(p.sender_name)+' · '+esc(p.transfer_date)+'</small></td><td><span class="fee-status fee-'+(p.status==='approved'?'paid':p.status==='rejected'?'unpaid':'part_payment')+'">'+esc(p.status==='approved'?'Approved':p.status==='rejected'?'Rejected':'Pending review')+'</span>'+(p.review_note?'<br><small class="muted">'+esc(p.review_note)+'</small>':'')+'</td></tr>').join('')+'</tbody></table></div></div>'):'';
+ const proofsListHtml=feeProofs.length?('<div class="sub-section" style="margin-top:18px"><h3 style="margin-bottom:8px">Submitted bank-transfer proofs</h3><div class="tablewrap"><table><thead><tr><th>Student</th><th>Term</th><th>Amount</th><th>Bank &amp; Reference</th><th>Status</th></tr></thead><tbody>'+feeProofs.map(p=>'<tr><td>'+esc(childName(p.student_id))+'</td><td>'+esc(p.academic_year)+' / '+esc(p.term)+'</td><td class="sf-num">'+money(p.amount_ngn)+'</td><td>'+esc(p.sender_bank)+' · <span class="sf-mono">'+esc(p.transfer_reference)+'</span><br><small class="muted">'+esc(p.sender_name)+' · '+esc(p.transfer_date)+'</small></td><td><span class="fee-status fee-'+(p.status==='approved'?'paid':p.status==='rejected'?'unpaid':'part_payment')+'">'+esc(p.status==='approved'?'Approved':p.status==='rejected'?'Rejected':'Pending review')+'</span>'+(p.review_note?'<br><small class="muted">'+esc(p.review_note)+'</small>':'')+'</td></tr>').join('')+'</tbody></table></div></div>'):'';
  const pendingProofCount=feeProofs.filter(p=>p.status==='pending').length;
  const feeInsight=fees.length
   ? ('<div class="sf-insight-strip"><div class="sf-insight-inner '+(feeBalTotal===0?'is-good':'is-neutral')+'"><span class="sf-insight-tag">Payment guide</span><p>'+(feeBalTotal===0?'All recorded school fee balances are fully settled.':('<strong>'+money(feeBalTotal)+'</strong> remaining across recorded bills. Transfer directly to your school\'s bank account and tap <strong>Submit transfer proof</strong> so the bursar can credit your balance with zero transaction charges.'))+(pendingProofCount>0?' You have <strong>'+pendingProofCount+' pending proof'+(pendingProofCount===1?'':'s')+'</strong> under school review.':'')+'</p></div></div>')
   : '';
- $('fees').innerHTML='<h2>School fees</h2><p class="notice" style="margin:0 0 12px">Parent Portal access is <strong>100% free for parents</strong>. After transferring to your school\'s bank account, upload your transfer reference below for quick verification and receipt issuance.</p>'+feeStrip+feeInsight+proofFormHtml+(fees.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Amount due</th><th>Paid</th><th>Balance</th><th>Status</th><th>Action</th></tr></thead><tbody>'+fees.map(x=>{const bal=Math.max(0,Number(x.amount_due||0)-Number(x.amount_paid||0));return '<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td>'+money(x.amount_due)+'</td><td>'+money(x.amount_paid)+'</td><td>'+money(bal)+'</td><td><span class="fee-status fee-'+esc(x.payment_status||'unpaid')+'">'+esc((x.payment_status||'unpaid').replace('_',' '))+'</span></td><td>'+(bal>0?'<button type="button" class="secondary btn-sm" data-open-proof="'+esc(x.id)+'">Submit transfer proof</button>':'<span class="muted">Cleared</span>')+'</td></tr>'}).join('')+'</tbody></table></div>':'<p>No fee records available yet.</p>')+proofsListHtml;
+ $('fees').innerHTML='<h2>School fees</h2><p class="notice" style="margin:0 0 12px">Parent Portal access is <strong>100% free for parents</strong>. After transferring to your school\'s bank account, upload your transfer reference below for quick verification and receipt issuance.</p>'+feeStrip+feeInsight+proofFormHtml+(fees.length?'<div class="tablewrap"><table><thead><tr><th>Student</th><th>Year / Term</th><th class="sf-num">Amount due</th><th class="sf-num">Paid</th><th class="sf-num">Balance</th><th>Status</th><th>Action</th></tr></thead><tbody>'+fees.map(x=>{const paidAmt=Math.max(0,Number(x.amount_paid||0));const bal=Math.max(0,Number(x.amount_due||0)-paidAmt);const acts=[];if(bal>0)acts.push('<button type="button" class="secondary btn-sm" data-open-proof="'+esc(x.id)+'">Submit transfer proof</button>');if(paidAmt>0)acts.push('<button type="button" class="secondary btn-sm" data-parent-print-receipt="'+esc(x.id)+'">Print receipt</button>');return '<tr><td>'+esc(childName(x.student_id))+'</td><td>'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td class="sf-num">'+money(x.amount_due)+'</td><td class="sf-num">'+money(paidAmt)+'</td><td class="sf-num">'+money(bal)+'</td><td><span class="fee-status fee-'+esc(x.payment_status||'unpaid')+'">'+esc((x.payment_status||'unpaid').replace('_',' '))+'</span></td><td><div class="row-tight" style="flex-wrap:wrap;gap:6px">'+(acts.join('')||'<span class="muted">—</span>')+'</div></td></tr>'}).join('')+'</tbody></table></div>':'<p>No fee records available yet.</p>')+proofsListHtml;
 }
-$('fees')?.addEventListener('click',e=>{
+$('academics')?.addEventListener('click',async e=>{
+ const printBtn=e.target.closest('button[data-parent-print-tt]');
+ if(!printBtn)return;
+ const child=children.find(c=>c.id===printBtn.dataset.parentPrintTt);
+ if(!child)return;
+ const entries=timetables.filter(t=>t.class_id===child.class_id);
+ const activeSchoolName=parentSchools.find(s=>s.school_id===schoolId)?.school_name||'SchoolFlow';
+ const title=child.full_name+' Weekly Timetable';
+ const html=buildPrintableTimetableHtml({schoolName:activeSchoolName,title,entries});
+ try{
+  await printHtmlDocument({title,bodyHtml:html});
+ }catch(err){message(err.message||'Could not open timetable print preview.','error')}
+});
+$('fees')?.addEventListener('click',async e=>{
+ const printBtn=e.target.closest('[data-parent-print-receipt]');
+ if(printBtn){
+  const rec=fees.find(f=>f.id===printBtn.dataset.parentPrintReceipt);
+  if(!rec)return;
+  const stu=children.find(c=>c.id===rec.student_id);
+  const schoolName=parentSchools.find(s=>s.school_id===schoolId)?.school_name||'SchoolFlow School';
+  const due=Math.max(0,Number(rec.amount_due||0));
+  const paid=Math.max(0,Number(rec.amount_paid||0));
+  const bal=Math.max(0,due-paid);
+  const issued=new Date().toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});
+  const receiptNo='SF-RCP-'+String(rec.id||'').slice(0,8).toUpperCase();
+  const bodyHtml=`
+   <div style="font-family:system-ui,-apple-system,sans-serif;max-width:680px;margin:20px auto;padding:24px;border:1px solid #cbd5e1;border-radius:10px;color:#0f172a">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:16px">
+     <div><h1 style="margin:0;font-size:20px">${esc(schoolName)}</h1><p style="margin:4px 0 0;color:#475569;font-size:13px">Official School Fee Payment Receipt</p></div>
+     <div style="text-align:right;font-size:12px;color:#475569"><strong>Receipt #: ${esc(receiptNo)}</strong><br>Issued: ${esc(issued)}</div>
+    </div>
+    <table style="width:100%;border-collapse:collapse;margin-bottom:16px;font-size:14px">
+     <tr><td style="padding:6px 0;color:#64748b">Student Name</td><td style="padding:6px 0;font-weight:700;text-align:right">${esc(stu?.full_name||'Student')}</td></tr>
+     <tr><td style="padding:6px 0;color:#64748b">Admission ID</td><td style="padding:6px 0;text-align:right">${esc(stu?.student_code||'—')}</td></tr>
+     <tr><td style="padding:6px 0;color:#64748b">Academic Session &amp; Term</td><td style="padding:6px 0;text-align:right">${esc((rec.academic_year||'')+' · '+(rec.term||''))}</td></tr>
+     <tr style="border-top:1px solid #e2e8f0"><td style="padding:8px 0;color:#64748b">Total Fee Billed</td><td style="padding:8px 0;text-align:right;font-variant-numeric:tabular-nums">${esc(money(due))}</td></tr>
+     <tr><td style="padding:8px 0;font-weight:700">Total Amount Paid</td><td style="padding:8px 0;font-weight:700;color:#15803d;text-align:right;font-variant-numeric:tabular-nums">${esc(money(paid))}</td></tr>
+     <tr><td style="padding:8px 0;color:#64748b">Remaining Balance</td><td style="padding:8px 0;font-weight:700;text-align:right;font-variant-numeric:tabular-nums">${esc(money(bal))}</td></tr>
+     <tr><td style="padding:8px 0;color:#64748b">Payment Status</td><td style="padding:8px 0;text-align:right;text-transform:capitalize">${esc(String(rec.payment_status||'unpaid').replace('_',' '))}</td></tr>
+    </table>
+    <p style="margin:14px 0 0;font-size:12px;color:#64748b;border-top:1px dashed #cbd5e1;padding-top:10px">Generated securely from the SchoolFlow Parent Portal. Verify status directly with the school bursar office if required.</p>
+   </div>`;
+  try{
+   await printHtmlDocument({title:'Fee Receipt '+receiptNo,bodyHtml});
+  }catch(err){message(err.message||'Could not open receipt print preview.','error')}
+  return;
+ }
  const openBtn=e.target.closest('[data-open-proof]');
  if(openBtn){activeProofFeeId=openBtn.dataset.openProof;render();$('parentProofForm')?.scrollIntoView({behavior:'smooth',block:'nearest'});return}
  if(e.target.closest('#cancelParentProofBtn')){activeProofFeeId=null;render()}

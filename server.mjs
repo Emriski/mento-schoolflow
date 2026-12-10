@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  handleAcademicAiToolRequest,
   handleChatRequest,
   handleFeaturesConfigRequest,
   handleMapsConfigRequest,
@@ -27,6 +28,7 @@ import { handleMeetingsRequest } from "./api/_lib/meetings.js";
 import { handleAnnouncementsRequest } from "./api/_lib/announcements.js";
 import { handleSchoolBrandingRequest } from "./api/_lib/school-branding.js";
 import { handleClassesManageRequest } from "./api/_lib/classes-manage.js";
+import { handleFinanceReconciliationRequest } from "./api/_lib/finance-reconciliation.js";
 import { blockReadOnlyPreviewMutation } from "./api/_lib/preview-guard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -119,7 +121,8 @@ async function handleRequest(req, res) {
       reqUrl.pathname === "/api/admissions/public-school" ||
       reqUrl.pathname === "/api/meetings" ||
       reqUrl.pathname === "/api/announcements" ||
-      reqUrl.pathname === "/api/school/branding";
+      reqUrl.pathname === "/api/school/branding" ||
+      reqUrl.pathname === "/api/finance/reconciliation";
     if (blockReadOnlyPreviewMutation(req, res, { allowReadMethods })) {
       return;
     }
@@ -128,6 +131,9 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/ai/chat") {
       return await handleChatRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/ai/academic") {
+      return await handleAcademicAiToolRequest(req, res);
     }
     if (reqUrl.pathname === "/api/billing/status") {
       return await handleBillingStatusRequest(req, res);
@@ -170,6 +176,9 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/classes/manage") {
       return await handleClassesManageRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/finance/reconciliation") {
+      return await handleFinanceReconciliationRequest(req, res);
     }
     return sendJson(res, 404, { error: "API route not found." });
   }

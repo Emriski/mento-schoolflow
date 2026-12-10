@@ -10,7 +10,9 @@
     { "source": "/api/meetings", "destination": "/api/roadmap?route=meetings" },
     { "source": "/api/announcements", "destination": "/api/roadmap?route=announcements" },
     { "source": "/api/school/branding", "destination": "/api/roadmap?route=school-branding" },
-    { "source": "/api/classes/manage", "destination": "/api/roadmap?route=classes-manage" }
+    { "source": "/api/classes/manage", "destination": "/api/roadmap?route=classes-manage" },
+    { "source": "/api/finance/reconciliation", "destination": "/api/roadmap?route=finance-reconcile" },
+    { "source": "/api/ai/academic", "destination": "/api/roadmap?route=ai-academic" }
   ],
   "headers": [
     {

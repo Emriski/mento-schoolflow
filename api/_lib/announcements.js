@@ -18,6 +18,7 @@ const VALID_SEVERITIES = new Set(["urgent", "warning", "info"]);
 const VALID_AUDIENCES = new Set(["all", "staff", "parents"]);
 
 const fallbackAnnouncementsBySchool = new Map();
+const fallbackReadsBySchool = new Map();
 
 function getServiceRoleKey() {
   return String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
@@ -72,15 +73,41 @@ function getFallbackList(schoolId) {
   return fallbackAnnouncementsBySchool.get(schoolId);
 }
 
-function isAnnouncementVisibleToPortal(row, auth, includeAllForAdmin = false) {
+function getFallbackReadsMap(schoolId) {
+  if (!fallbackReadsBySchool.has(schoolId)) {
+    fallbackReadsBySchool.set(schoolId, new Map());
+  }
+  return fallbackReadsBySchool.get(schoolId);
+}
+
+function recordFallbackRead(schoolId, announcementId, auth) {
+  const schoolMap = getFallbackReadsMap(schoolId);
+  if (!schoolMap.has(announcementId)) {
+    schoolMap.set(announcementId, new Map());
+  }
+  const entry = {
+    announcement_id: announcementId,
+    school_id: schoolId,
+    user_id: auth.userId,
+    reader_name: auth.fullName || auth.email || "School Member",
+    reader_role: auth.portal === "parent" ? "parent" : auth.role || "staff",
+    read_at: new Date().toISOString(),
+  };
+  schoolMap.get(announcementId).set(auth.userId, entry);
+  return entry;
+}
+
+function isAnnouncementVisibleToPortal(row, auth, { includeAllForAdmin = false, includeArchive = false } = {}) {
   if (!row) return false;
   if (includeAllForAdmin && ["admin", "head_teacher"].includes(auth.role)) {
     return true;
   }
-  if (row.active === false) return false;
-  if (row.expires_at) {
-    const expMs = new Date(row.expires_at).getTime();
-    if (Number.isFinite(expMs) && expMs <= Date.now()) return false;
+  if (!includeArchive) {
+    if (row.active === false) return false;
+    if (row.expires_at) {
+      const expMs = new Date(row.expires_at).getTime();
+      if (Number.isFinite(expMs) && expMs <= Date.now()) return false;
+    }
   }
   if (auth.portal === "parent") {
     return row.audience === "all" || row.audience === "parents";
@@ -102,32 +129,94 @@ function sortAnnouncements(rows) {
   });
 }
 
-async function fetchAnnouncementsForSchool(req, auth, { includeAllForAdmin = false } = {}) {
+async function fetchReadsByAnnouncement(req, auth) {
+  const counts = new Map();
+  const readByMe = new Set();
+
+  // Merge any in-memory fallback reads first
+  const memSchoolReads = getFallbackReadsMap(auth.schoolId);
+  for (const [annId, userMap] of memSchoolReads.entries()) {
+    counts.set(annId, userMap.size);
+    if (userMap.has(auth.userId)) readByMe.add(annId);
+  }
+
+  try {
+    const { url, headers } = buildHeaders(req, { useServiceRole: true });
+    const endpoint = `${url}/rest/v1/announcement_reads?select=announcement_id,user_id&school_id=eq.${encodeURIComponent(
+      auth.schoolId
+    )}&limit=1000`;
+    const res = await fetch(endpoint, { headers });
+    if (res.ok) {
+      const rows = await res.json().catch(() => []);
+      if (Array.isArray(rows)) {
+        const dbUsersByAnn = new Map();
+        for (const r of rows) {
+          if (!r?.announcement_id || !r?.user_id) continue;
+          if (!dbUsersByAnn.has(r.announcement_id)) {
+            dbUsersByAnn.set(r.announcement_id, new Set());
+          }
+          dbUsersByAnn.get(r.announcement_id).add(r.user_id);
+          if (r.user_id === auth.userId) readByMe.add(r.announcement_id);
+        }
+        for (const [annId, userSet] of dbUsersByAnn.entries()) {
+          const memUsers = memSchoolReads.get(annId);
+          if (memUsers) {
+            for (const uid of memUsers.keys()) userSet.add(uid);
+          }
+          counts.set(annId, userSet.size);
+        }
+      }
+    }
+  } catch {
+    // Gracefully rely on fallback map when announcement_reads migration is pending
+  }
+
+  return { counts, readByMe };
+}
+
+function attachReadMetadata(rows, readStats) {
+  return rows.map((row) => ({
+    ...row,
+    read_count: readStats.counts.get(row.id) || 0,
+    is_read_by_me: readStats.readByMe.has(row.id),
+  }));
+}
+
+async function fetchAnnouncementsForSchool(
+  req,
+  auth,
+  { includeAllForAdmin = false, includeArchive = false } = {}
+) {
   const { url, headers } = buildHeaders(req, { useServiceRole: true });
   const endpoint = `${url}/rest/v1/school_announcements?select=*&school_id=eq.${encodeURIComponent(
     auth.schoolId
   )}&order=created_at.desc&limit=50`;
-  const res = await fetch(endpoint, { headers });
+  const [res, readStats] = await Promise.all([
+    fetch(endpoint, { headers }),
+    fetchReadsByAnnouncement(req, auth),
+  ]);
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
     if (shouldFallbackFromDbError(res.status, errText)) {
       const mem = getFallbackList(auth.schoolId);
+      const visible = sortAnnouncements(
+        mem.filter((r) => isAnnouncementVisibleToPortal(r, auth, { includeAllForAdmin, includeArchive }))
+      );
       return {
         storage: "preview_fallback",
-        announcements: sortAnnouncements(
-          mem.filter((r) => isAnnouncementVisibleToPortal(r, auth, includeAllForAdmin))
-        ),
+        announcements: attachReadMetadata(visible, readStats),
       };
     }
     throw new Error(`Could not load announcements (${res.status}).`);
   }
   const rows = await res.json().catch(() => []);
   const list = Array.isArray(rows) ? rows : [];
+  const visible = sortAnnouncements(
+    list.filter((r) => isAnnouncementVisibleToPortal(r, auth, { includeAllForAdmin, includeArchive }))
+  );
   return {
     storage: "supabase",
-    announcements: sortAnnouncements(
-      list.filter((r) => isAnnouncementVisibleToPortal(r, auth, includeAllForAdmin))
-    ),
+    announcements: attachReadMetadata(visible, readStats),
   };
 }
 
@@ -159,18 +248,23 @@ export async function handleAnnouncementsRequest(req, res) {
       });
     }
     let manage = false;
+    let includeArchive = false;
     try {
       const u = new URL(req.url || "/", "http://localhost");
       manage = u.searchParams.get("manage") === "1";
+      includeArchive = u.searchParams.get("includeArchive") === "1";
     } catch {}
     try {
       const result = await fetchAnnouncementsForSchool(req, auth, {
         includeAllForAdmin: manage && ["admin", "head_teacher"].includes(auth.role),
+        includeArchive,
       });
+      const unreadCount = result.announcements.filter((a) => a.active !== false && !a.is_read_by_me).length;
       return sendJson(res, 200, {
         ok: true,
         storage: result.storage,
         announcements: result.announcements,
+        unreadCount,
         canManage: ["admin", "head_teacher"].includes(auth.role),
       });
     } catch (err) {
@@ -182,17 +276,11 @@ export async function handleAnnouncementsRequest(req, res) {
     return sendJson(res, 405, { error: "Method not allowed." });
   }
 
-  if (auth.portal !== "staff" || !["admin", "head_teacher"].includes(auth.role)) {
-    return sendJson(res, 403, {
-      error: "Only school administrators and head teachers can publish or manage school-wide announcements.",
-    });
-  }
-
   try {
     enforceRateLimit({
       bucket: "announcements-post",
       key: `${auth.userId || "anon"}:${ip}`,
-      limit: 30,
+      limit: 40,
       windowMs: 60_000,
     });
   } catch (err) {
@@ -209,6 +297,83 @@ export async function handleAnnouncementsRequest(req, res) {
   }
 
   const action = String(body?.action || "create").trim().toLowerCase();
+
+  // Any authenticated staff member or linked parent in this school can acknowledge an announcement
+  if (action === "mark_read" || action === "acknowledge") {
+    const id = String(body?.id || body?.announcementId || "").trim();
+    if (!UUID_RE.test(id)) {
+      return sendJson(res, 400, { error: "Invalid announcement ID." });
+    }
+    const { url, headers } = buildHeaders(req, { useServiceRole: true });
+    // Confirm the announcement belongs to the caller's school (or fallback list)
+    const checkRes = await fetch(
+      `${url}/rest/v1/school_announcements?select=id,school_id,audience&id=eq.${encodeURIComponent(
+        id
+      )}&school_id=eq.${encodeURIComponent(auth.schoolId)}&limit=1`,
+      { headers }
+    );
+    let inFallbackOnly = false;
+    if (!checkRes.ok) {
+      const errText = await checkRes.text().catch(() => "");
+      if (shouldFallbackFromDbError(checkRes.status, errText)) {
+        const memRow = getFallbackList(auth.schoolId).find((r) => r.id === id);
+        if (!memRow) return sendJson(res, 404, { error: "Announcement not found for this school." });
+        inFallbackOnly = true;
+      } else {
+        return sendJson(res, 500, { error: "Could not verify announcement." });
+      }
+    } else {
+      const foundRows = await checkRes.json().catch(() => []);
+      const found = Array.isArray(foundRows) ? foundRows[0] : null;
+      if (!found) {
+        const memRow = getFallbackList(auth.schoolId).find((r) => r.id === id);
+        if (!memRow) return sendJson(res, 404, { error: "Announcement not found for this school." });
+        inFallbackOnly = true;
+      }
+    }
+
+    const readPayload = {
+      announcement_id: id,
+      school_id: auth.schoolId,
+      user_id: auth.userId,
+      reader_name: auth.fullName || auth.email || "School Member",
+      reader_role: auth.portal === "parent" ? "parent" : auth.role || "staff",
+    };
+
+    if (inFallbackOnly) {
+      const entry = recordFallbackRead(auth.schoolId, id, auth);
+      return sendJson(res, 200, { ok: true, storage: "preview_fallback", read: entry });
+    }
+
+    const upsertRes = await fetch(
+      `${url}/rest/v1/announcement_reads?on_conflict=announcement_id,user_id`,
+      {
+        method: "POST",
+        headers: { ...headers, Prefer: "resolution=merge-duplicates,return=representation" },
+        body: JSON.stringify(readPayload),
+      }
+    );
+    if (!upsertRes.ok) {
+      const errText = await upsertRes.text().catch(() => "");
+      if (shouldFallbackFromDbError(upsertRes.status, errText)) {
+        const entry = recordFallbackRead(auth.schoolId, id, auth);
+        return sendJson(res, 200, { ok: true, storage: "preview_fallback", read: entry });
+      }
+      return sendJson(res, 500, { error: "Could not record announcement acknowledgement." });
+    }
+    const saved = await upsertRes.json().catch(() => []);
+    return sendJson(res, 200, {
+      ok: true,
+      storage: "supabase",
+      read: Array.isArray(saved) ? saved[0] : saved,
+    });
+  }
+
+  if (auth.portal !== "staff" || !["admin", "head_teacher"].includes(auth.role)) {
+    return sendJson(res, 403, {
+      error: "Only school administrators and head teachers can publish or manage school-wide announcements.",
+    });
+  }
 
   if (action === "create") {
     const title = String(body?.title || "").trim().slice(0, 120);

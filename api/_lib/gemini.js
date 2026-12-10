@@ -1,7 +1,7 @@
 // Shared server-side handlers for /api/ai/chat, /api/ai/transcribe, and /api/config/maps.
 // Used identically by Vercel Serverless Functions (/api/*) and local Node dev (server.mjs).
 
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, Type } from "@google/genai";
 import { selectRelevantKnowledge } from "./support-knowledge.js";
 import { authenticateSupabaseRequest } from "./auth.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
@@ -507,7 +507,7 @@ export async function handleChatRequest(req, res) {
     const speed = body.mode === "fast" && !useSearch ? "fast" : "general";
 
     const generalModel = String(process.env.GEMINI_CHAT_MODEL || "gemini-4-hydrogen").trim();
-    const fastModel = String(process.env.GEMINI_FAST_MODEL || "gemini-3.1-flash-lite").trim();
+    const fastModel = String(process.env.GEMINI_FAST_MODEL || "gemini-3.5-flash-lite").trim();
     const model = useSearch ? generalModel : speed === "fast" ? fastModel : generalModel;
 
     const systemInstruction = buildSystemInstruction(
@@ -608,5 +608,217 @@ export async function handleChatRequest(req, res) {
     });
   } catch (error) {
     return handleApiError(res, "/api/ai/chat", error);
+  }
+}
+
+const VALID_ACADEMIC_AI_TASKS = new Set(["lesson_plan", "quiz", "student_insights"]);
+
+function getAcademicAiSchema(task) {
+  if (task === "lesson_plan") {
+    return {
+      type: Type.OBJECT,
+      properties: {
+        title: { type: Type.STRING },
+        durationMinutes: { type: Type.INTEGER },
+        objectives: { type: Type.ARRAY, items: { type: Type.STRING } },
+        starterActivity: { type: Type.STRING },
+        teachingSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+        classActivity: { type: Type.STRING },
+        homeworkIdea: { type: Type.STRING },
+        differentiationTip: { type: Type.STRING },
+      },
+      required: [
+        "title",
+        "durationMinutes",
+        "objectives",
+        "starterActivity",
+        "teachingSteps",
+        "classActivity",
+        "homeworkIdea",
+      ],
+    };
+  }
+  if (task === "quiz") {
+    return {
+      type: Type.OBJECT,
+      properties: {
+        title: { type: Type.STRING },
+        instructions: { type: Type.STRING },
+        questions: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              question: { type: Type.STRING },
+              type: { type: Type.STRING },
+              options: { type: Type.ARRAY, items: { type: Type.STRING } },
+              answer: { type: Type.STRING },
+              explanation: { type: Type.STRING },
+            },
+            required: ["question", "type", "answer"],
+          },
+        },
+      },
+      required: ["title", "instructions", "questions"],
+    };
+  }
+  return {
+    type: Type.OBJECT,
+    properties: {
+      summary: { type: Type.STRING },
+      strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+      focusAreas: { type: Type.ARRAY, items: { type: Type.STRING } },
+      actionSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+      teacherRemarkDraft: { type: Type.STRING },
+      principalRemarkDraft: { type: Type.STRING },
+    },
+    required: [
+      "summary",
+      "strengths",
+      "focusAreas",
+      "actionSteps",
+      "teacherRemarkDraft",
+      "principalRemarkDraft",
+    ],
+  };
+}
+
+export async function handleAcademicAiToolRequest(req, res) {
+  if (req.method !== "POST") {
+    return sendJson(res, 405, { error: "Method not allowed." });
+  }
+  try {
+    const auth = await authenticateSupabaseRequest(req);
+    if (auth.portal !== "staff" || !["admin", "head_teacher", "teacher"].includes(auth.role)) {
+      return sendJson(res, 403, {
+        error: "AI teaching and academic insight tools are available to school staff only.",
+      });
+    }
+    if (!isFeatureEnabled("FEATURE_AI_CHAT", false)) {
+      return sendJson(res, 503, {
+        error: "Optional AI teaching tools are disabled in this SchoolFlow environment.",
+      });
+    }
+
+    enforceRateLimit({
+      bucket: "ai-academic-user",
+      key: auth.userId,
+      limit: Number(process.env.AI_ACADEMIC_RATE_LIMIT) || 20,
+      windowMs: 15 * 60 * 1000,
+    });
+    enforceRateLimit({
+      bucket: "ai-academic-ip",
+      key: getClientIp(req),
+      limit: 60,
+      windowMs: 15 * 60 * 1000,
+    });
+
+    const body = await readJsonBody(req, 64 * 1024);
+    const task = String(body?.task || "").trim().toLowerCase();
+    if (!VALID_ACADEMIC_AI_TASKS.has(task)) {
+      return sendJson(res, 400, {
+        error: "Choose a valid AI tool task: lesson_plan, quiz, or student_insights.",
+      });
+    }
+
+    let prompt = "";
+    if (task === "lesson_plan") {
+      const subject = String(body?.subject || "").trim().slice(0, 80);
+      const topic = String(body?.topic || "").trim().slice(0, 140);
+      const className = String(body?.className || "").trim().slice(0, 40);
+      const duration = Math.min(180, Math.max(15, Number(body?.durationMinutes) || 40));
+      const curriculumNote = String(body?.curriculumNote || "Nigerian & West African school curriculum").trim().slice(0, 120);
+      if (subject.length < 2 || topic.length < 2) {
+        return sendJson(res, 400, { error: "Enter both a subject and a lesson topic." });
+      }
+      prompt = [
+        `Create a practical, classroom-ready ${duration}-minute lesson plan for ${className || "the class"} in ${subject}.`,
+        `Topic: ${topic}.`,
+        `Curriculum alignment: ${curriculumNote}.`,
+        "Keep every step concrete, age-appropriate, and directly usable by a busy classroom teacher without expensive lab materials.",
+      ].join("\n");
+    } else if (task === "quiz") {
+      const subject = String(body?.subject || "").trim().slice(0, 80);
+      const topic = String(body?.topic || "").trim().slice(0, 140);
+      const className = String(body?.className || "").trim().slice(0, 40);
+      const count = Math.min(12, Math.max(3, Math.round(Number(body?.questionCount) || 5)));
+      const difficulty = String(body?.difficulty || "balanced").trim().slice(0, 24);
+      if (subject.length < 2 || topic.length < 2) {
+        return sendJson(res, 400, { error: "Enter both a subject and a topic for the quiz." });
+      }
+      prompt = [
+        `Generate a ${count}-question ${difficulty} classroom quiz for ${className || "students"} on ${subject}: "${topic}".`,
+        "Mix multiple-choice (4 clear options A–D) and short-answer questions appropriate for the grade level.",
+        "Include the exact correct answer and a brief 1-sentence teacher explanation for each question.",
+      ].join("\n");
+    } else {
+      const studentName = String(body?.studentName || "the student").trim().slice(0, 80);
+      const className = String(body?.className || "").trim().slice(0, 40);
+      const term = String(body?.term || "").trim().slice(0, 32);
+      const academicYear = String(body?.academicYear || "").trim().slice(0, 24);
+      const rawSubjects = Array.isArray(body?.subjects) ? body.subjects.slice(0, 20) : [];
+      const subjects = rawSubjects
+        .map((s) => ({
+          subject: String(s?.subject || "").trim().slice(0, 60),
+          percentage: Number.isFinite(Number(s?.percentage)) ? Math.round(Number(s.percentage) * 10) / 10 : null,
+          grade: String(s?.grade || "").trim().slice(0, 8),
+        }))
+        .filter((s) => s.subject && s.percentage !== null);
+      if (!subjects.length) {
+        return sendJson(res, 400, {
+          error: "At least one recorded subject result is required to generate student performance insights.",
+        });
+      }
+      const overallAverage = Number.isFinite(Number(body?.overallAverage))
+        ? Math.round(Number(body.overallAverage) * 10) / 10
+        : Math.round((subjects.reduce((a, b) => a + b.percentage, 0) / subjects.length) * 10) / 10;
+      const attendanceNote = String(body?.attendanceSummary || "").trim().slice(0, 120);
+
+      prompt = [
+        "Analyze ONLY the verified term scores provided below and return constructive, encouraging Nigerian/international school report insights.",
+        "Never invent subjects, scores, or attendance figures that are not listed below.",
+        `Student: ${studentName} (${className || "Class"}, ${term || "Current Term"} ${academicYear})`,
+        `Overall Average: ${overallAverage}%`,
+        attendanceNote ? `Attendance context: ${attendanceNote}` : "",
+        `Recorded Subject Scores: ${JSON.stringify(subjects)}`,
+        "Write concise, warm, specific teacherRemarkDraft (1–2 sentences) and principalRemarkDraft (1 sentence) suitable for an official printed report card.",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    }
+
+    const model = String(
+      process.env.GEMINI_ACADEMIC_MODEL || process.env.GEMINI_CHAT_MODEL || "gemini-4-hydrogen"
+    ).trim();
+    const ai = getAiClient();
+    const response = await ai.models.generateContent({
+      model,
+      contents: prompt,
+      config: {
+        systemInstruction:
+          "You are an experienced school curriculum specialist and academic advisor inside Mento SchoolFlow. Always return clean, accurate JSON matching the requested schema.",
+        responseMimeType: "application/json",
+        responseSchema: getAcademicAiSchema(task),
+      },
+    });
+
+    const rawText = String(response.text || "").trim();
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return sendJson(res, 502, {
+        error: "AI returned an unexpected format. Please try generating again.",
+      });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      task,
+      model,
+      data: parsed,
+    });
+  } catch (error) {
+    return handleApiError(res, "/api/ai/academic", error);
   }
 }

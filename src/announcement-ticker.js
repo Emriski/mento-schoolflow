@@ -61,10 +61,22 @@ export function filterActiveAnnouncements(rows = [], { portal = "staff", nowMs =
 
 export function renderTickerHtml(
   items = [],
-  { activeIndex = 0, paused = false, canManage = false, dismissedCount = 0 } = {}
+  { activeIndex = 0, paused = false, canManage = false, dismissedCount = 0, unreadCount = 0 } = {}
 ) {
   if (!items.length) {
-    if (!canManage && dismissedCount === 0) return "";
+    if (!canManage && dismissedCount === 0) {
+      return `
+        <div class="sf-ticker-idle" role="region" aria-label="School announcements">
+          <div class="sf-ticker-idle-copy">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/></svg>
+            <span>No active school-wide alerts</span>
+          </div>
+          <div class="sf-ticker-actions">
+            <button type="button" class="sf-ticker-btn" data-ticker-archive="1">All notices</button>
+          </div>
+        </div>
+      `;
+    }
     return `
       <div class="sf-ticker-idle" role="region" aria-label="School announcements">
         <div class="sf-ticker-idle-copy">
@@ -76,6 +88,7 @@ export function renderTickerHtml(
           }</span>
         </div>
         <div class="sf-ticker-actions">
+          <button type="button" class="sf-ticker-btn" data-ticker-archive="1">All notices</button>
           ${
             dismissedCount > 0
               ? `<button type="button" class="sf-ticker-btn" data-ticker-restore="1">Show alerts</button>`
@@ -96,6 +109,7 @@ export function renderTickerHtml(
   const sev = current.severity === "warning" ? "warning" : current.severity === "info" ? "info" : "urgent";
   const multiple = items.length > 1;
   const isLongText = (String(current.title || "").length + String(current.body || "").length) > 95;
+  const archiveLabel = unreadCount > 0 ? `Notices (${unreadCount} unread)` : "All notices";
 
   return `
     <div class="sf-ticker is-${escHtml(sev)}${paused ? " is-paused" : ""}" role="region" aria-label="Urgent school-wide announcement ticker" aria-live="polite">
@@ -130,6 +144,7 @@ export function renderTickerHtml(
             `
             : ""
         }
+        <button type="button" class="sf-ticker-btn" data-ticker-archive="1">${escHtml(archiveLabel)}</button>
         ${
           canManage
             ? `<button type="button" class="sf-ticker-btn" data-ticker-manage="1">Manage</button>`
@@ -197,14 +212,16 @@ export function mountAnnouncementTicker({
 
   function render() {
     if (destroyed || !containerEl) return;
-    const { visible, dismissedCount } = getDisplayItems();
+    const { active, visible, dismissedCount } = getDisplayItems();
     const canManage = Boolean(getCanManage?.());
+    const unreadCount = active.filter((a) => !a.is_read_by_me).length;
     if (activeIndex >= visible.length) activeIndex = 0;
     const html = renderTickerHtml(visible, {
       activeIndex,
       paused: paused || hoverPaused,
       canManage,
       dismissedCount,
+      unreadCount,
     });
     containerEl.innerHTML = html;
     containerEl.classList.toggle("hidden", !html);
@@ -237,10 +254,33 @@ export function mountAnnouncementTicker({
     }
   }
 
+  async function markAnnouncementRead(id) {
+    if (!id) return;
+    try {
+      await apiFetch("/api/announcements", { method: "POST", body: { action: "mark_read", id } });
+      allVisibleRows = allVisibleRows.map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              is_read_by_me: true,
+              read_count: r.is_read_by_me ? r.read_count || 1 : (r.read_count || 0) + 1,
+            }
+          : r
+      );
+      render();
+    } catch {
+      // Ignore transient network errors when acknowledging
+    }
+  }
+
   function openDetailModal(item) {
     if (!item) return;
     closeModal();
     const sev = item.severity === "warning" ? "warning" : item.severity === "info" ? "info" : "urgent";
+    const readCountText =
+      getCanManage?.() && Number.isFinite(Number(item.read_count))
+        ? ` · Acknowledged by ${Number(item.read_count)}`
+        : "";
     const backdrop = document.createElement("div");
     backdrop.className = "sf-modal-backdrop";
     backdrop.innerHTML = `
@@ -249,7 +289,7 @@ export function mountAnnouncementTicker({
           <div>
             <span class="sf-ann-pill is-${escHtml(sev)}">${escHtml(formatAnnouncementSeverity(sev))}</span>
             <h2 style="margin-top:8px">${escHtml(item.title)}</h2>
-            <p class="muted">Posted by ${escHtml(item.author_name || "School Administration")} · ${escHtml(formatShortTime(item.created_at))} · ${escHtml(formatAnnouncementAudience(item.audience))}</p>
+            <p class="muted">Posted by ${escHtml(item.author_name || "School Administration")} · ${escHtml(formatShortTime(item.created_at))} · ${escHtml(formatAnnouncementAudience(item.audience))}${escHtml(readCountText)}</p>
           </div>
           <button type="button" class="icon-btn sf-modal-close" data-ann-close="1" aria-label="Close">×</button>
         </div>
@@ -260,18 +300,33 @@ export function mountAnnouncementTicker({
             : ""
         }
         <div class="sf-modal-foot">
+          <button type="button" class="secondary btn-sm" data-ann-open-archive="1">All notices</button>
           ${
             getCanManage?.()
               ? `<button type="button" class="secondary btn-sm" data-ann-open-mgr="1">Manage Alerts</button>`
               : ""
           }
-          <button type="button" class="btn-sm" data-ann-close="1">Got it</button>
+          <button type="button" class="btn-sm" data-ann-ack="${escHtml(item.id)}">${
+            item.is_read_by_me ? "Acknowledged ✓" : "Acknowledge & Close"
+          }</button>
         </div>
       </div>
     `;
-    backdrop.addEventListener("click", (e) => {
+    backdrop.addEventListener("click", async (e) => {
       if (e.target === backdrop || e.target.closest("[data-ann-close]")) {
         closeModal();
+        return;
+      }
+      const ackBtn = e.target.closest("[data-ann-ack]");
+      if (ackBtn) {
+        const id = ackBtn.dataset.annAck;
+        ackBtn.disabled = true;
+        if (!item.is_read_by_me) await markAnnouncementRead(id);
+        closeModal();
+        return;
+      }
+      if (e.target.closest("[data-ann-open-archive]")) {
+        openArchiveDrawer();
         return;
       }
       if (e.target.closest("[data-ann-open-mgr]")) {
@@ -281,6 +336,103 @@ export function mountAnnouncementTicker({
     document.body.appendChild(backdrop);
     document.body.classList.add("modal-open");
     activeModalEl = backdrop;
+  }
+
+  async function openArchiveDrawer() {
+    closeModal();
+    const backdrop = document.createElement("div");
+    backdrop.className = "sf-modal-backdrop";
+    backdrop.innerHTML = `
+      <div class="sf-modal sf-ann-modal sf-ann-mgr-modal" role="dialog" aria-modal="true" aria-label="School announcements history">
+        <div class="sf-modal-head">
+          <div>
+            <h2>School Announcements &amp; Notices</h2>
+            <p class="muted">Review current and past notices for your portal and mark notices as acknowledged.</p>
+          </div>
+          <button type="button" class="icon-btn sf-modal-close" data-ann-close="1" aria-label="Close">×</button>
+        </div>
+        <div id="sfAnnArchiveList" class="sf-ann-mgr-list"><p class="muted">Loading notices…</p></div>
+        <div class="sf-modal-foot">
+          ${
+            getCanManage?.()
+              ? `<button type="button" class="secondary btn-sm" data-ann-open-mgr="1">Post / Manage Alerts</button>`
+              : ""
+          }
+          <button type="button" class="btn-sm" data-ann-close="1">Close</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(backdrop);
+    document.body.classList.add("modal-open");
+    activeModalEl = backdrop;
+
+    const listEl = backdrop.querySelector("#sfAnnArchiveList");
+    let archiveRows = [];
+
+    function renderArchive() {
+      if (!listEl) return;
+      if (!archiveRows.length) {
+        listEl.innerHTML = `<p class="muted">No school notices have been posted yet.</p>`;
+        return;
+      }
+      const canManage = Boolean(getCanManage?.());
+      listEl.innerHTML = archiveRows
+        .map((a) => {
+          const isExpired = a.expires_at && new Date(a.expires_at).getTime() <= Date.now();
+          const stateText = a.active === false ? "Archived" : isExpired ? "Expired" : "Active";
+          const readInfo = canManage ? ` · Seen by ${Number(a.read_count || 0)}` : "";
+          return `
+            <div class="sf-ann-mgr-item${a.active === false || isExpired ? " is-inactive" : ""}">
+              <div class="sf-ann-mgr-copy">
+                <div class="sf-ann-mgr-meta">
+                  <span class="sf-ann-pill is-${escHtml(a.severity || "info")}">${escHtml(formatAnnouncementSeverity(a.severity))}</span>
+                  <span class="sf-ann-state">${escHtml(stateText)}</span>
+                  <small>${escHtml(formatAnnouncementAudience(a.audience))} · ${escHtml(formatShortTime(a.created_at))}${escHtml(readInfo)}</small>
+                </div>
+                <strong>${escHtml(a.title)}</strong>
+                <p>${escHtml(a.body)}</p>
+              </div>
+              <div class="sf-ann-mgr-btns">
+                ${
+                  a.is_read_by_me
+                    ? `<span class="status">Read ✓</span>`
+                    : `<button type="button" class="secondary btn-sm" data-ann-archive-ack="${escHtml(a.id)}">Acknowledge</button>`
+                }
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    backdrop.addEventListener("click", async (e) => {
+      if (e.target === backdrop || e.target.closest("[data-ann-close]")) {
+        closeModal();
+        return;
+      }
+      if (e.target.closest("[data-ann-open-mgr]")) {
+        openManager();
+        return;
+      }
+      const ackBtn = e.target.closest("button[data-ann-archive-ack]");
+      if (ackBtn) {
+        const id = ackBtn.dataset.annArchiveAck;
+        ackBtn.disabled = true;
+        await markAnnouncementRead(id);
+        archiveRows = archiveRows.map((r) =>
+          r.id === id ? { ...r, is_read_by_me: true, read_count: (r.read_count || 0) + 1 } : r
+        );
+        renderArchive();
+      }
+    });
+
+    try {
+      const json = await apiFetch("/api/announcements?includeArchive=1");
+      archiveRows = Array.isArray(json.announcements) ? json.announcements : [];
+      renderArchive();
+    } catch (err) {
+      if (listEl) listEl.innerHTML = `<p class="muted">${escHtml(err.message || "Could not load notices.")}</p>`;
+    }
   }
 
   async function apiFetch(url, { method = "GET", body } = {}) {
@@ -424,7 +576,7 @@ export function mountAnnouncementTicker({
                 <div class="sf-ann-mgr-meta">
                   <span class="sf-ann-pill is-${escHtml(a.severity || "info")}">${escHtml(formatAnnouncementSeverity(a.severity))}</span>
                   <span class="sf-ann-state">${escHtml(stateText)}</span>
-                  <small>${escHtml(formatAnnouncementAudience(a.audience))} · ${escHtml(formatShortTime(a.created_at))}</small>
+                  <small>${escHtml(formatAnnouncementAudience(a.audience))} · ${escHtml(formatShortTime(a.created_at))} · Seen by ${Number(a.read_count || 0)}</small>
                 </div>
                 <strong>${escHtml(a.title)}</strong>
                 <p>${escHtml(a.body)}</p>
@@ -550,6 +702,10 @@ export function mountAnnouncementTicker({
   const onClick = (e) => {
     if (e.target.closest("[data-ticker-manage]")) {
       openManager();
+      return;
+    }
+    if (e.target.closest("[data-ticker-archive]")) {
+      openArchiveDrawer();
       return;
     }
     if (e.target.closest("[data-ticker-prev]")) {

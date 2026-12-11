@@ -4,21 +4,21 @@
 
 export const STANDARD_CLASSES = [
   "Pre-Nursery",
-  "Nursery 1",
-  "Nursery 2",
-  "Nursery 3",
-  "Primary 1",
-  "Primary 2",
-  "Primary 3",
-  "Primary 4",
-  "Primary 5",
-  "Primary 6",
-  "JS 1",
-  "JS 2",
-  "JS 3",
-  "SS 1",
-  "SS 2",
-  "SS 3",
+  "Nursery One",
+  "Nursery Two",
+  "Nursery Three",
+  "Primary One",
+  "Primary Two",
+  "Primary Three",
+  "Primary Four",
+  "Primary Five",
+  "Primary Six",
+  "JS1",
+  "JS2",
+  "JS3",
+  "SS1",
+  "SS2",
+  "SS3",
 ];
 
 /**
@@ -41,6 +41,12 @@ export function canonicalClassKey(rawName) {
     .trim();
 
   if (!s) return "";
+
+  // Normalize written-out level numbers to digits for duplicate detection.
+  // This makes "Nursery One" equivalent to legacy "Nursery 1", while
+  // section suffixes such as "Primary One A" remain distinct.
+  const numberWords = { one: "1", two: "2", three: "3", four: "4", five: "5", six: "6" };
+  s = s.replace(/\\b(one|two|three|four|five|six)\\b$/, (word) => numberWords[word]);
 
   if (/^pre[\s-]*nursery(?:\s+([a-z0-9]+))?$/.test(s)) {
     const m = s.match(/^pre[\s-]*nursery(?:\s+([a-z0-9]+))?$/);

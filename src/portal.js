@@ -3030,12 +3030,7 @@ $('deleteClassForm')?.addEventListener('submit',async e=>{
   if(!apiRes){
    const rpcRes=await db.rpc('schoolflow_delete_class',{p_class_id:classId,p_reassign_class_id:reassignClassId||null});
    if(rpcRes.error){
-    if(reassignClassId){
-     const {error:mvErr}=await db.from('students').update({class_id:reassignClassId}).eq('school_id',profile.school_id).eq('class_id',classId);
-     if(mvErr)throw mvErr;
-    }
-    const {error:delErr}=await db.from('classes').delete().eq('id',classId).eq('school_id',profile.school_id);
-    if(delErr)throw delErr;
+    throw new Error('Class deletion was stopped because the protected server-side deletion function is unavailable or rejected the request. No class or student records were deleted or reassigned. Please contact support; do not delete the class directly.');
    }
   }
   await loadStudents();
@@ -3075,14 +3070,7 @@ $('cleanDuplicateClassesBtn')?.addEventListener('click',async e=>{
    if(!rpcRes.error){
     removed=Number(rpcRes.data?.removed_duplicates||0);
    }else{
-    for(const group of classDuplicateGroups){
-     for(const dup of group.duplicates){
-      await db.from('students').update({class_id:group.keep.id}).eq('school_id',profile.school_id).eq('class_id',dup.id);
-      const {error:delErr}=await db.from('classes').delete().eq('id',dup.id).eq('school_id',profile.school_id);
-      if(delErr)throw delErr;
-      removed+=1;
-     }
-    }
+    throw new Error('Duplicate merging was stopped because the protected server-side merge function is unavailable or rejected the request. No classes or student records were changed. Please contact support; do not merge classes manually.');
    }
   }
   await loadStudents();

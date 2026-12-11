@@ -1108,4 +1108,47 @@ test("3-child parent API serves all 3 classes, binds transfer proofs to the exac
   assert.ok(migrationSql.includes("add column if not exists photo_url"), "Migration should add photo_url safely");
 });
 
+// ---------------------------------------------------------------------------
+// 11. Staging SQL Rollout Bundle & Migration Hygiene Verification
+// ---------------------------------------------------------------------------
+test("Staging SQL rollout bundle is additive, atomic, schema-reload enabled, and free of invalid membership column names", () => {
+  const bundlePath = path.resolve("supabase/reconciliation/staging_apply_20261209_20261210.sql");
+  assert.ok(fs.existsSync(bundlePath), "Expected consolidated Staging rollout bundle to exist");
+  const sql = fs.readFileSync(bundlePath, "utf8");
+  const lower = sql.toLowerCase();
+
+  assert.ok(sql.includes("BEGIN;") && sql.includes("COMMIT;"), "Rollout bundle should run atomically");
+  assert.ok(sql.includes("NOTIFY pgrst, 'reload schema';"), "Rollout bundle should reload PostgREST schema cache");
+  assert.ok(!lower.includes("drop table"), "Rollout bundle must never drop tables");
+  assert.ok(!lower.includes("truncate "), "Rollout bundle must never truncate tables");
+
+  for (const expectedObject of [
+    "public.school_meetings",
+    "public.school_announcements",
+    "logo_data_url",
+    "public.class_grade_weightings",
+    "public.school_subjects",
+    "public.class_subject_assignments",
+    "public.homework_submissions",
+    "public.announcement_reads",
+    "public.school_grading_scales",
+    "public.schoolflow_reverse_fee_payment",
+    "public.schoolflow_link_sibling_guardian",
+    "add column if not exists photo_url",
+  ]) {
+    assert.ok(lower.includes(expectedObject.toLowerCase()), `Rollout bundle missing ${expectedObject}`);
+  }
+
+  // Guard against the fixed bug in 20261209150000_school_branding_logo.sql (school_memberships uses role_key & status)
+  const brandingSql = fs.readFileSync(
+    path.resolve("supabase/migrations/20261209150000_school_branding_logo.sql"),
+    "utf8"
+  );
+  assert.ok(!brandingSql.includes("m.role IN"), "school_memberships must query role_key, not role");
+  assert.ok(!brandingSql.includes("m.active"), "school_memberships must query status = 'active', not active");
+  assert.ok(brandingSql.includes("m.role_key IN ('admin', 'head_teacher')"));
+  assert.ok(brandingSql.includes("m.status = 'active'"));
+});
+
+
 

@@ -54,8 +54,8 @@ BEGIN
     FROM public.school_memberships m
     WHERE m.user_id = v_uid
       AND m.school_id = p_school_id
-      AND m.role IN ('admin', 'head_teacher')
-      AND COALESCE(m.active, true) = true
+      AND m.role_key IN ('admin', 'head_teacher')
+      AND m.status = 'active'
   )
   INTO v_allowed;
 
@@ -78,5 +78,5 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.schoolflow_update_school_logo(uuid, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.schoolflow_update_school_logo(uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.schoolflow_update_school_logo(uuid, text) TO authenticated;

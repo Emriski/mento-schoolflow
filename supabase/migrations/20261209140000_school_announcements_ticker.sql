@@ -111,3 +111,6 @@ CREATE POLICY school_announcements_admin_delete
         AND p.role IN ('admin', 'head_teacher')
     )
   );
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.school_announcements TO authenticated;
+REVOKE ALL ON public.school_announcements FROM anon;

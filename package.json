@@ -6,8 +6,9 @@
     "dev": "npm run build && node server.mjs",
     "build": "node build.mjs",
     "start": "node server.mjs",
-    "lint": "node --check server.mjs build.mjs api/roadmap.js api/_lib/academics-board.js api/_lib/announcements.js api/_lib/fees-proof.js api/_lib/finance-reconciliation.js api/_lib/gemini.js src/academics-utils.js src/grading-scales.js src/grade-weightings.js src/announcement-ticker.js src/parent-family-utils.js src/portal.js src/parent.js tests/schoolflow.test.mjs",
-    "test": "node --test tests/schoolflow.test.mjs"
+    "lint": "node --check server.mjs build.mjs scripts/verify-staging-schema.mjs api/roadmap.js api/_lib/academics-board.js api/_lib/announcements.js api/_lib/fees-proof.js api/_lib/finance-reconciliation.js api/_lib/gemini.js src/academics-utils.js src/grading-scales.js src/grade-weightings.js src/announcement-ticker.js src/parent-family-utils.js src/portal.js src/parent.js tests/schoolflow.test.mjs",
+    "test": "node --test tests/schoolflow.test.mjs",
+    "db:verify-staging": "node scripts/verify-staging-schema.mjs"
   },
   "devDependencies": {
     "@supabase/supabase-js": "^2.57.0",

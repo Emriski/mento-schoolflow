@@ -135,5 +135,5 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.schoolflow_link_sibling_guardian(uuid, text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.schoolflow_link_sibling_guardian(uuid, text, text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.schoolflow_link_sibling_guardian(uuid, text, text, text) TO authenticated;

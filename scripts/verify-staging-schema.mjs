@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+// Read-only Staging Supabase schema verifier for SchoolFlow.
+// Checks whether all 20261209*–20261210* additive tables & columns exist in Staging
+// without modifying any data or requiring secret admin credentials.
+
+const STAGING_URL = (
+  process.env.SUPABASE_URL ||
+  process.env.VITE_SUPABASE_URL ||
+  "https://jzrxzbejnudzkhbjyxai.supabase.co"
+)
+  .trim()
+  .replace(/\/+$/, "");
+
+const STAGING_KEY = (
+  process.env.SUPABASE_ANON_KEY ||
+  process.env.VITE_SUPABASE_ANON_KEY ||
+  "sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o"
+).trim();
+
+const CHECKS = [
+  { label: "school_meetings", path: "/rest/v1/school_meetings?select=id&limit=0", migration: "20261209120000" },
+  { label: "school_announcements", path: "/rest/v1/school_announcements?select=id&limit=0", migration: "20261209140000" },
+  { label: "schools.logo_data_url", path: "/rest/v1/schools?select=id,logo_data_url&limit=0", migration: "20261209150000" },
+  { label: "class_grade_weightings", path: "/rest/v1/class_grade_weightings?select=id&limit=0", migration: "20261210120000" },
+  { label: "school_subjects", path: "/rest/v1/school_subjects?select=id&limit=0", migration: "20261210130000" },
+  { label: "class_subject_assignments", path: "/rest/v1/class_subject_assignments?select=id&limit=0", migration: "20261210130000" },
+  { label: "class_timetables.room", path: "/rest/v1/class_timetables?select=id,room,teacher_id&limit=0", migration: "20261210130000" },
+  { label: "homework_submissions", path: "/rest/v1/homework_submissions?select=id&limit=0", migration: "20261210130000" },
+  { label: "announcement_reads", path: "/rest/v1/announcement_reads?select=id&limit=0", migration: "20261210140000" },
+  { label: "school_grading_scales", path: "/rest/v1/school_grading_scales?select=id&limit=0", migration: "20261210140000" },
+  { label: "school_fee_payments.is_reversed", path: "/rest/v1/school_fee_payments?select=id,is_reversed&limit=0", migration: "20261210140000" },
+  { label: "students.photo_url", path: "/rest/v1/students?select=id,photo_url&limit=0", migration: "20261210150000" },
+];
+
+async function run() {
+  const headers = { apikey: STAGING_KEY, Accept: "application/json" };
+  let ready = 0;
+  let pending = 0;
+
+  console.log(`Checking SchoolFlow schema against ${STAGING_URL} ...\n`);
+  for (const check of CHECKS) {
+    try {
+      const res = await fetch(`${STAGING_URL}${check.path}`, { headers });
+      const text = await res.text();
+      const missingTable =
+        res.status === 404 ||
+        text.includes("PGRST205") ||
+        text.includes("Could not find the table");
+      const missingColumn =
+        res.status === 400 &&
+        (text.includes("42703") || text.includes("does not exist") || text.includes("Could not find the"));
+
+      if (missingTable || missingColumn) {
+        pending += 1;
+        console.log(`  [PENDING] ${check.label.padEnd(34)} (migration ${check.migration})`);
+      } else {
+        ready += 1;
+        console.log(`  [READY]   ${check.label.padEnd(34)} (HTTP ${res.status})`);
+      }
+    } catch (err) {
+      pending += 1;
+      console.log(`  [ERROR]   ${check.label.padEnd(34)} (${err?.message || err})`);
+    }
+  }
+
+  console.log(`\nSummary: ${ready}/${CHECKS.length} ready, ${pending} pending.`);
+  if (pending > 0) {
+    console.log(
+      "Run supabase/reconciliation/staging_apply_20261209_20261210.sql in the Staging Supabase SQL Editor (or run `supabase db push`), then re-run `npm run db:verify-staging`."
+    );
+  }
+}
+
+run();

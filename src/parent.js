@@ -357,9 +357,28 @@ async function load(){
  children=children.map(c=>({...c,class_name:classNameById.get(c.class_id)||c.class_name||''}));
  if(selectedChildId!=='all'&&!children.some(c=>c.id===selectedChildId))selectedChildId='all';
  try{
-  const payRes=await db.from('school_fee_payments').select('id,fee_record_id,student_id,amount,payment_method,reference,note,paid_at,is_reversed').eq('school_id',schoolId).in('student_id',ids).order('paid_at',{ascending:false}).limit(100);
-  if(!payRes.error&&Array.isArray(payRes.data))feePayments=payRes.data;
- }catch(_e){}
+  // school_fee_payments is keyed to school_fee_records; student ownership lives on the fee record.
+  // Resolve payment -> fee -> student here so the parent UI receives a safe, normalized shape.
+  const feeStudentById=new Map(fees.map(f=>[f.id,f.student_id]));
+  const feeRecordIds=[...feeStudentById.keys()];
+  if(feeRecordIds.length){
+   const payRes=await db.from('school_fee_payments')
+    .select('id,fee_record_id,amount,payment_method,reference,note,paid_at,status,reversed_at')
+    .eq('school_id',schoolId)
+    .in('fee_record_id',feeRecordIds)
+    .order('paid_at',{ascending:false})
+    .limit(100);
+   if(!payRes.error&&Array.isArray(payRes.data)){
+    feePayments=payRes.data.map(p=>({
+     ...p,
+     student_id:feeStudentById.get(p.fee_record_id)||null,
+     is_reversed:p.status==='reversed'||Boolean(p.reversed_at)
+    })).filter(p=>p.student_id);
+   }else if(payRes.error){
+    console.warn('[SchoolFlow] Parent payment history could not be loaded:',payRes.error.message);
+   }
+  }
+ }catch(_e){console.warn('[SchoolFlow] Parent payment history could not be loaded:',_e?.message||_e);}
  try{
   const aff=await db.from('student_affective_ratings').select('student_id,academic_year,term,punctuality,neatness,politeness,honesty,attentiveness,handwriting,sports,teacher_comment,principal_comment').eq('school_id',schoolId).in('student_id',ids);
   if(!aff.error&&Array.isArray(aff.data))affectiveRatings=aff.data;

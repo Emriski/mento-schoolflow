@@ -1811,12 +1811,13 @@ function syncAllClassDropdowns(){
  const assignableClasses=classes.filter(c=>!c.archived_at);
  const opts='<option value="">Choose a class</option>'+assignableClasses.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
  const allOpts='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
- const preserveSelect=(id,html,fallback='')=>{
+ const preserveSelect=(id,html,fallback='',allowArchived=false)=>{
   const el=$(id);
   if(!el)return;
   const prev=el.value;
   el.innerHTML=html;
-  if(prev&&assignableClasses.some(c=>c.id===prev))el.value=prev;
+  const selectable=allowArchived?classes:assignableClasses;
+  if(prev&&selectable.some(c=>c.id===prev))el.value=prev;
   else if(fallback)el.value=fallback;
  };
  const prevRegClass=$('registerClass')?.value||'';
@@ -1831,22 +1832,22 @@ function syncAllClassDropdowns(){
   $('classTeacher').innerHTML='<option value="">Unassigned</option>'+staff.filter(p=>p.role==='teacher').map(p=>'<option value="'+esc(p.id)+'">'+esc(p.full_name)+'</option>').join('');
   if(prevT)$('classTeacher').value=prevT;
  }
- preserveSelect('reportClass','<option value="">All accessible classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''));
- preserveSelect('attendanceHistoryClass',allOpts);
- preserveSelect('directoryClass',allOpts);
- preserveSelect('mapClassFilter',allOpts);
+ preserveSelect('reportClass','<option value="">All accessible classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''),'',true);
+ preserveSelect('attendanceHistoryClass',allOpts,'',true);
+ preserveSelect('directoryClass',allOpts,'',true);
+ preserveSelect('mapClassFilter',allOpts,'',true);
  preserveSelect('studentCsvDefaultClass','<option value="">Require class_name in CSV</option>'+classes.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''));
  if($('acadClassSelect')){
   const prevAcad=$('acadClassSelect').value;
   $('acadClassSelect').innerHTML=opts;
-  if(prevAcad&&classes.some(c=>c.id===prevAcad))$('acadClassSelect').value=prevAcad;
-  else if(classes.length)$('acadClassSelect').value=classes[0].id;
+  if(prevAcad&&assignableClasses.some(c=>c.id===prevAcad))$('acadClassSelect').value=prevAcad;
+  else if(assignableClasses.length)$('acadClassSelect').value=assignableClasses[0].id;
  }
  if($('resultClass')){
   const prevRes=$('resultClass').value;
   $('resultClass').innerHTML=opts;
-  if(prevRes&&classes.some(c=>c.id===prevRes))$('resultClass').value=prevRes;
-  else if(classes.length)$('resultClass').value=classes[0].id;
+  if(prevRes&&assignableClasses.some(c=>c.id===prevRes))$('resultClass').value=prevRes;
+  else if(assignableClasses.length)$('resultClass').value=assignableClasses[0].id;
  }
  if($('histAttClass')){
   const prevHistCls=$('histAttClass').value;

@@ -39,6 +39,45 @@ CREATE INDEX IF NOT EXISTS idx_school_announcements_school_expiry
 
 ALTER TABLE public.school_announcements ENABLE ROW LEVEL SECURITY;
 
+-- Keep this helper local to announcements so we do not silently change
+-- authorization behavior for unrelated SchoolFlow tables and RPCs.
+CREATE OR REPLACE FUNCTION private.schoolflow_announcement_has_role(p_school_id uuid, p_roles text[])
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $function$
+  SELECT (SELECT auth.uid()) IS NOT NULL
+    AND (
+      EXISTS (
+        SELECT 1 FROM public.school_memberships sm
+        WHERE sm.school_id = p_school_id
+          AND sm.user_id = (SELECT auth.uid())
+          AND sm.status = 'active'
+          AND sm.role_key = ANY(p_roles)
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.profiles p
+        WHERE p.id = (SELECT auth.uid())
+          AND p.school_id = p_school_id
+          AND p.role = ANY(p_roles)
+      )
+      OR (
+        'admin' = ANY(p_roles)
+        AND EXISTS (
+          SELECT 1 FROM public.schools s
+          WHERE s.id = p_school_id
+            AND private.schoolflow_is_organization_admin(s.organization_id)
+        )
+      )
+    );
+$function$;
+
+REVOKE ALL ON FUNCTION private.schoolflow_announcement_has_role(uuid, text[]) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.schoolflow_announcement_has_role(uuid, text[]) TO authenticated;
+
+
 DROP POLICY IF EXISTS school_announcements_staff_select ON public.school_announcements;
 DROP POLICY IF EXISTS school_announcements_parent_select ON public.school_announcements;
 DROP POLICY IF EXISTS school_announcements_admin_insert ON public.school_announcements;
@@ -52,12 +91,12 @@ CREATE POLICY school_announcements_staff_select
   USING (
     private.schoolflow_subscription_access_allowed(school_id)
     AND (
-      private.schoolflow_has_school_role(school_id, ARRAY['admin','head_teacher']::text[])
+      private.schoolflow_announcement_has_role(school_id, ARRAY['admin','head_teacher']::text[])
       OR (
         active = true
         AND (expires_at IS NULL OR expires_at > now())
         AND audience IN ('all','staff')
-        AND private.schoolflow_has_school_role(school_id, ARRAY['teacher']::text[])
+        AND private.schoolflow_announcement_has_role(school_id, ARRAY['teacher']::text[])
       )
     )
   );
@@ -86,7 +125,7 @@ CREATE POLICY school_announcements_admin_insert
   WITH CHECK (
     created_by = (SELECT auth.uid())
     AND private.schoolflow_subscription_access_allowed(school_id)
-    AND private.schoolflow_has_school_role(school_id, ARRAY['admin','head_teacher']::text[])
+    AND private.schoolflow_announcement_has_role(school_id, ARRAY['admin','head_teacher']::text[])
   );
 
 CREATE POLICY school_announcements_admin_update
@@ -95,11 +134,11 @@ CREATE POLICY school_announcements_admin_update
   TO authenticated
   USING (
     private.schoolflow_subscription_access_allowed(school_id)
-    AND private.schoolflow_has_school_role(school_id, ARRAY['admin','head_teacher']::text[])
+    AND private.schoolflow_announcement_has_role(school_id, ARRAY['admin','head_teacher']::text[])
   )
   WITH CHECK (
     private.schoolflow_subscription_access_allowed(school_id)
-    AND private.schoolflow_has_school_role(school_id, ARRAY['admin','head_teacher']::text[])
+    AND private.schoolflow_announcement_has_role(school_id, ARRAY['admin','head_teacher']::text[])
   );
 
 CREATE POLICY school_announcements_admin_delete
@@ -108,7 +147,7 @@ CREATE POLICY school_announcements_admin_delete
   TO authenticated
   USING (
     private.schoolflow_subscription_access_allowed(school_id)
-    AND private.schoolflow_has_school_role(school_id, ARRAY['admin','head_teacher']::text[])
+    AND private.schoolflow_announcement_has_role(school_id, ARRAY['admin','head_teacher']::text[])
   );
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.school_announcements TO authenticated;

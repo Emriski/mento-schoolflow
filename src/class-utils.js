@@ -46,7 +46,7 @@ export function canonicalClassKey(rawName) {
   // This makes "Nursery One" equivalent to legacy "Nursery 1", while
   // section suffixes such as "Primary One A" remain distinct.
   const numberWords = { one: "1", two: "2", three: "3", four: "4", five: "5", six: "6" };
-  s = s.replace(/\\b(one|two|three|four|five|six)\\b$/, (word) => numberWords[word]);
+  s = s.replace(/\b(one|two|three|four|five|six)\b$/, (word) => numberWords[word]);
 
   if (/^pre[\s-]*nursery(?:\s+([a-z0-9]+))?$/.test(s)) {
     const m = s.match(/^pre[\s-]*nursery(?:\s+([a-z0-9]+))?$/);

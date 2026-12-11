@@ -1810,7 +1810,7 @@ async function manageClassViaApi(payload){
 function syncAllClassDropdowns(){
  const assignableClasses=classes.filter(c=>!c.archived_at);
  const opts='<option value="">Choose a class</option>'+assignableClasses.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
- const allOpts='<option value="">All classes</option>'+assignableClasses.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+ const allOpts='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
  const preserveSelect=(id,html,fallback='')=>{
   const el=$(id);
   if(!el)return;

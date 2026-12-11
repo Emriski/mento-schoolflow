@@ -1835,7 +1835,7 @@ function syncAllClassDropdowns(){
  preserveSelect('attendanceHistoryClass',allOpts);
  preserveSelect('directoryClass',allOpts);
  preserveSelect('mapClassFilter',allOpts);
- preserveSelect('studentCsvDefaultClass','<option value="">Require class_name in CSV</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''));
+ preserveSelect('studentCsvDefaultClass','<option value="">Require class_name in CSV</option>'+classes.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''));
  if($('acadClassSelect')){
   const prevAcad=$('acadClassSelect').value;
   $('acadClassSelect').innerHTML=opts;
@@ -1861,7 +1861,7 @@ function syncAllClassDropdowns(){
  }
  if($('bulkFeeClass')){
   const prevBulkClass=$('bulkFeeClass').value;
-  $('bulkFeeClass').innerHTML='<option value="all">All active classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+  $('bulkFeeClass').innerHTML='<option value="all">All active classes</option>'+classes.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
   if(prevBulkClass&&(prevBulkClass==='all'||classes.some(c=>c.id===prevBulkClass)))$('bulkFeeClass').value=prevBulkClass;
   if(typeof updateBulkFeePreview==='function')updateBulkFeePreview();
  }
@@ -2389,7 +2389,7 @@ async function loadAdmissions(){
  if(!profile)return;
  const canReview=['admin','head_teacher'].includes(profile.role);
  $('admissionForm').classList.toggle('hidden',profile.role!=='admin');
- $('admissionClass').innerHTML='<option value="">Choose a class</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+ $('admissionClass').innerHTML='<option value="">Choose a class</option>'+classes.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
  if(canReview)await loadGuardians();
  else guardians=[];
  renderAdmissions();
@@ -6131,7 +6131,7 @@ function populateQuickAddStudents(){
 }
 
 function populateQuickAddOptions(){
- const classOpts='<option value="">Choose a class</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+ const classOpts='<option value="">Choose a class</option>'+classes.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
  const stuClass=$('qaStudentClass');
  if(stuClass){
   const prev=stuClass.value;
@@ -8532,7 +8532,7 @@ function syncPromoteDestinationOptions(preferred=''){
  const keep=preferred||toSel.value;
  const otherClasses=classes.filter(c=>c.id!==fromId);
  toSel.innerHTML='<option value="">Choose destination class or graduation</option>'
-  +otherClasses.map(c=>'<option value="'+esc(c.id)+'">Move to '+esc(c.name)+'</option>').join('')
+  +otherClasses.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">Move to '+esc(c.name)+'</option>').join('')
   +'<option value="__graduate__">Graduate &amp; archive students (keep all history)</option>';
  if(keep&&(keep==='__graduate__'||otherClasses.some(c=>c.id===keep)))toSel.value=keep;
  updateClassPromotionPreview();

@@ -23,6 +23,8 @@ ALTER TABLE public.school_announcements
 
 ALTER TABLE public.school_announcements
   DROP CONSTRAINT IF EXISTS school_announcements_body_check;
+ALTER TABLE public.school_announcements
+  DROP CONSTRAINT IF EXISTS school_announcements_body_length_check;
 
 ALTER TABLE public.school_announcements
   ADD CONSTRAINT school_announcements_body_length_check

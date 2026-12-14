@@ -12,6 +12,7 @@
     { "source": "/api/school/branding", "destination": "/api/roadmap?route=school-branding" },
     { "source": "/api/classes/manage", "destination": "/api/roadmap?route=classes-manage" },
     { "source": "/api/finance/reconciliation", "destination": "/api/roadmap?route=finance-reconcile" },
+    { "source": "/api/finance/discounts", "destination": "/api/roadmap?route=finance-discounts" },
     { "source": "/api/ai/academic", "destination": "/api/roadmap?route=ai-academic" }
   ],
   "headers": [

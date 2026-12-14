@@ -10,6 +10,8 @@ import { renderParentChildInsightsHtml } from "./analytics-centre.js";
 import { renderMiniStripHtml } from "./analytics-charts.js";
 import { formatCurrency } from "./currency.js";
 import { applySchoolBrandLogo, fetchSchoolBrandLogo } from "./school-media.js";
+import { buildFeePaymentReceiptModel } from "./finance-export-utils.js";
+import { downloadFeePaymentReceiptPdf } from "./finance-pdf-export.js";
 import {
  formatWeightingSummary,
  normalizeGradeWeighting,
@@ -1525,7 +1527,7 @@ function renderParentFeesSection(){
      +'<td data-label="Method">'+esc(formatPaymentMethodLabel(p.payment_method))+(p.reference?'<br><small class="sf-mono muted">'+esc(p.reference)+'</small>':'')+'</td>'
      +'<td data-label="Amount" class="sf-num"><strong>'+money(p.amount)+'</strong></td>'
      +'<td data-label="Status"><span class="fee-status fee-'+(reversed?'unpaid':'paid')+'">'+(reversed?'Reversed':'Confirmed')+'</span></td>'
-     +'<td data-label="Receipt">'+(!reversed?'<button type="button" class="secondary btn-sm" data-parent-print-payment="'+esc(p.id)+'">Print receipt</button>':'<span class="muted">Voided</span>')+'</td>'
+     +'<td data-label="Receipt">'+(!reversed?'<div class="sf-row-actions"><button type="button" class="secondary btn-sm" data-parent-download-payment-pdf="'+esc(p.id)+'">Download PDF</button><button type="button" class="secondary btn-sm" data-parent-print-payment="'+esc(p.id)+'">Print</button></div>':'<span class="muted">Voided</span>')+'</td>'
      +'</tr>';
    }).join('')
    +'</tbody></table></div></div>')
@@ -1810,6 +1812,30 @@ $('fees')?.addEventListener('click',async e=>{
    message(err.message||'Could not submit transfer proof.','error');
   }finally{
    confirmPayBtn.disabled=false;
+  }
+  return;
+ }
+ const pdfPayBtn=e.target.closest('[data-parent-download-payment-pdf]');
+ if(pdfPayBtn){
+  const pay=feePayments.find(p=>String(p.id)===String(pdfPayBtn.dataset.parentDownloadPaymentPdf));
+  if(!pay)return;
+  const rec=fees.find(f=>f.id===pay.fee_record_id)||null;
+  const stu=children.find(c=>c.id===pay.student_id)||null;
+  const clsName=childClassLabel(stu);
+  const schoolName=parentSchools.find(s=>s.school_id===schoolId)?.school_name||'SchoolFlow School';
+  const model=buildFeePaymentReceiptModel({
+   payment:pay,
+   feeRecord:rec,
+   student:stu,
+   classObj:clsName?{name:clsName}:null,
+   schoolName,
+   currencyCode:schoolCurrency||'NGN',
+  });
+  try{
+   downloadFeePaymentReceiptPdf(model);
+   message('PDF receipt '+model.receiptNo+' downloaded.','success');
+  }catch(err){
+   message(err.message||'Could not generate PDF receipt.','error');
   }
   return;
  }

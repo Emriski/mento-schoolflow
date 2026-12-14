@@ -13922,4 +13922,716 @@ body.sf-call-open {
   }
 }
 
+/* ==========================================================================
+   Financial Dashboard — Recharts Fee Collection Breakdown & Export Controls
+   ========================================================================== */
+
+.sf-finance-charts-shell {
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: var(--sf-surface, #ffffff);
+}
+
+.sf-finance-charts-empty {
+  padding: 14px 4px;
+}
+
+.sf-finance-charts-empty strong {
+  display: block;
+  font-size: 15px;
+  color: #0f172a;
+  margin-bottom: 4px;
+}
+
+.sf-finance-charts-empty p {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.sf-finance-charts-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.sf-finance-charts-header h3 {
+  margin: 0;
+  font-size: 16px;
+  color: #0f172a;
+}
+
+.sf-finance-charts-header p {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.sf-export-btn-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sf-finance-charts-grid {
+  display: grid;
+  grid-template-columns: minmax(270px, 0.92fr) minmax(320px, 1.38fr);
+  gap: 16px;
+}
+
+.sf-finance-chart-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: #f8fafc;
+  min-width: 0;
+}
+
+.sf-chart-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.sf-chart-card-head h4 {
+  margin: 0;
+  font-size: 14.5px;
+  color: #0f172a;
+}
+
+.sf-chart-card-head span {
+  display: block;
+  font-size: 12.5px;
+  margin-top: 2px;
+}
+
+.sf-chart-rate-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid #bbf7d0;
+  background: #ecfdf5;
+  color: #047857;
+  font-size: 13.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-chart-donut-wrap {
+  position: relative;
+  width: 100%;
+  min-height: 220px;
+}
+
+.sf-chart-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-chart-donut-center span {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #64748b;
+}
+
+.sf-chart-donut-center strong {
+  font-size: 18px;
+  color: #0f172a;
+  line-height: 1.2;
+}
+
+.sf-chart-donut-center small {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.sf-chart-status-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sf-border, #e2e8f0);
+}
+
+.sf-chart-balance-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-chart-balance-pair span {
+  display: block;
+  font-size: 11.5px;
+  color: #64748b;
+  margin-bottom: 2px;
+}
+
+.sf-chart-balance-pair strong {
+  font-size: 13.5px;
+  color: #0f172a;
+}
+
+.sf-chart-balance-pair strong.is-good {
+  color: #047857;
+}
+
+.sf-chart-balance-pair strong.is-warn {
+  color: #b45309;
+}
+
+.sf-chart-legend-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sf-chart-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: #ffffff;
+  font-size: 12px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-chart-legend-item strong {
+  margin-left: auto;
+  color: #0f172a;
+}
+
+.sf-chart-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: #ffffff;
+  gap: 2px;
+}
+
+.sf-chart-mode-tabs button {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.sf-chart-mode-tabs button:hover {
+  color: #0f172a;
+}
+
+.sf-chart-mode-tabs button.is-active {
+  background: #1e3a8a;
+  color: #ffffff;
+}
+
+.sf-chart-bar-wrap {
+  width: 100%;
+  min-height: 270px;
+}
+
+.sf-chart-no-series {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+  text-align: center;
+}
+
+.sf-recharts-tooltip {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.1);
+  font-size: 12.5px;
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-recharts-tooltip-title {
+  font-weight: 700;
+  margin-bottom: 6px;
+  color: #0f172a;
+}
+
+.sf-recharts-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.5;
+}
+
+.sf-recharts-tooltip-row strong {
+  margin-left: auto;
+  padding-left: 8px;
+}
+
+.sf-recharts-tooltip-sub {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #e2e8f0;
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.sf-recharts-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.sf-finance-trend-card {
+  margin-top: 14px;
+}
+
+.sf-trend-metrics-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 14px;
+  padding: 10px 0 12px;
+  border-top: 1px solid var(--sf-border, #e2e8f0);
+  border-bottom: 1px solid var(--sf-border, #e2e8f0);
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-trend-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sf-trend-metric span {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.sf-trend-metric strong {
+  font-size: 14px;
+  color: #0f172a;
+}
+
+.sf-trend-metric strong.is-good {
+  color: #047857;
+}
+
+.sf-trend-metric strong.is-warn {
+  color: #b45309;
+}
+
+.sf-chart-trend-wrap {
+  width: 100%;
+  min-height: 275px;
+  padding-top: 6px;
+}
+
+@media (max-width: 900px) {
+  .sf-finance-charts-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sf-trend-metrics-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .sf-finance-charts-shell {
+    padding: 14px;
+  }
+
+  .sf-chart-legend-list,
+  .sf-chart-balance-pair,
+  .sf-trend-metrics-strip {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Fee Waivers & Scholarships Modal ────────────────────────────────────── */
+.sf-discount-modal {
+  max-width: 680px;
+  width: min(680px, calc(100vw - 24px));
+}
+
+.sf-discount-body {
+  padding: 18px 22px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-height: calc(100vh - 130px);
+  overflow-y: auto;
+}
+
+.sf-discount-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sf-discount-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.sf-discount-mode-seg {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.sf-discount-presets {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+}
+
+.sf-discount-presets-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  letter-spacing: 0.02em;
+}
+
+.sf-discount-preset-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sf-discount-preview {
+  border-radius: 12px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  padding: 14px 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-discount-preview.is-valid {
+  border-color: #99f6e4;
+  background: #f0fdfa;
+}
+
+.sf-discount-preview.is-warning {
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.sf-discount-preview-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.sf-discount-preview-head strong {
+  font-size: 13.5px;
+  color: #0f172a;
+}
+
+.sf-discount-preview-head span {
+  font-size: 12px;
+  color: #475569;
+}
+
+.sf-discount-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.sf-discount-preview-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sf-discount-preview-cell span {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.sf-discount-preview-cell strong {
+  font-size: 14.5px;
+  color: #0f172a;
+}
+
+.sf-discount-preview-cell.is-deduction strong {
+  color: #0f766e;
+}
+
+.sf-discount-preview-cell.is-balance strong {
+  color: #1e3a8a;
+}
+
+.sf-discount-preview-error {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: #b91c1c;
+  font-weight: 500;
+}
+
+.sf-discount-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.sf-discount-history-section {
+  border-top: 1px solid #e2e8f0;
+  padding-top: 14px;
+}
+
+.sf-discount-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.sf-discount-history-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+}
+
+.sf-discount-history-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sf-discount-history-meta strong {
+  font-size: 13.5px;
+  color: #0f172a;
+}
+
+.sf-discount-history-meta small {
+  font-size: 12px;
+  color: #64748b;
+  line-height: 1.4;
+}
+
+.sf-discount-history-amount {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-discount-history-amount strong {
+  display: block;
+  font-size: 13.5px;
+  color: #0f766e;
+}
+
+.sf-discount-history-amount small {
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+@media (max-width: 640px) {
+  .sf-discount-grid,
+  .sf-discount-preview-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sf-discount-body {
+    padding: 14px 16px 18px;
+  }
+
+  .sf-discount-actions {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+}
+
+/* ── School Fee Payments Advanced Filter Toolbar ─────────────────────────── */
+.sf-pay-filter-bar {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sf-pay-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.sf-pay-filter-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.sf-pay-preset-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: 8px;
+  background: #edf2f7;
+}
+
+.sf-pay-preset-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #475569;
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 6px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sf-pay-preset-btn:hover {
+  color: #0f172a;
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.sf-pay-preset-btn:focus-visible {
+  outline: 2px solid #0f766e;
+  outline-offset: 2px;
+}
+
+.sf-pay-preset-btn.is-active {
+  background: #ffffff;
+  color: #0f172a;
+  font-weight: 600;
+  border-color: #cbd5e1;
+}
+
+.sf-pay-filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.sf-pay-filter-meta {
+  font-size: 12.5px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-pay-filter-meta.is-error {
+  color: #b91c1c;
+  font-weight: 500;
+}
+
+.sf-pay-empty-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 16px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.sf-pay-empty-filter p {
+  margin: 0;
+  font-size: 13.5px;
+  color: #475569;
+}
+
+@media (max-width: 900px) {
+  .sf-pay-filter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .sf-pay-filter-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sf-pay-preset-btn {
+    min-height: 40px;
+    padding: 8px 12px;
+  }
+
+  .sf-pay-filter-actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+.sf-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+
+
 

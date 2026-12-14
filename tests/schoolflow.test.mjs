@@ -41,6 +41,22 @@ import {
   buildAttendanceAlerts,
   buildAcademicUpdates,
 } from "../src/parent-family-utils.js";
+import {
+  normalizeFeePaymentExportRows,
+  buildFeePaymentsCsv,
+  computeFeeCollectionStats,
+  sanitizeCsvCell,
+  filterFeePayments,
+  extractDistinctTerms,
+  computeDateRangePreset,
+  buildFeePaymentReceiptModel,
+} from "../src/finance-export-utils.js";
+import {
+  calculateFeeDiscount,
+  appendDiscountAuditNote,
+  getDiscountTypeLabel,
+} from "../src/finance-discount-utils.js";
+import { handleFinanceDiscountsRequest } from "../api/_lib/finance-discounts.js";
 
 // ---------------------------------------------------------------------------
 // Test helpers: lightweight mock HTTP req/res + scoped global.fetch stub
@@ -1149,6 +1165,687 @@ test("Staging SQL rollout bundle is additive, atomic, schema-reload enabled, and
   assert.ok(brandingSql.includes("m.role_key IN ('admin', 'head_teacher')"));
   assert.ok(brandingSql.includes("m.status = 'active'"));
 });
+
+// ---------------------------------------------------------------------------
+// 12. Fee Payments CSV/PDF Export Utilities & Recharts Collection Statistics
+// ---------------------------------------------------------------------------
+test("fee payment export utilities normalize rows, prevent CSV formula injection, and compute accurate Recharts collection stats", () => {
+  const classes = [
+    { id: "cls-1", name: "Primary 5" },
+    { id: "cls-2", name: "JS 2A" },
+  ];
+  const students = [
+    { id: "stu-1", full_name: "Adaeze Okafor", student_code: "ST-101", class_id: "cls-1" },
+    { id: "stu-2", full_name: "=SUM(A1:A5) Malicious", student_code: "ST-102", class_id: "cls-2" },
+    { id: "stu-3", full_name: "Ibrahim Musa", student_code: "ST-103", class_id: "cls-2" },
+  ];
+  const feeRecords = [
+    { id: "fee-1", student_id: "stu-1", academic_year: "2026/2027", term: "First Term", amount_due: 150000, amount_paid: 150000 },
+    { id: "fee-2", student_id: "stu-2", academic_year: "2026/2027", term: "First Term", amount_due: 200000, amount_paid: 100000 },
+    { id: "fee-3", student_id: "stu-3", academic_year: "2026/2027", term: "First Term", amount_due: 200000, amount_paid: 0 },
+  ];
+  const payments = [
+    { id: "pay-1", fee_record_id: "fee-1", amount: 150000, paid_at: "2026-09-12T10:00:00Z", payment_method: "bank_transfer", reference: "NIP-001", status: "posted", is_reversed: false, note: "Full tuition" },
+    { id: "pay-2", fee_record_id: "fee-2", amount: 100000, paid_at: "2026-10-03T11:30:00Z", payment_method: "pos", reference: "POS-204", status: "posted", is_reversed: false, note: "+cmd('calc')" },
+    { id: "pay-3", fee_record_id: "fee-2", amount: 50000, paid_at: "2026-10-04T09:00:00Z", payment_method: "cash", reference: "CSH-99", status: "reversed", is_reversed: true, reversal_reason: "Duplicate entry posted twice" },
+  ];
+
+  // 1. Normalization joins student/class/term and excludes reversed payment from netCollected
+  const { rows, summary } = normalizeFeePaymentExportRows({
+    payments,
+    feeRecords,
+    students,
+    classes,
+    currencyCode: "NGN",
+  });
+  assert.equal(rows.length, 3);
+  assert.equal(summary.totalCount, 3);
+  assert.equal(summary.postedCount, 2);
+  assert.equal(summary.reversedCount, 1);
+  assert.equal(summary.netCollected, 250000);
+  assert.equal(summary.totalReversed, 50000);
+  assert.equal(rows[0].className, "Primary 5");
+  assert.equal(rows[0].methodLabel, "Bank Transfer");
+  assert.equal(rows[2].status, "Reversed");
+  assert.ok(rows[2].note.includes("Duplicate entry posted twice"));
+
+  // 2. CSV builder adds UTF-8 BOM, headers, and neutralizes spreadsheet formula injection
+  assert.equal(sanitizeCsvCell("=1+1"), "\"'=1+1\"");
+  assert.equal(sanitizeCsvCell("+cmd"), "\"'+cmd\"");
+  assert.equal(sanitizeCsvCell("-100"), "\"'-100\"");
+  assert.equal(sanitizeCsvCell("@evil"), "\"'@evil\"");
+
+  const csv = buildFeePaymentsCsv({ rows, currencyCode: "NGN" });
+  assert.ok(csv.startsWith("\uFEFF\"Date\",\"Student\""), "CSV must include UTF-8 BOM and header row");
+  assert.ok(csv.includes("\"'=SUM(A1:A5) Malicious\""), "Formula-like student name must be neutralized");
+  assert.ok(csv.includes("\"'+cmd('calc')\""), "Formula-like note must be neutralized");
+  assert.ok(csv.includes("\"150000.00\""));
+  assert.ok(csv.includes("\"Reversed\""));
+
+  // 3. Recharts collection statistics accurately aggregate billed, collected, outstanding, channels, classes, and months
+  const stats = computeFeeCollectionStats({ feeRecords, payments, students, classes });
+  assert.equal(stats.hasData, true);
+  assert.equal(stats.totalBilled, 550000);
+  assert.equal(stats.totalCollected, 250000);
+  assert.equal(stats.totalOutstanding, 300000);
+  assert.equal(stats.collectionRatePct, 45.5);
+  assert.equal(stats.postedReceipts, 2);
+  assert.equal(stats.reversedCount, 1);
+  assert.equal(stats.reversedAmount, 50000);
+  assert.deepEqual(
+    stats.statusCounts.map((s) => [s.key, s.count]),
+    [["paid", 1], ["part", 1], ["unpaid", 1]]
+  );
+  // Reversed cash payment excluded from channel breakdown
+  assert.deepEqual(
+    stats.byChannel.map((c) => [c.name, c.amount]),
+    [["Bank Transfer", 150000], ["POS", 100000]]
+  );
+  assert.equal(stats.byClass.length, 2);
+  assert.equal(stats.byMonth.length, 2);
+  assert.equal(stats.byMonth[0].name, "Sep 26");
+  assert.equal(stats.byMonth[1].name, "Oct 26");
+
+  // 4. Empty state returns hasData: false with zero invented metrics
+  const emptyStats = computeFeeCollectionStats({ feeRecords: [], payments: [], students: [], classes: [] });
+  assert.equal(emptyStats.hasData, false);
+  assert.equal(emptyStats.totalBilled, 0);
+  assert.equal(emptyStats.collectionRatePct, 0);
+
+  // 5. Verify portal.html exposes Recharts containers and CSV/PDF export buttons with zero duplicate IDs
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  for (const id of [
+    "financeCollectionChartRoot",
+    "financeFeesChartRoot",
+    "exportFeePaymentsCsvBtn",
+    "exportFeePaymentsPdfBtn",
+    "exportFinanceFeePaymentsCsvBtn",
+    "exportFinanceFeePaymentsPdfBtn",
+    "exportReconciliationCsvBtn",
+    "exportReconciliationPdfBtn",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `portal.html missing required element #${id}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 13. Fee Waivers & Scholarships Discount Modal — Calculation, API Auth, Isolation & Hygiene
+// ---------------------------------------------------------------------------
+test("fee discount utilities validate bounds accurately and API enforces staff RBAC, school isolation, and persistence", async () => {
+  // 1. Fixed amount waiver on partially paid bill
+  const fixed = calculateFeeDiscount({
+    amountDue: 150000,
+    amountPaid: 50000,
+    calcMode: "fixed",
+    discountValue: 30000,
+    discountType: "scholarship",
+    reason: "Academic excellence scholarship approved by Principal",
+  });
+  assert.equal(fixed.ok, true);
+  assert.equal(fixed.preview.discountAmount, 30000);
+  assert.equal(fixed.preview.newAmountDue, 120000);
+  assert.equal(fixed.preview.newBalance, 70000);
+  assert.equal(fixed.preview.newPaymentStatus, "part_payment");
+  assert.equal(getDiscountTypeLabel("scholarship"), "Scholarship");
+
+  // 2. Percentage scholarship & 100% full waiver on partially paid bill (applied to remaining balance)
+  const pct25 = calculateFeeDiscount({
+    amountDue: 200000,
+    amountPaid: 40000,
+    calcMode: "percent",
+    discountValue: 25,
+    discountType: "sibling_discount",
+    reason: "Three siblings enrolled this term",
+  });
+  assert.equal(pct25.ok, true);
+  assert.equal(pct25.preview.currentBalance, 160000);
+  assert.equal(pct25.preview.discountAmount, 40000);
+  assert.equal(pct25.preview.newAmountDue, 160000);
+  assert.equal(pct25.preview.newBalance, 120000);
+
+  const fullWaiver = calculateFeeDiscount({
+    amountDue: 120000,
+    amountPaid: 20000,
+    calcMode: "percent",
+    discountValue: 100,
+    discountType: "fee_waiver",
+    reason: "Full humanitarian tuition waiver approved by board",
+  });
+  assert.equal(fullWaiver.ok, true);
+  assert.equal(fullWaiver.preview.discountAmount, 100000);
+  assert.equal(fullWaiver.preview.newAmountDue, 20000);
+  assert.equal(fullWaiver.preview.newBalance, 0);
+  assert.equal(fullWaiver.preview.newPaymentStatus, "paid");
+
+  // 3. Guardrails: reject excessive discount, > 100%, settled bill, short reason
+  assert.equal(
+    calculateFeeDiscount({
+      amountDue: 100000,
+      amountPaid: 60000,
+      calcMode: "fixed",
+      discountValue: 50000,
+      discountType: "fee_waiver",
+      reason: "Too big waiver",
+    }).ok,
+    false
+  );
+  assert.equal(
+    calculateFeeDiscount({
+      amountDue: 100000,
+      amountPaid: 0,
+      calcMode: "percent",
+      discountValue: 110,
+      discountType: "scholarship",
+      reason: "Invalid percentage over 100",
+    }).ok,
+    false
+  );
+  assert.equal(
+    calculateFeeDiscount({
+      amountDue: 100000,
+      amountPaid: 100000,
+      calcMode: "fixed",
+      discountValue: 5000,
+      discountType: "bursary",
+      reason: "Already paid bill",
+    }).ok,
+    false
+  );
+  assert.equal(
+    calculateFeeDiscount({
+      amountDue: 100000,
+      amountPaid: 0,
+      calcMode: "fixed",
+      discountValue: 5000,
+      discountType: "bursary",
+      reason: "Hi",
+    }).ok,
+    false
+  );
+
+  // 4. Structured audit note helper appends cleanly
+  const note = appendDiscountAuditNote("First Term tuition", {
+    discountLabel: "Scholarship",
+    discountAmount: 25000,
+    calcMode: "percent",
+    discountValue: 25,
+    reason: "Merit award",
+  });
+  assert.ok(note.includes("First Term tuition"));
+  assert.ok(note.includes("[Scholarship (25%): -₦25,000 — Merit award]"));
+
+  // 5. API authorization: unauthenticated -> 401
+  const unauthRes = makeRes();
+  await handleFinanceDiscountsRequest(makeReq({ method: "POST", url: "/api/finance/discounts", token: "" }), unauthRes);
+  assert.equal(unauthRes.out.statusCode, 401);
+
+  const schoolId = "33333333-3333-4333-8333-333333333333";
+  const otherSchoolId = "44444444-4444-4444-8444-444444444444";
+  const feeId = "f9999999-9999-4999-8999-999999999999";
+  const foreignFeeId = "f8888888-8888-4888-8888-888888888888";
+  const studentId = "a9999999-9999-4999-8999-999999999999";
+
+  // 6. Parent account -> 403 Forbidden
+  await withMockFetch(
+    createAuthMockFetch({
+      userId: "u-parent-disc",
+      schoolId,
+      portal: "parent",
+      role: "parent",
+      studentIds: [studentId],
+    }),
+    async () => {
+      const parentRes = makeRes();
+      await handleFinanceDiscountsRequest(
+        makeReq({
+          method: "POST",
+          url: "/api/finance/discounts",
+          headers: { "x-schoolflow-school-id": schoolId },
+          body: { feeRecordId: feeId, discountType: "scholarship", calcMode: "fixed", discountValue: 10000, reason: "Parent attempt" },
+        }),
+        parentRes
+      );
+      assert.equal(parentRes.out.statusCode, 403);
+    }
+  );
+
+  // 7. Teacher without finance.fees.record permission -> 403 Forbidden
+  await withMockFetch(
+    createAuthMockFetch({
+      userId: "u-teacher-no-fin",
+      schoolId,
+      portal: "staff",
+      role: "teacher",
+      extraHandler: async (url) => {
+        if (url.includes("/rest/v1/school_finance_permissions")) return jsonResponse([]);
+        return null;
+      },
+    }),
+    async () => {
+      const teacherRes = makeRes();
+      await handleFinanceDiscountsRequest(
+        makeReq({
+          method: "POST",
+          url: "/api/finance/discounts",
+          headers: { "x-schoolflow-school-id": schoolId },
+          body: { feeRecordId: feeId, discountType: "scholarship", calcMode: "fixed", discountValue: 10000, reason: "Unauthorized teacher attempt" },
+        }),
+        teacherRes
+      );
+      assert.equal(teacherRes.out.statusCode, 403);
+    }
+  );
+
+  // 8. Admin applying 25% scholarship via atomic RPC -> 200 OK
+  await withMockFetch(
+    createAuthMockFetch({
+      userId: "u-admin-rpc",
+      schoolId,
+      portal: "staff",
+      role: "admin",
+      extraHandler: async (url, opts = {}) => {
+        if (url.includes("/rest/v1/rpc/schoolflow_apply_fee_discount")) {
+          const payload = JSON.parse(opts.body);
+          assert.equal(payload.p_fee_record_id, feeId);
+          assert.equal(payload.p_discount_type, "scholarship");
+          assert.equal(payload.p_calc_mode, "percent");
+          assert.equal(payload.p_discount_value, 25);
+          return jsonResponse({
+            discount_id: "disc-001",
+            fee_record_id: feeId,
+            discount_amount: 37500,
+            previous_amount_due: 150000,
+            new_amount_due: 112500,
+            new_balance: 112500,
+          });
+        }
+        return null;
+      },
+    }),
+    async () => {
+      const okRes = makeRes();
+      await handleFinanceDiscountsRequest(
+        makeReq({
+          method: "POST",
+          url: "/api/finance/discounts",
+          headers: { "x-schoolflow-school-id": schoolId },
+          body: {
+            feeRecordId: feeId,
+            discountType: "scholarship",
+            calcMode: "percent",
+            discountValue: 25,
+            reason: "Merit scholarship approved by School Admin",
+          },
+        }),
+        okRes
+      );
+      assert.equal(okRes.out.statusCode, 200);
+      assert.equal(okRes.out.json.storage, "supabase");
+      assert.equal(okRes.out.json.discount.discount_amount, 37500);
+    }
+  );
+
+  // 9. Live fallback when RPC not yet migrated: enforces active school ownership & persists update
+  let patchedBody = null;
+  const fallbackFeeRows = [
+    { id: feeId, school_id: schoolId, student_id: studentId, academic_year: "2026/2027", term: "First Term", amount_due: 150000, amount_paid: 50000, note: "" },
+    { id: foreignFeeId, school_id: otherSchoolId, student_id: "b9999999-9999-4999-8999-999999999999", academic_year: "2026/2027", term: "First Term", amount_due: 150000, amount_paid: 0, note: "" },
+  ];
+  await withMockFetch(
+    createAuthMockFetch({
+      userId: "u-head-fallback",
+      schoolId,
+      portal: "staff",
+      role: "head_teacher",
+      extraHandler: async (url, opts = {}) => {
+        if (url.includes("/rest/v1/rpc/schoolflow_apply_fee_discount")) {
+          return jsonResponse({ code: "PGRST202", message: "Could not find the function public.schoolflow_apply_fee_discount" }, 404);
+        }
+        if (url.includes("/rest/v1/school_fee_records") && (opts.method || "GET").toUpperCase() === "GET") {
+          const matched = fallbackFeeRows.filter(
+            (r) => url.includes(`id=eq.${r.id}`) && url.includes(`school_id=eq.${r.school_id}`)
+          );
+          return jsonResponse(matched);
+        }
+        if (url.includes("/rest/v1/school_fee_records") && (opts.method || "").toUpperCase() === "PATCH") {
+          patchedBody = JSON.parse(opts.body);
+          return jsonResponse([{ id: feeId, ...patchedBody }]);
+        }
+        return null;
+      },
+    }),
+    async () => {
+      // Cross-school fee record is rejected with 404
+      const crossRes = makeRes();
+      await handleFinanceDiscountsRequest(
+        makeReq({
+          method: "POST",
+          url: "/api/finance/discounts",
+          headers: { "x-schoolflow-school-id": schoolId },
+          body: { feeRecordId: foreignFeeId, discountType: "fee_waiver", calcMode: "fixed", discountValue: 10000, reason: "Cross-school test" },
+        }),
+        crossRes
+      );
+      assert.equal(crossRes.out.statusCode, 404);
+
+      // Valid fallback discount updates amount_due & audit note
+      const validRes = makeRes();
+      await handleFinanceDiscountsRequest(
+        makeReq({
+          method: "POST",
+          url: "/api/finance/discounts",
+          headers: { "x-schoolflow-school-id": schoolId },
+          body: { feeRecordId: feeId, discountType: "bursary", calcMode: "fixed", discountValue: 40000, reason: "Termly bursary support" },
+        }),
+        validRes
+      );
+      assert.equal(validRes.out.statusCode, 200);
+      assert.equal(validRes.out.json.discount.new_amount_due, 110000);
+      assert.equal(validRes.out.json.discount.new_balance, 60000);
+      assert.equal(patchedBody.amount_due, 110000);
+      assert.ok(patchedBody.note.includes("Termly bursary support"));
+    }
+  );
+
+  // 10. Static UI & additive SQL migration checks
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  for (const id of [
+    "feeDiscountBackdrop",
+    "feeDiscountModal",
+    "feeDiscountForm",
+    "discountFeeRecordSelect",
+    "discountType",
+    "discountCalcMode",
+    "discountValue",
+    "discountReason",
+    "discountPreviewBox",
+    "discountHistoryList",
+    "openDiscountModalBtn",
+    "openOverviewDiscountModalBtn",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `portal.html missing discount modal element #${id}`);
+  }
+
+  const migrationPath = path.resolve("supabase/migrations/20261214120000_fee_discounts_and_scholarships.sql");
+  assert.ok(fs.existsSync(migrationPath), "Expected additive fee discounts SQL migration to exist");
+  const sql = fs.readFileSync(migrationPath, "utf8").toLowerCase();
+  assert.ok(!sql.includes("drop table"), "Migration must not drop tables");
+  assert.ok(!sql.includes("truncate "), "Migration must not truncate tables");
+  assert.ok(sql.includes("create table if not exists public.school_fee_discounts"));
+  assert.ok(sql.includes("schoolflow_apply_fee_discount"));
+  assert.ok(sql.includes("notify pgrst, 'reload schema'"));
+});
+
+// ---------------------------------------------------------------------------
+// 14. School Fee Payments Advanced Filtering (Status, Term, Date Range & Presets)
+// ---------------------------------------------------------------------------
+test("fee payment filters accurately narrow by payment status, term, and date range with preset helpers", () => {
+  const students = [
+    { id: "stu-a", full_name: "Chiamaka Nwosu" },
+    { id: "stu-b", full_name: "Tunde Bakare" },
+    { id: "stu-c", full_name: "Amina Bello" },
+  ];
+  const feeRecords = [
+    { id: "fr-1", student_id: "stu-a", academic_year: "2026/2027", term: "First Term", amount_due: 150000, amount_paid: 150000 },
+    { id: "fr-2", student_id: "stu-b", academic_year: "2026/2027", term: "Term 1", amount_due: 180000, amount_paid: 90000 },
+    { id: "fr-3", student_id: "stu-c", academic_year: "2026/2027", term: "Second Term", amount_due: 200000, amount_paid: 200000 },
+    { id: "fr-4", student_id: "stu-c", academic_year: "2026/2027", term: "Summer Intensive", amount_due: 60000, amount_paid: 60000 },
+  ];
+  const payments = [
+    { id: "p-1", fee_record_id: "fr-1", amount: 150000, paid_at: "2026-09-10T09:00:00Z", payment_method: "bank_transfer", reference: "NIP-101", status: "posted", is_reversed: false },
+    { id: "p-2", fee_record_id: "fr-2", amount: 90000, paid_at: "2026-09-22T14:30:00Z", payment_method: "pos", reference: "POS-202", status: "posted", is_reversed: false },
+    { id: "p-3", fee_record_id: "fr-2", amount: 45000, paid_at: "2026-09-23T10:15:00Z", payment_method: "cash", reference: "CSH-303", status: "reversed", is_reversed: true, reversal_reason: "Duplicate entry" },
+    { id: "p-4", fee_record_id: "fr-3", amount: 200000, paid_at: "2026-11-05T11:00:00Z", payment_method: "online", reference: "ONL-404", status: "posted", is_reversed: false },
+    { id: "p-5", fee_record_id: "fr-4", amount: 60000, paid_at: "2026-12-01T08:00:00Z", payment_method: "bank_transfer", reference: "NIP-505", status: "posted", is_reversed: false },
+  ];
+
+  // 1. Default (all) returns all 5 payments and excludes reversed p-3 from netCollected
+  const all = filterFeePayments({ payments, feeRecords, students });
+  assert.equal(all.items.length, 5);
+  assert.equal(all.activeCount, 0);
+  assert.equal(all.invalidDateRange, false);
+  assert.equal(all.summary.netCollected, 500000);
+  assert.equal(all.summary.totalReversed, 45000);
+
+  // 2. Payment status filters: posted, reversed, paid, part_payment
+  assert.deepEqual(
+    filterFeePayments({ payments, feeRecords, students, status: "posted" }).items.map((p) => p.id),
+    ["p-1", "p-2", "p-4", "p-5"]
+  );
+  assert.deepEqual(
+    filterFeePayments({ payments, feeRecords, students, status: "reversed" }).items.map((p) => p.id),
+    ["p-3"]
+  );
+  assert.deepEqual(
+    filterFeePayments({ payments, feeRecords, students, status: "paid" }).items.map((p) => p.id),
+    ["p-1", "p-4", "p-5"]
+  );
+  assert.deepEqual(
+    filterFeePayments({ payments, feeRecords, students, status: "part_payment" }).items.map((p) => p.id),
+    ["p-2"]
+  );
+
+  // 3. Term filter normalizes aliases ("Term 1" matches "First Term") and supports custom terms
+  const term1 = filterFeePayments({ payments, feeRecords, students, term: "First Term" });
+  assert.deepEqual(term1.items.map((p) => p.id), ["p-1", "p-2", "p-3"]);
+  assert.equal(term1.summary.netCollected, 240000);
+
+  const term2 = filterFeePayments({ payments, feeRecords, students, term: "Second Term" });
+  assert.deepEqual(term2.items.map((p) => p.id), ["p-4"]);
+
+  const terms = extractDistinctTerms(feeRecords, payments);
+  assert.ok(terms.includes("First Term"));
+  assert.ok(terms.includes("Second Term"));
+  assert.ok(terms.includes("Third Term"));
+  assert.ok(terms.includes("Summer Intensive"));
+
+  // 4. Date range filter (inclusive bounds) + combined filters + invalid range detection
+  const sept = filterFeePayments({
+    payments,
+    feeRecords,
+    students,
+    dateFrom: "2026-09-10",
+    dateTo: "2026-09-22",
+  });
+  assert.deepEqual(sept.items.map((p) => p.id), ["p-1", "p-2"]);
+  assert.equal(sept.summary.netCollected, 240000);
+
+  const combined = filterFeePayments({
+    payments,
+    feeRecords,
+    students,
+    status: "posted",
+    term: "First Term",
+    dateFrom: "2026-09-15",
+    dateTo: "2026-09-30",
+  });
+  assert.deepEqual(combined.items.map((p) => p.id), ["p-2"]);
+  assert.equal(combined.activeCount, 3);
+  assert.equal(combined.summary.netCollected, 90000);
+
+  const inverted = filterFeePayments({
+    payments,
+    feeRecords,
+    students,
+    dateFrom: "2026-11-10",
+    dateTo: "2026-09-01",
+  });
+  assert.equal(inverted.invalidDateRange, true);
+  assert.equal(inverted.items.length, 0);
+
+  // 5. Date range presets calculate exact YYYY-MM-DD windows
+  const refDate = new Date(2026, 11, 14, 10, 0, 0); // 2026-12-14 local
+  assert.deepEqual(computeDateRangePreset("today", refDate), { dateFrom: "2026-12-14", dateTo: "2026-12-14" });
+  assert.deepEqual(computeDateRangePreset("7d", refDate), { dateFrom: "2026-12-08", dateTo: "2026-12-14" });
+  assert.deepEqual(computeDateRangePreset("this_month", refDate), { dateFrom: "2026-12-01", dateTo: "2026-12-14" });
+  assert.deepEqual(computeDateRangePreset("all", refDate), { dateFrom: "", dateTo: "" });
+
+  // 6. Verify portal.html exposes both filter toolbars with all required controls
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  for (const id of [
+    "finPayFilterBar",
+    "finPayFilterStatus",
+    "finPayFilterTerm",
+    "finPayDateFrom",
+    "finPayDateTo",
+    "finPayFilterSummary",
+    "finPayFilterResetBtn",
+    "feePayFilterBar",
+    "feePayFilterStatus",
+    "feePayFilterTerm",
+    "feePayDateFrom",
+    "feePayDateTo",
+    "feePayFilterSummary",
+    "feePayFilterResetBtn",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `portal.html missing payment filter control #${id}`);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 15. Per-Row PDF Fee Receipt Download Generator (Model, Filename & Portal Wiring)
+// ---------------------------------------------------------------------------
+test("single-payment PDF receipt model builds official receipt details, handles reversals, and is wired into row actions", () => {
+  const receipt = buildFeePaymentReceiptModel({
+    payment: {
+      id: "ab12cd34-5678-4999-8111-222233334444",
+      fee_record_id: "fee-100",
+      amount: 95000,
+      paid_at: "2026-10-12T10:30:00Z",
+      payment_method: "bank_transfer",
+      reference: "NIP-2026-8812",
+      status: "posted",
+      is_reversed: false,
+      note: "First installment tuition",
+    },
+    feeRecord: {
+      id: "fee-100",
+      student_id: "stu-100",
+      academic_year: "2026/2027",
+      term: "First Term",
+      amount_due: 150000,
+      amount_paid: 95000,
+    },
+    student: {
+      id: "stu-100",
+      full_name: "Adaeze Okafor / SS2",
+      student_code: "ST-2026-014",
+      class_id: "cls-100",
+    },
+    classObj: { id: "cls-100", name: "SS 2 Science" },
+    schoolName: "Greenfield Academy Lagos",
+    schoolAddress: "14 Admiralty Way, Lekki Phase 1",
+    currencyCode: "NGN",
+  });
+
+  assert.equal(receipt.receiptNo, "RCP-AB12CD34");
+  assert.equal(receipt.filename, "receipt-rcp-ab12cd34-adaeze-okafor-ss2.pdf");
+  assert.equal(receipt.studentName, "Adaeze Okafor / SS2");
+  assert.equal(receipt.studentCode, "ST-2026-014");
+  assert.equal(receipt.className, "SS 2 Science");
+  assert.equal(receipt.sessionTermLabel, "2026/2027 · First Term");
+  assert.equal(receipt.methodLabel, "Bank Transfer");
+  assert.equal(receipt.reference, "NIP-2026-8812");
+  assert.equal(receipt.amount, 95000);
+  assert.equal(receipt.amountFormatted, "NGN 95,000.00");
+  assert.equal(receipt.isReversed, false);
+  assert.equal(receipt.statusLabel, "POSTED / RECEIVED");
+  assert.equal(receipt.hasFeeSummary, true);
+  assert.equal(receipt.totalBilled, 150000);
+  assert.equal(receipt.totalPaid, 95000);
+  assert.equal(receipt.remainingBalance, 55000);
+  assert.equal(receipt.remainingBalanceFormatted, "NGN 55,000.00");
+
+  // Reversed receipt clearly flags void status and surfaces reversal_reason
+  const reversedReceipt = buildFeePaymentReceiptModel({
+    payment: {
+      id: "ff99ee88-1111-4222-8333-444455556666",
+      amount: 45000,
+      paid_at: "2026-10-14T08:00:00Z",
+      payment_method: "pos",
+      status: "reversed",
+      is_reversed: true,
+      reversal_reason: "Duplicate POS slip posted twice",
+    },
+    student: { full_name: "Ibrahim Musa" },
+    schoolName: "Greenfield Academy Lagos",
+    currencyCode: "NGN",
+  });
+  assert.equal(reversedReceipt.receiptNo, "RCP-FF99EE88");
+  assert.equal(reversedReceipt.isReversed, true);
+  assert.equal(reversedReceipt.statusLabel, "REVERSED / VOIDED");
+  assert.equal(reversedReceipt.note, "Reversed: Duplicate POS slip posted twice");
+
+  // Verify row-action hooks exist across Financial Dashboard, Reconciliation, School Fees, and Parent Portal
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(portalJs.includes("data-download-finance-receipt-pdf"), "Missing Finance table PDF receipt row action");
+  assert.ok(portalJs.includes("data-download-recon-receipt-pdf"), "Missing Reconciliation table PDF receipt row action");
+  assert.ok(portalJs.includes("data-download-payment-pdf"), "Missing School Fees table PDF receipt row action");
+  assert.ok(portalJs.includes("downloadFeePaymentReceiptPdf"), "Missing PDF receipt generator call in src/portal.js");
+
+  const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
+  assert.ok(parentJs.includes("data-parent-download-payment-pdf"), "Missing Parent Portal PDF receipt row action");
+  assert.ok(parentJs.includes("downloadFeePaymentReceiptPdf"), "Missing PDF receipt generator call in src/parent.js");
+});
+
+// ---------------------------------------------------------------------------
+// 16. Financial Dashboard Recharts Collection Statistics & Trends
+// ---------------------------------------------------------------------------
+test("computeFeeCollectionStats computes cumulative monthly/weekly trends, term breakdowns, and MoM deltas", () => {
+  const classes = [{ id: "c1", name: "JS 1A" }];
+  const students = [
+    { id: "s1", full_name: "Student One", class_id: "c1" },
+    { id: "s2", full_name: "Student Two", class_id: "c1" },
+  ];
+  const feeRecords = [
+    { id: "r1", student_id: "s1", academic_year: "2026/2027", term: "First Term", amount_due: 200000, amount_paid: 200000 },
+    { id: "r2", student_id: "s2", academic_year: "2026/2027", term: "Second Term", amount_due: 200000, amount_paid: 150000 },
+  ];
+  const payments = [
+    { id: "p1", fee_record_id: "r1", amount: 100000, paid_at: "2026-09-07T09:00:00Z", payment_method: "bank_transfer", status: "posted", is_reversed: false },
+    { id: "p2", fee_record_id: "r1", amount: 100000, paid_at: "2026-09-21T09:00:00Z", payment_method: "pos", status: "posted", is_reversed: false },
+    { id: "p3", fee_record_id: "r2", amount: 150000, paid_at: "2026-10-12T09:00:00Z", payment_method: "bank_transfer", status: "posted", is_reversed: false },
+    { id: "p4", fee_record_id: "r2", amount: 50000, paid_at: "2026-10-13T09:00:00Z", payment_method: "cash", status: "reversed", is_reversed: true },
+  ];
+
+  const stats = computeFeeCollectionStats({ feeRecords, payments, students, classes });
+
+  // Monthly trend with cumulative curve and average receipt
+  assert.equal(stats.byMonth.length, 2);
+  assert.equal(stats.byMonth[0].name, "Sep 26");
+  assert.equal(stats.byMonth[0].amount, 200000);
+  assert.equal(stats.byMonth[0].cumulative, 200000);
+  assert.equal(stats.byMonth[0].avgReceipt, 100000);
+  assert.equal(stats.byMonth[1].name, "Oct 26");
+  assert.equal(stats.byMonth[1].amount, 150000);
+  assert.equal(stats.byMonth[1].cumulative, 350000);
+
+  // Weekly trend excludes reversed payment p4 and accumulates correctly
+  assert.equal(stats.byWeek.length, 3);
+  assert.equal(stats.byWeek[2].cumulative, 350000);
+
+  // Term breakdown
+  assert.equal(stats.byTerm.length, 2);
+  const firstTerm = stats.byTerm.find((t) => t.name.includes("First Term"));
+  const secondTerm = stats.byTerm.find((t) => t.name.includes("Second Term"));
+  assert.equal(firstTerm.ratePct, 100);
+  assert.equal(secondTerm.ratePct, 75);
+
+  // Trend summary (Oct 150k vs Sep 200k => -25% MoM, peak Sep 200k)
+  assert.equal(stats.trendSummary.latestPeriodLabel, "Oct 26");
+  assert.equal(stats.trendSummary.latestPeriodAmount, 150000);
+  assert.equal(stats.trendSummary.peakPeriodLabel, "Sep 26");
+  assert.equal(stats.trendSummary.peakPeriodAmount, 200000);
+  assert.equal(stats.trendSummary.changePct, -25);
+  assert.equal(stats.trendSummary.avgReceiptAmount, 116666.67);
+
+  // Verify Recharts ComposedChart + Area + Line trend panel exists in src/finance-collection-chart.jsx
+  const chartSrc = fs.readFileSync(path.resolve("src/finance-collection-chart.jsx"), "utf8");
+  assert.ok(chartSrc.includes("ComposedChart"), "Expected Recharts ComposedChart for fee collection trends");
+  assert.ok(chartSrc.includes("Cumulative Collected"), "Expected cumulative trajectory series in trends chart");
+  assert.ok(chartSrc.includes("Fee collection trends"), "Expected dedicated Fee collection trends section");
+});
+
 
 
 

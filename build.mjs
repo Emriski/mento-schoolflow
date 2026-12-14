@@ -49,6 +49,7 @@ const commonBuildOptions = {
   format: "esm",
   platform: "browser",
   target: ["es2020"],
+  jsx: "automatic",
   minify: true,
   define: {
     __SCHOOLFLOW_ENV__: buildEnvironment,

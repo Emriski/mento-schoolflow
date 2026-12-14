@@ -29,6 +29,7 @@ import { handleAnnouncementsRequest } from "./api/_lib/announcements.js";
 import { handleSchoolBrandingRequest } from "./api/_lib/school-branding.js";
 import { handleClassesManageRequest } from "./api/_lib/classes-manage.js";
 import { handleFinanceReconciliationRequest } from "./api/_lib/finance-reconciliation.js";
+import { handleFinanceDiscountsRequest } from "./api/_lib/finance-discounts.js";
 import { blockReadOnlyPreviewMutation } from "./api/_lib/preview-guard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -122,7 +123,8 @@ async function handleRequest(req, res) {
       reqUrl.pathname === "/api/meetings" ||
       reqUrl.pathname === "/api/announcements" ||
       reqUrl.pathname === "/api/school/branding" ||
-      reqUrl.pathname === "/api/finance/reconciliation";
+      reqUrl.pathname === "/api/finance/reconciliation" ||
+      reqUrl.pathname === "/api/finance/discounts";
     if (blockReadOnlyPreviewMutation(req, res, { allowReadMethods })) {
       return;
     }
@@ -179,6 +181,9 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/finance/reconciliation") {
       return await handleFinanceReconciliationRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/finance/discounts") {
+      return await handleFinanceDiscountsRequest(req, res);
     }
     return sendJson(res, 404, { error: "API route not found." });
   }

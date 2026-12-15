@@ -116,6 +116,145 @@ export async function compressSchoolLogoToDataUrl(file) {
   return dataUrl;
 }
 
+export async function compressStudentPhotoToDataUrl(file) {
+  const img = await loadImageFromFile(file, 6 * 1024 * 1024);
+  const srcW = Math.max(1, img.width || 1);
+  const srcH = Math.max(1, img.height || 1);
+
+  // Target crisp 3:4 portrait aspect ratio (300 x 400 px) with head-friendly top-biased crop
+  const targetRatio = 3 / 4;
+  const srcRatio = srcW / srcH;
+  let cropX = 0;
+  let cropY = 0;
+  let cropW = srcW;
+  let cropH = srcH;
+
+  if (srcRatio > targetRatio) {
+    cropW = Math.round(srcH * targetRatio);
+    cropX = Math.max(0, Math.round((srcW - cropW) / 2));
+  } else if (srcRatio < targetRatio) {
+    cropH = Math.round(srcW / targetRatio);
+    cropY = Math.max(0, Math.round((srcH - cropH) * 0.22));
+  }
+
+  const sizeSteps = [
+    [300, 400],
+    [240, 320],
+  ];
+  const qualitySteps = [0.84, 0.72, 0.6];
+  const maxLen = 175000;
+
+  for (const [targetW, targetH] of sizeSteps) {
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Browser image processing is unavailable.");
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, targetW, targetH);
+
+    for (const q of qualitySteps) {
+      const dataUrl = canvas.toDataURL("image/jpeg", q);
+      if (isSafeImageDataUrl(dataUrl, maxLen)) {
+        return dataUrl;
+      }
+    }
+  }
+  throw new Error("Could not compress student photo enough. Please try a smaller PNG or JPG portrait.");
+}
+
+export async function compressIdCardWatermarkToDataUrl(file) {
+  const img = await loadImageFromFile(file, 4 * 1024 * 1024);
+  const edgeSteps = [340, 260, 200];
+  const maxLen = 170000;
+
+  for (const maxEdge of edgeSteps) {
+    const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
+    const w = Math.max(1, Math.round((img.width || 1) * scale));
+    const h = Math.max(1, Math.round((img.height || 1) * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Browser image processing is unavailable.");
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+
+    // Prefer PNG/WebP to preserve transparency on school seals & watermarks
+    const pngUrl = canvas.toDataURL("image/png");
+    if (isSafeImageDataUrl(pngUrl, maxLen)) {
+      return pngUrl;
+    }
+    const webpUrl = canvas.toDataURL("image/webp", 0.82);
+    if (isSafeImageDataUrl(webpUrl, maxLen)) {
+      return webpUrl;
+    }
+    ctx.fillStyle = "#ffffff";
+    ctx.globalCompositeOperation = "destination-over";
+    ctx.fillRect(0, 0, w, h);
+    const jpegUrl = canvas.toDataURL("image/jpeg", 0.78);
+    if (isSafeImageDataUrl(jpegUrl, maxLen)) {
+      return jpegUrl;
+    }
+  }
+  throw new Error("Watermark image is still too large after resizing. Try a simpler crest or PNG seal.");
+}
+
+export async function compressSignatureImageToDataUrl(file) {
+  const img = await loadImageFromFile(file, 3 * 1024 * 1024);
+  const maxW = 320;
+  const maxH = 110;
+  const scale = Math.min(1, maxW / Math.max(1, img.width || 1), maxH / Math.max(1, img.height || 1));
+  const w = Math.max(1, Math.round((img.width || 1) * scale));
+  const h = Math.max(1, Math.round((img.height || 1) * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Browser image processing is unavailable.");
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const maxLen = 110000;
+  const pngUrl = canvas.toDataURL("image/png");
+  if (isSafeImageDataUrl(pngUrl, maxLen)) return pngUrl;
+
+  const webpUrl = canvas.toDataURL("image/webp", 0.84);
+  if (isSafeImageDataUrl(webpUrl, maxLen)) return webpUrl;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.globalCompositeOperation = "destination-over";
+  ctx.fillRect(0, 0, w, h);
+  const jpegUrl = canvas.toDataURL("image/jpeg", 0.8);
+  if (isSafeImageDataUrl(jpegUrl, maxLen)) return jpegUrl;
+
+  throw new Error("Signature image is too large after resizing. Try a tighter crop of the signature.");
+}
+
+export function getCachedStudentPhoto(schoolId, studentId) {
+  if (!schoolId || !studentId) return "";
+  try {
+    const raw = localStorage.getItem(`schoolflow-student-photo:${schoolId}:${studentId}`);
+    return isSafeImageDataUrl(raw, 220000) ? raw : "";
+  } catch {
+    return "";
+  }
+}
+
+export function setCachedStudentPhoto(schoolId, studentId, photoDataUrl) {
+  if (!schoolId || !studentId) return;
+  try {
+    if (isSafeImageDataUrl(photoDataUrl, 220000)) {
+      localStorage.setItem(`schoolflow-student-photo:${schoolId}:${studentId}`, photoDataUrl);
+    } else {
+      localStorage.removeItem(`schoolflow-student-photo:${schoolId}:${studentId}`);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function getCachedSchoolLogo(schoolId) {
   if (!schoolId) return "";
   try {

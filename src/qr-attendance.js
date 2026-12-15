@@ -3,6 +3,11 @@
 
 import jsQR from "jsqr";
 import QRCode from "qrcode";
+import {
+  acquireCameraStream,
+  getOppositeCameraFacingMode,
+  normalizeCameraFacingMode,
+} from "./id-card-scanner.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -185,7 +190,10 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
   let stream = null;
   let rafId = null;
   let running = false;
+  let switching = false;
   let facingMode = "environment";
+  let activeDeviceId = "";
+  let cameraCount = 0;
   let lastTick = 0;
   let frameCount = 0;
   const canvas = document.createElement("canvas");
@@ -193,11 +201,11 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
 
   function emitState(state, message = "") {
     if (typeof onStateChange === "function") {
-      onStateChange({ state, message, facingMode, running });
+      onStateChange({ state, message, facingMode, activeDeviceId, cameraCount, running, switching });
     }
   }
 
-  function stop() {
+  function stopTracksOnly() {
     running = false;
     if (rafId) {
       cancelAnimationFrame(rafId);
@@ -221,6 +229,11 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
         // ignore
       }
     }
+  }
+
+  function stop() {
+    switching = false;
+    stopTracksOnly();
     emitState("stopped", "Camera paused.");
   }
 
@@ -255,11 +268,14 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
     }
   }
 
-  async function start(preferredFacing = facingMode) {
-    stop();
-    facingMode = preferredFacing || "environment";
+  async function start(preferredFacing = facingMode, { preferSwitch = false } = {}) {
+    const prevDeviceId = activeDeviceId;
+    const requested = normalizeCameraFacingMode(preferredFacing);
+    stopTracksOnly();
+    facingMode = requested;
 
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== "function") {
+      switching = false;
       emitState(
         "unavailable",
         "Live camera access requires a secure browser context (HTTPS) with a camera. You can still upload a QR photo or scan with a handheld USB/keyboard scanner below."
@@ -267,25 +283,22 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
       return false;
     }
 
-    emitState("starting", "Requesting camera access…");
+    emitState(
+      "starting",
+      preferSwitch
+        ? `Switching to ${requested === "user" ? "front" : "rear"} camera…`
+        : "Requesting camera access…"
+    );
     try {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: facingMode },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-          },
-          audio: false,
-        });
-      } catch (firstErr) {
-        // Fallback to any available webcam if environment constraint fails on desktop
-        if (firstErr?.name === "OverconstrainedError" || firstErr?.name === "NotFoundError") {
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-        } else {
-          throw firstErr;
-        }
-      }
+      const acquired = await acquireCameraStream({
+        facingMode: requested,
+        currentDeviceId: prevDeviceId,
+        preferSwitch,
+      });
+      stream = acquired.stream;
+      facingMode = acquired.facingMode;
+      activeDeviceId = acquired.activeDeviceId;
+      cameraCount = acquired.cameraCount;
 
       if (!videoEl) {
         stop();
@@ -295,12 +308,14 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
       videoEl.setAttribute("playsinline", "true");
       videoEl.muted = true;
       await videoEl.play();
+      switching = false;
       running = true;
       emitState("scanning", "Camera live — point at a student's SchoolFlow QR badge.");
       rafId = requestAnimationFrame(scanLoop);
       return true;
     } catch (err) {
-      stop();
+      switching = false;
+      stopTracksOnly();
       let friendly =
         "Could not start the camera. You can scan from a photo or type/scan the badge code below.";
       if (err?.name === "NotAllowedError" || err?.name === "PermissionDeniedError") {
@@ -316,8 +331,10 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
   }
 
   async function toggleCamera() {
-    const next = facingMode === "environment" ? "user" : "environment";
-    return start(next);
+    if (switching) return false;
+    switching = true;
+    const next = getOppositeCameraFacingMode(facingMode);
+    return start(next, { preferSwitch: true });
   }
 
   return {
@@ -326,6 +343,7 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
     toggleCamera,
     isRunning: () => running,
     getFacingMode: () => facingMode,
+    getCameraCount: () => cameraCount,
   };
 }
 

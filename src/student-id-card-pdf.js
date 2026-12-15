@@ -1,0 +1,642 @@
+// Vector CR80 Student ID Card PDF Generator (A4 print-ready sheet with cut marks)
+// Uses jsPDF to draw exact 85.6mm x 53.98mm (or portrait) ID cards with crisp vector Code 128B barcodes,
+// custom color themes, school watermarks, emergency contact field toggles, and embedded photos + school crests.
+
+import { jsPDF } from "jspdf";
+import {
+  buildEmergencyContactEntries,
+  encodeCode128B,
+  getStudentInitials,
+  resolveEffectiveIssueDate,
+  resolveEffectiveSignatureConfig,
+  resolveIdCardTheme,
+  resolveStudentBarcodeValue,
+  sanitizeStudentPhotoSource,
+} from "./student-id-card.js";
+
+function detectJsPdfImageFormat(dataUrl) {
+  if (typeof dataUrl !== "string") return null;
+  if (dataUrl.startsWith("data:image/png;base64,")) return "PNG";
+  if (dataUrl.startsWith("data:image/jpeg;base64,")) return "JPEG";
+  if (dataUrl.startsWith("data:image/webp;base64,")) return "WEBP";
+  return null;
+}
+
+function drawCropMarks(doc, x, y, w, h) {
+  const len = 2.5;
+  const gap = 0.8;
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.18);
+  // Top-left
+  doc.line(x - gap - len, y, x - gap, y);
+  doc.line(x, y - gap - len, x, y - gap);
+  // Top-right
+  doc.line(x + w + gap, y, x + w + gap + len, y);
+  doc.line(x + w, y - gap - len, x + w, y - gap);
+  // Bottom-left
+  doc.line(x - gap - len, y + h, x - gap, y + h);
+  doc.line(x, y + h + gap, x, y + h + gap + len);
+  // Bottom-right
+  doc.line(x + w + gap, y + h, x + w + gap + len, y + h);
+  doc.line(x + w, y + h + gap, x + w, y + h + gap + len);
+}
+
+function drawWatermarkInBody(doc, x, bodyY, w, bodyH, opts) {
+  const safeWm = sanitizeStudentPhotoSource(opts.watermarkUrl || "", 220000);
+  const wmFmt = detectJsPdfImageFormat(safeWm);
+  if (!wmFmt || bodyH <= 6) return;
+
+  const opacity = Math.max(0.04, Math.min(0.3, Number(opts.watermarkOpacity) || 0.1));
+  const placement = opts.watermarkPlacement || "center";
+
+  const drawImg = (ix, iy, iw, ih) => {
+    try {
+      doc.addImage(safeWm, wmFmt, ix, iy, iw, ih);
+    } catch {
+      // ignore invalid image data
+    }
+  };
+
+  try {
+    if (typeof doc.saveGraphicsState === "function" && typeof doc.GState === "function") {
+      doc.saveGraphicsState();
+      doc.setGState(new doc.GState({ opacity }));
+    }
+    if (placement === "corner") {
+      const size = Math.min(14, bodyH - 3);
+      drawImg(x + w - size - 2.4, bodyY + bodyH - size - 1.6, size, size);
+    } else if (placement === "tiled") {
+      const cols = 3;
+      const rows = 2;
+      const tileSize = Math.min(9.5, bodyH / 2.4);
+      const cellW = w / cols;
+      const cellH = bodyH / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const tx = x + c * cellW + (cellW - tileSize) / 2;
+          const ty = bodyY + r * cellH + (cellH - tileSize) / 2;
+          drawImg(tx, ty, tileSize, tileSize);
+        }
+      }
+    } else {
+      const size = Math.min(22, bodyH - 3);
+      drawImg(x + (w - size) / 2, bodyY + (bodyH - size) / 2, size, size);
+    }
+  } finally {
+    if (typeof doc.restoreGraphicsState === "function") {
+      try {
+        doc.restoreGraphicsState();
+      } catch {
+        // ignore restore errors
+      }
+    }
+  }
+}
+
+function drawVectorCode128(doc, value, x, y, maxWidth, barHeight, fontSize = 6) {
+  const encoded = encodeCode128B(value, { quietModules: 10 });
+  const moduleWidth = maxWidth / encoded.totalModules;
+
+  // Pure white quiet-zone backing for high scanner contrast
+  doc.setFillColor(255, 255, 255);
+  doc.rect(x, y, maxWidth, barHeight, "F");
+
+  doc.setFillColor(15, 23, 42);
+  for (const bar of encoded.bars) {
+    doc.rect(x + bar.x * moduleWidth, y, bar.width * moduleWidth, barHeight, "F");
+  }
+
+  doc.setFont("courier", "bold");
+  doc.setFontSize(fontSize);
+  doc.setTextColor(15, 23, 42);
+  doc.text(encoded.text, x + maxWidth / 2, y + barHeight + 2.4, { align: "center" });
+}
+
+function drawFrontCard(doc, stu, x, y, opts) {
+  const isPortrait = opts.orientation === "portrait";
+  const w = isPortrait ? 53.98 : 85.6;
+  const h = isPortrait ? 85.6 : 53.98;
+  const theme = resolveIdCardTheme(opts.theme, opts.customColors);
+  const [pr, pg, pb] = theme.primaryRgb;
+  const [ar, ag, ab] = theme.accentRgb;
+  const [sr, sg, sb] = theme.surfaceRgb || [255, 255, 255];
+  const [hr, hg, hb] = theme.headerInkRgb || [255, 255, 255];
+
+  const schoolName = String(opts.schoolName || "SchoolFlow Academy").trim().toUpperCase();
+  const fullName = String(stu?.full_name || "Student").trim();
+  const className = String(stu?.class_name || opts.className || "Unassigned").trim();
+  const barcodeValue = resolveStudentBarcodeValue(stu);
+  const displayCode = String(stu?.student_code || "").trim() || barcodeValue;
+  const academicSession = String(opts.academicSession || "").trim();
+  const validThru = String(opts.validThru || "").trim();
+
+  // Outer card background & border
+  doc.setFillColor(sr, sg, sb);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.28);
+  doc.roundedRect(x, y, w, h, 2.5, 2.5, "FD");
+
+  // Header band
+  const headerH = isPortrait ? 12.2 : 11.4;
+  doc.setFillColor(pr, pg, pb);
+  doc.roundedRect(x, y, w, headerH, 2.5, 2.5, "F");
+  doc.rect(x, y + headerH - 2.5, w, 2.5, "F");
+
+  // Metallic accent stripe
+  doc.setFillColor(ar, ag, ab);
+  doc.rect(x, y + headerH, w, 0.9, "F");
+
+  // Draw optional school watermark behind body content (above card surface, below barcode band)
+  const bandH = isPortrait ? 14 : 12.2;
+  const bandY = y + h - bandH;
+  drawWatermarkInBody(doc, x, y + headerH + 1, w, bandY - (y + headerH + 1), opts);
+
+  // School crest
+  const crestX = x + 3;
+  const crestY = y + 2;
+  const crestSize = 7.4;
+  const safeLogo = sanitizeStudentPhotoSource(opts.schoolLogoUrl || "", 240000);
+  const logoFmt = detectJsPdfImageFormat(safeLogo);
+  if (logoFmt) {
+    doc.setFillColor(255, 255, 255);
+    doc.roundedRect(crestX, crestY, crestSize, crestSize, 1.2, 1.2, "F");
+    try {
+      doc.addImage(safeLogo, logoFmt, crestX + 0.3, crestY + 0.3, crestSize - 0.6, crestSize - 0.6);
+    } catch {
+      // ignore invalid image data
+    }
+  } else {
+    doc.setDrawColor(hr, hg, hb);
+    doc.setLineWidth(0.25);
+    doc.roundedRect(crestX, crestY, crestSize, crestSize, 1.2, 1.2, "S");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.5);
+    doc.setTextColor(hr, hg, hb);
+    doc.text(schoolName.slice(0, 2) || "SF", crestX + crestSize / 2, crestY + 4.9, { align: "center" });
+  }
+
+  // School title
+  const titleX = crestX + crestSize + 2.2;
+  const titleMaxW = isPortrait ? w - (titleX - x) - 3 : w - (titleX - x) - 18;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(isPortrait ? 7.2 : 8.2);
+  doc.setTextColor(hr, hg, hb);
+  doc.text(doc.splitTextToSize(schoolName, titleMaxW)[0] || schoolName, titleX, y + 5.6);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(5.4);
+  doc.setTextColor(hr, hg, hb);
+  doc.text("OFFICIAL STUDENT IDENTITY CARD", titleX, y + 8.8);
+
+  if (!isPortrait) {
+    doc.setDrawColor(hr, hg, hb);
+    doc.setLineWidth(0.22);
+    doc.roundedRect(x + w - 16.5, y + 3.4, 13.5, 4.6, 0.8, 0.8, "S");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(5.5);
+    doc.setTextColor(hr, hg, hb);
+    doc.text("STUDENT", x + w - 9.75, y + 6.45, { align: "center" });
+  }
+
+  // Photo box
+  const photoW = isPortrait ? 22 : 20.5;
+  const photoH = isPortrait ? 26 : 25;
+  const photoX = isPortrait ? x + (w - photoW) / 2 : x + 3.2;
+  const photoY = y + headerH + 3.2;
+
+  doc.setFillColor(241, 245, 249);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.roundedRect(photoX, photoY, photoW, photoH, 1.5, 1.5, "FD");
+
+  const safePhoto = sanitizeStudentPhotoSource(stu?.photo_url || "", 240000);
+  const photoFmt = detectJsPdfImageFormat(safePhoto);
+  if (photoFmt) {
+    try {
+      doc.addImage(safePhoto, photoFmt, photoX + 0.35, photoY + 0.35, photoW - 0.7, photoH - 0.7);
+    } catch {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(13);
+      doc.setTextColor(pr, pg, pb);
+      doc.text(getStudentInitials(fullName), photoX + photoW / 2, photoY + photoH / 2 + 2, { align: "center" });
+    }
+  } else {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(13);
+    doc.setTextColor(pr, pg, pb);
+    doc.text(getStudentInitials(fullName), photoX + photoW / 2, photoY + photoH / 2 + 2, { align: "center" });
+  }
+
+  const resolvedIssueDate = resolveEffectiveIssueDate(opts);
+
+  // Details block
+  if (isPortrait) {
+    let cursorY = photoY + photoH + 5;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    const nameLines = doc.splitTextToSize(fullName, w - 7).slice(0, 2);
+    doc.text(nameLines, x + w / 2, cursorY, { align: "center" });
+    cursorY += nameLines.length * 3.8 + 1.5;
+
+    const leftColX = x + 4;
+    const rightColX = x + w / 2 + 1;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(5.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text("ADMISSION NO.", leftColX, cursorY);
+    doc.setFont("courier", "bold");
+    doc.setFontSize(7.6);
+    doc.setTextColor(15, 23, 42);
+    doc.text(displayCode.slice(0, 24), leftColX, cursorY + 3.1);
+
+    cursorY += 6.5;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(5.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text("CLASS", leftColX, cursorY);
+    if (academicSession) doc.text("SESSION", rightColX, cursorY);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(className.slice(0, 16), leftColX, cursorY + 3);
+    if (academicSession) doc.text(academicSession.slice(0, 14), rightColX, cursorY + 3);
+
+    if (resolvedIssueDate.showOnFront || validThru) {
+      cursorY += 6.2;
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(5.2);
+      doc.setTextColor(100, 116, 139);
+      if (resolvedIssueDate.showOnFront) {
+        doc.text(resolvedIssueDate.label.toUpperCase().slice(0, 14), leftColX, cursorY);
+      }
+      if (validThru) {
+        doc.text("VALID THRU", resolvedIssueDate.showOnFront ? rightColX : leftColX, cursorY);
+      }
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7);
+      doc.setTextColor(15, 23, 42);
+      if (resolvedIssueDate.showOnFront) {
+        doc.text(resolvedIssueDate.formatted.slice(0, 14), leftColX, cursorY + 3);
+      }
+      if (validThru) {
+        doc.text(validThru.slice(0, 14), resolvedIssueDate.showOnFront ? rightColX : leftColX, cursorY + 3);
+      }
+    }
+  } else {
+    const infoX = photoX + photoW + 3.2;
+    const infoW = x + w - infoX - 3;
+    let cursorY = photoY + 3.6;
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    const nameLines = doc.splitTextToSize(fullName, infoW).slice(0, 2);
+    doc.text(nameLines, infoX, cursorY);
+    cursorY += nameLines.length * 4 + 1.2;
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(5.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text("ADMISSION NO.", infoX, cursorY);
+    doc.setFont("courier", "bold");
+    doc.setFontSize(7.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(displayCode.slice(0, 26), infoX, cursorY + 3.1);
+
+    cursorY += 6.4;
+    const col2X = infoX + infoW * 0.52;
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(5.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text("CLASS", infoX, cursorY);
+    if (academicSession) doc.text("SESSION", col2X, cursorY);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(className.slice(0, 18), infoX, cursorY + 3);
+    if (academicSession) doc.text(academicSession.slice(0, 14), col2X, cursorY + 3);
+
+    if (resolvedIssueDate.showOnFront || validThru) {
+      cursorY += 5.8;
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(5.2);
+      doc.setTextColor(100, 116, 139);
+      if (resolvedIssueDate.showOnFront) {
+        doc.text(resolvedIssueDate.label.toUpperCase().slice(0, 14), infoX, cursorY);
+      }
+      if (validThru) {
+        doc.text("VALID THRU", resolvedIssueDate.showOnFront ? col2X : infoX, cursorY);
+      }
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.1);
+      doc.setTextColor(15, 23, 42);
+      if (resolvedIssueDate.showOnFront) {
+        doc.text(resolvedIssueDate.formatted.slice(0, 16), infoX, cursorY + 2.9);
+      }
+      if (validThru) {
+        doc.text(validThru.slice(0, 16), resolvedIssueDate.showOnFront ? col2X : infoX, cursorY + 2.9);
+      }
+    }
+  }
+
+  // Pure white bottom barcode strip
+  doc.setFillColor(255, 255, 255);
+  doc.rect(x + 0.4, bandY, w - 0.8, bandH - 0.4, "F");
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.22);
+  doc.line(x + 1.5, bandY, x + w - 1.5, bandY);
+
+  const bcW = isPortrait ? w - 8 : 66;
+  const bcH = isPortrait ? 8.2 : 6.9;
+  drawVectorCode128(doc, barcodeValue, x + (w - bcW) / 2, bandY + 1.4, bcW, bcH, 5.8);
+
+  if (opts.showCropMarks !== false) {
+    drawCropMarks(doc, x, y, w, h);
+  }
+}
+
+function drawBackCard(doc, stu, x, y, opts) {
+  const isPortrait = opts.orientation === "portrait";
+  const w = isPortrait ? 53.98 : 85.6;
+  const h = isPortrait ? 85.6 : 53.98;
+  const theme = resolveIdCardTheme(opts.theme, opts.customColors);
+  const [pr, pg, pb] = theme.primaryRgb;
+  const [sr, sg, sb] = theme.surfaceRgb || [255, 255, 255];
+  const [hr, hg, hb] = theme.headerInkRgb || [255, 255, 255];
+
+  const schoolName = String(opts.schoolName || "SchoolFlow Academy").trim();
+  const barcodeValue = resolveStudentBarcodeValue(stu);
+  const emergency = buildEmergencyContactEntries(stu, opts);
+  const resolvedIssueDate = resolveEffectiveIssueDate(opts);
+  const resolvedSignature = resolveEffectiveSignatureConfig(opts);
+
+  doc.setFillColor(sr, sg, sb);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.28);
+  doc.roundedRect(x, y, w, h, 2.5, 2.5, "FD");
+
+  // Header strip
+  const headerH = 7;
+  doc.setFillColor(pr, pg, pb);
+  doc.roundedRect(x, y, w, headerH, 2.5, 2.5, "F");
+  doc.rect(x, y + headerH - 2.5, w, 2.5, "F");
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(5.7);
+  doc.setTextColor(hr, hg, hb);
+  doc.text("EMERGENCY & VERIFICATION", x + 3.2, y + 4.5);
+  if (resolvedIssueDate.showOnBack) {
+    doc.setFont("helvetica", "normal");
+    doc.text(`${resolvedIssueDate.label} ${resolvedIssueDate.formatted}`.slice(0, 28), x + w - 3.2, y + 4.5, { align: "right" });
+  }
+
+  const bandH = 11.4;
+  const bandY = y + h - bandH;
+  drawWatermarkInBody(doc, x, y + headerH + 0.5, w, bandY - (y + headerH + 0.5), opts);
+
+  let cursorY = y + headerH + 4;
+  const padX = x + 3.2;
+  const innerW = w - 6.4;
+
+  // Guardian emergency contact
+  if (emergency.hasAnyGuardianToggle) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(5.1);
+    doc.setTextColor(100, 116, 139);
+    doc.text("EMERGENCY GUARDIAN CONTACT", padX, cursorY);
+    const emergencyText =
+      emergency.guardianParts.map((p) => p.text).join(" · ") ||
+      "Contact school administration office";
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.7);
+    doc.setTextColor(15, 23, 42);
+    const emLines = doc.splitTextToSize(emergencyText, innerW).slice(0, 2);
+    doc.text(emLines, padX, cursorY + 2.8);
+    cursorY += emLines.length * 3 + 3;
+  }
+
+  // Optional school emergency hotline
+  if (emergency.hotline) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(5.1);
+    doc.setTextColor(100, 116, 139);
+    doc.text("SCHOOL EMERGENCY HOTLINE", padX, cursorY);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(6.7);
+    doc.setTextColor(15, 23, 42);
+    doc.text(emergency.hotline.slice(0, 42), padX, cursorY + 2.8);
+    cursorY += 5.8;
+  }
+
+  // Optional school campus address
+  if (emergency.schoolAddress) {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(5.1);
+    doc.setTextColor(100, 116, 139);
+    doc.text("SCHOOL CAMPUS", padX, cursorY);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6.3);
+    doc.setTextColor(30, 41, 59);
+    const addrLines = doc.splitTextToSize(emergency.schoolAddress, innerW).slice(0, 2);
+    doc.text(addrLines, padX, cursorY + 2.7);
+    cursorY += addrLines.length * 2.8 + 2.8;
+  }
+
+  // Optional return notice
+  if (emergency.fields.showReturnNotice) {
+    const notice = `This card remains the property of ${schoolName}. It is non-transferable and must be presented on campus. If found, please return to the school administration office.`;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(5.5);
+    doc.setTextColor(71, 85, 105);
+    const noticeLines = doc.splitTextToSize(notice, innerW).slice(0, isPortrait ? 5 : 3);
+    doc.text(noticeLines, padX, cursorY);
+  }
+
+  // Optional signature lines & uploaded digital authority signature
+  if (resolvedSignature.hasVisibleLine) {
+    const sigY = bandY - 4.2;
+    const slots = [];
+    if (resolvedSignature.showAuthoritySignature) {
+      slots.push({
+        label: resolvedSignature.authorityLabel,
+        imgUrl: resolvedSignature.authoritySignatureUrl,
+      });
+    }
+    if (resolvedSignature.showStudentSignature) {
+      slots.push({
+        label: resolvedSignature.studentLabel,
+        imgUrl: "",
+      });
+    }
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.22);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(5.1);
+    doc.setTextColor(100, 116, 139);
+
+    if (slots.length === 1) {
+      const slotW = innerW * 0.62;
+      const sx = x + (w - slotW) / 2;
+      const imgFmt = detectJsPdfImageFormat(slots[0].imgUrl);
+      if (imgFmt) {
+        try {
+          doc.addImage(slots[0].imgUrl, imgFmt, sx + slotW * 0.15, sigY - 4.6, slotW * 0.7, 4.2);
+        } catch {
+          // ignore invalid image
+        }
+      }
+      doc.line(sx, sigY, sx + slotW, sigY);
+      doc.text(slots[0].label.slice(0, 28), sx + slotW / 2, sigY + 2.4, { align: "center" });
+    } else {
+      const sigColW = (innerW - 5) / 2;
+      slots.forEach((slot, sIdx) => {
+        const sx = sIdx === 0 ? padX : padX + sigColW + 5;
+        const imgFmt = detectJsPdfImageFormat(slot.imgUrl);
+        if (imgFmt) {
+          try {
+            doc.addImage(slot.imgUrl, imgFmt, sx + sigColW * 0.1, sigY - 4.6, sigColW * 0.8, 4.2);
+          } catch {
+            // ignore invalid image
+          }
+        }
+        doc.line(sx, sigY, sx + sigColW, sigY);
+        doc.text(slot.label.slice(0, 24), sx + sigColW / 2, sigY + 2.4, { align: "center" });
+      });
+    }
+  }
+
+  // Secondary pure-white barcode strip
+  doc.setFillColor(255, 255, 255);
+  doc.rect(x + 0.4, bandY, w - 0.8, bandH - 0.4, "F");
+  doc.setDrawColor(226, 232, 240);
+  doc.line(x + 1.5, bandY, x + w - 1.5, bandY);
+  const bcW = isPortrait ? w - 8 : 60;
+  drawVectorCode128(doc, barcodeValue, x + (w - bcW) / 2, bandY + 1.2, bcW, 6.2, 5.5);
+
+  if (opts.showCropMarks !== false) {
+    drawCropMarks(doc, x, y, w, h);
+  }
+}
+
+/**
+ * Generates and downloads a print-ready A4 PDF sheet containing one or more CR80 student ID cards.
+ */
+export function downloadStudentIdCardsPdf({
+  students = [],
+  schoolName = "SchoolFlow Academy",
+  schoolAddress = "",
+  schoolLogoUrl = "",
+  orientation = "landscape",
+  theme = "navy",
+  customColors = null,
+  watermarkUrl = "",
+  watermarkOpacity = 0.1,
+  watermarkPlacement = "center",
+  emergencyFields = null,
+  issueDateConfig = null,
+  signatureConfig = null,
+  academicSession = "",
+  validThru = "",
+  includeBack = true,
+  issueDate = "",
+  filename = "schoolflow-student-id-cards.pdf",
+} = {}) {
+  const list = Array.isArray(students) ? students : [];
+  if (!list.length) {
+    throw new Error("Select at least one student to export ID cards.");
+  }
+
+  const doc = new jsPDF({
+    orientation: "portrait",
+    unit: "mm",
+    format: "a4",
+  });
+
+  const isPortrait = orientation === "portrait";
+  const cardW = isPortrait ? 53.98 : 85.6;
+  const cardH = isPortrait ? 85.6 : 53.98;
+  const marginX = 12;
+  const marginTop = 22;
+  const gapX = 10;
+  const gapY = 8;
+  const cols = isPortrait ? 3 : 2;
+  const rowsPerPage = isPortrait ? 3 : 4;
+
+  // Flatten card faces to render
+  const faces = [];
+  for (const stu of list) {
+    faces.push({ side: "front", stu });
+    if (includeBack) {
+      faces.push({ side: "back", stu });
+    }
+  }
+
+  const drawPageHeader = (pageNumber, totalPages) => {
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`${String(schoolName || "SchoolFlow Academy").slice(0, 60)} — Student ID Cards`, marginX, 12);
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `CR80 Standard (${isPortrait ? "53.98 x 85.6mm" : "85.6 x 53.98mm"}) · Print at 100% scale · Page ${pageNumber} of ${totalPages}`,
+      marginX,
+      16.5
+    );
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.25);
+    doc.line(marginX, 18.5, 210 - marginX, 18.5);
+  };
+
+  const perPage = cols * rowsPerPage;
+  const totalPages = Math.max(1, Math.ceil(faces.length / perPage));
+
+  const cardOpts = {
+    schoolName,
+    schoolAddress,
+    schoolLogoUrl,
+    orientation,
+    theme,
+    customColors,
+    watermarkUrl,
+    watermarkOpacity,
+    watermarkPlacement,
+    emergencyFields,
+    issueDateConfig,
+    signatureConfig,
+    academicSession,
+    validThru,
+    issueDate,
+    showCropMarks: true,
+  };
+
+  faces.forEach((face, idx) => {
+    const pageIdx = Math.floor(idx / perPage);
+    const slotIdx = idx % perPage;
+    if (idx > 0 && slotIdx === 0) {
+      doc.addPage("a4", "portrait");
+    }
+    if (slotIdx === 0) {
+      drawPageHeader(pageIdx + 1, totalPages);
+    }
+
+    const col = slotIdx % cols;
+    const row = Math.floor(slotIdx / cols);
+    const x = marginX + col * (cardW + gapX);
+    const y = marginTop + row * (cardH + gapY);
+
+    if (face.side === "front") {
+      drawFrontCard(doc, face.stu, x, y, cardOpts);
+    } else {
+      drawBackCard(doc, face.stu, x, y, cardOpts);
+    }
+  });
+
+  doc.save(filename);
+  return { ok: true, count: list.length, pages: totalPages, filename };
+}

@@ -366,6 +366,10 @@
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
             <span class="nav-label">Subscription &amp; Billing</span>
           </button>
+          <button data-tab="settings" type="button" class="hidden" title="Settings">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="nav-label">Settings</span>
+          </button>
         </div>
 
         <div class="nav-group">
@@ -884,6 +888,7 @@
         </div>
         <div class="row-tight">
           <span id="admissionCount" class="status">0 pending</span>
+          <button id="openAdmissionNumberSettingsBtn" type="button" class="secondary btn-sm hidden">Admission numbering</button>
           <button id="openCatchmentFromAdmissions" type="button" class="secondary btn-sm">Catchment &amp; transport</button>
         </div>
       </div>
@@ -948,6 +953,13 @@
               <div id="admissionAddressAutocomplete" class="sf-autocomplete-host"></div>
               <input id="admissionAddressFallback" class="hidden" type="text" maxlength="240" placeholder="Enter street address or landmark (optional)">
               <small id="admissionAddressPreview" class="muted" style="display:block;margin-top:4px">Optional address saved for transport planning and catchment records.</small>
+            </div>
+            <div id="admissionAutoCodeBanner" class="sf-adm-auto-banner" style="grid-column:1/-1">
+              <div>
+                <span class="sf-adm-auto-label">Next admission number (auto-generated)</span>
+                <strong id="admissionAutoCodePreview" class="sf-adm-auto-code">SF/2026/001</strong>
+              </div>
+              <button id="admissionAutoCodeConfigureBtn" type="button" class="secondary btn-sm">Configure format</button>
             </div>
             <div class="field" style="grid-column:1/-1;margin-bottom:0">
               <button type="submit">Submit admission</button>
@@ -1367,9 +1379,15 @@
         </form>
         <form id="studentForm">
           <h3>Add student</h3>
-          <div class="field"><label for="studentName">Student full name</label><input id="studentName" required></div>
-          <div class="field"><label for="studentCode">Student ID (optional)</label><input id="studentCode"></div>
+          <div class="field"><label for="studentName">Student full name</label><input id="studentName" required maxlength="160"></div>
           <div class="field"><label for="studentClass">Class</label><select id="studentClass" required><option value="">Choose a class</option></select></div>
+          <div id="studentAutoCodeBanner" class="sf-adm-auto-banner">
+            <div>
+              <span class="sf-adm-auto-label">Admission number (automatic)</span>
+              <strong id="studentAutoCodePreview" class="sf-adm-auto-code">SF/2026/001</strong>
+            </div>
+            <button id="studentAutoCodeConfigureBtn" type="button" class="secondary btn-sm">Format</button>
+          </div>
           <button type="submit">Add student</button>
         </form>
       </div>
@@ -1398,8 +1416,8 @@
             </div>
           </div>
           <div class="field">
-            <label for="studentCsvPaste">Or paste CSV rows directly</label>
-            <textarea id="studentCsvPaste" rows="4" placeholder="full_name,class_name,student_code,guardian_name,guardian_phone,guardian_email&#10;Adaeze Okafor,Primary 1,SF-2026-101,Ngozi Okafor,08031234567,ngozi@example.com"></textarea>
+            <label for="studentCsvPaste">Or paste CSV rows directly (leave <code>student_code</code> blank to auto-generate using your school's format)</label>
+            <textarea id="studentCsvPaste" rows="4" placeholder="full_name,class_name,student_code,guardian_name,guardian_phone,guardian_email&#10;Adaeze Okafor,Primary 1,,Ngozi Okafor,08031234567,ngozi@example.com"></textarea>
           </div>
           <div class="row-tight" style="flex-wrap:wrap;gap:16px;margin-bottom:12px">
             <label class="sf-check-label" for="studentCsvAutoApprove">
@@ -1467,12 +1485,17 @@
       </div>
 
       <section class="sub-section">
-        <div class="row-tight" style="justify-content:space-between;margin-bottom:12px">
+        <div class="row-tight" style="justify-content:space-between;margin-bottom:12px;gap:10px;flex-wrap:wrap">
           <div>
             <h3 style="margin:0">Student directory</h3>
-            <small class="muted">Search by student name or admission number, then open a profile to view term score trends and attendance.</small>
+            <small class="muted">Search by student name or admission number, open profiles, or print CR80 student ID cards with photos and barcodes.</small>
           </div>
-          <span id="studentCount" class="status">0 students</span>
+          <div class="row-tight" style="gap:8px;flex-wrap:wrap">
+            <span id="studentCount" class="status">0 students</span>
+            <button type="button" id="openIdCardVerifyBtn" class="secondary btn-sm">Verify ID card</button>
+            <button type="button" id="openIdCardCustomizeBtn" class="secondary btn-sm hidden">Customize ID cards</button>
+            <button type="button" id="openBatchIdCardsBtn" class="secondary btn-sm">Print ID cards</button>
+          </div>
         </div>
 
         <div class="grid three">
@@ -1490,7 +1513,10 @@
               <h3 id="studentProfileTitle" style="font-size:17px;margin-bottom:2px">Student profile</h3>
               <p id="studentProfileSub" class="muted"></p>
             </div>
-            <button type="button" id="closeStudentProfile" class="secondary btn-sm">Close profile</button>
+            <div class="row-tight" style="gap:8px">
+              <button type="button" id="openProfileIdCardBtn" class="secondary btn-sm">ID Card</button>
+              <button type="button" id="closeStudentProfile" class="secondary btn-sm">Close profile</button>
+            </div>
           </div>
 
           <div id="studentProfileSummary" class="report-kpis"></div>
@@ -2627,6 +2653,159 @@
         <div id="billingPaymentHistoryHost"><p class="muted">Loading billing history…</p></div>
       </div>
     </section>
+
+    <section id="tab-settings" class="panel hidden" aria-labelledby="admCfgPageTitle">
+      <div class="section-bar">
+        <div>
+          <p class="sf-adm-breadcrumb" aria-label="Settings breadcrumb">Settings <span>/</span> Admissions <span>/</span> <strong>Admission Number Configuration</strong></p>
+          <h2 id="admCfgPageTitle">Admission Number Configuration</h2>
+          <p class="muted">Configure how SchoolFlow automatically generates unique admission numbers for newly registered students in your school.</p>
+        </div>
+        <div class="row-tight">
+          <button id="refreshAdmCfgBtn" type="button" class="secondary btn-sm">Refresh status</button>
+        </div>
+      </div>
+
+      <div id="admCfgAccessNotice" class="message hidden" role="status">
+        Only school administrators or owners can modify admission number settings.
+      </div>
+
+      <div id="admCfgStatus" class="message hidden" role="status" aria-live="polite"></div>
+
+      <div id="admCfgWorkspace" class="sf-adm-cfg-grid">
+        <form id="admissionNumberConfigForm" class="sf-adm-cfg-form" novalidate>
+          <div class="sf-adm-section-head">
+            <h3>Number format rules</h3>
+            <p class="muted">Changes apply strictly to future admissions. Existing students keep their original admission numbers permanently.</p>
+          </div>
+
+          <div class="sf-adm-field-grid">
+            <div class="field">
+              <label for="admCfgPrefix">School prefix</label>
+              <input id="admCfgPrefix" name="prefix" type="text" maxlength="12" value="SF" placeholder="e.g. SF, OIS, BIS" autocomplete="off" required>
+              <small class="muted">1–12 uppercase letters or numbers, no spaces or symbols.</small>
+            </div>
+
+            <div class="field">
+              <label for="admCfgSeparator">Separator</label>
+              <select id="admCfgSeparator" name="separator">
+                <option value="/">Slash (/)</option>
+                <option value="-">Hyphen (-)</option>
+                <option value="">No separator</option>
+              </select>
+              <small class="muted">Character placed between prefix, year, and sequence.</small>
+            </div>
+
+            <div class="field">
+              <label for="admCfgIncludeYear">Include admission year</label>
+              <select id="admCfgIncludeYear" name="includeYear">
+                <option value="true">Yes</option>
+                <option value="false">No</option>
+              </select>
+              <small class="muted">Include the active academic year in generated numbers.</small>
+            </div>
+
+            <div class="field" id="admCfgYearFormatField">
+              <label for="admCfgYearFormat">Admission year format</label>
+              <select id="admCfgYearFormat" name="yearFormat">
+                <option value="YYYY">Four-digit year (YYYY, e.g. 2026)</option>
+              </select>
+              <small class="muted">Derived from your school's configured academic year.</small>
+            </div>
+
+            <div class="field">
+              <label for="admCfgAcademicYear">Active academic year</label>
+              <input id="admCfgAcademicYear" name="academicYear" type="text" maxlength="9" placeholder="e.g. 2026/2027" autocomplete="off" required>
+              <small class="muted">Used for academic-year resets and the 4-digit year segment (YYYY or YYYY/YYYY).</small>
+            </div>
+
+            <div class="field">
+              <label for="admCfgStartNumber">Starting number</label>
+              <input id="admCfgStartNumber" name="startingNumber" type="number" min="1" max="99999999" step="1" value="1" required>
+              <small class="muted">First sequential number (for example: 1, 100, or 1000).</small>
+            </div>
+
+            <div class="field">
+              <label for="admCfgNumberLength">Number of digits</label>
+              <select id="admCfgNumberLength" name="numberLength">
+                <option value="3">3 digits (e.g. 001)</option>
+                <option value="4">4 digits (e.g. 0001)</option>
+                <option value="5">5 digits (e.g. 00001)</option>
+                <option value="6">6 digits (e.g. 000001)</option>
+                <option value="7">7 digits (e.g. 0000001)</option>
+                <option value="8">8 digits (e.g. 00000001)</option>
+              </select>
+              <small class="muted">Must be wide enough to display your starting number.</small>
+            </div>
+
+            <div class="field">
+              <label for="admCfgResetPolicy">Numbering reset policy</label>
+              <select id="admCfgResetPolicy" name="resetPolicy">
+                <option value="academic_year">Reset numbering every academic year</option>
+                <option value="continuous">Continue numbering permanently</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="admCfgResetExplanation" class="sf-adm-policy-box" aria-live="polite">
+            Sequential numbering starts fresh from your starting number whenever your school moves to a new configured academic year (e.g., 2026/2027 → 2027/2028). Previous years' numbers are permanently preserved.
+          </div>
+
+          <div id="admCfgValidationError" class="message error hidden" role="alert"></div>
+
+          <div class="sf-adm-form-actions">
+            <button id="saveAdmCfgBtn" type="submit">Save configuration</button>
+            <button id="resetAdmCfgBtn" type="button" class="secondary">Reset to defaults</button>
+          </div>
+        </form>
+
+        <aside class="sf-adm-preview-panel" aria-label="Live admission number preview and status">
+          <div class="sf-adm-preview-box">
+            <span class="sf-adm-preview-kicker">Next admission number preview</span>
+            <div id="admCfgLivePreview" class="sf-adm-preview-code" aria-live="polite">SF/2026/001</div>
+            <div class="sf-adm-preview-seq-wrap">
+              <span class="muted">Upcoming sequence:</span>
+              <span id="admCfgPreviewExamples" class="sf-adm-preview-seq">SF/2026/001 · SF/2026/002 · SF/2026/003</span>
+            </div>
+          </div>
+
+          <div class="sf-adm-status-block">
+            <h3>Current numbering status</h3>
+            <dl class="sf-adm-status-list">
+              <div>
+                <dt>Active academic year</dt>
+                <dd id="admCfgStatusYear">2026/2027</dd>
+              </div>
+              <div>
+                <dt>Active sequence counter</dt>
+                <dd id="admCfgStatusBucket" class="sf-mono">AY:2026/2027</dd>
+              </div>
+              <div>
+                <dt>Last issued number</dt>
+                <dd id="admCfgStatusLast" class="sf-mono">None yet</dd>
+              </div>
+              <div>
+                <dt>Next sequence value</dt>
+                <dd id="admCfgStatusNext" class="sf-mono">001</dd>
+              </div>
+              <div>
+                <dt>Total numbers allocated</dt>
+                <dd id="admCfgStatusTotal" class="sf-mono">0</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="sf-adm-safeguard-note">
+            <strong>Data protection guarantees</strong>
+            <ul>
+              <li>Existing students retain their original admission numbers permanently.</li>
+              <li>Assigned numbers are never reused, even if a student withdraws or is removed.</li>
+              <li>Concurrent registrations are serialized atomically to prevent duplicate numbers.</li>
+            </ul>
+          </div>
+        </aside>
+      </div>
+    </section>
   </section>
 
   <section id="subscriptionLockoutView" class="panel sf-lockout-shell hidden" aria-live="polite">
@@ -2676,14 +2855,14 @@
             <label for="qaStudentName">Student full name</label>
             <input id="qaStudentName" required maxlength="160" placeholder="e.g. Chinedu Okafor" autocomplete="off">
           </div>
-          <div class="grid">
-            <div class="field">
-              <label for="qaStudentClass">Class</label>
-              <select id="qaStudentClass" required><option value="">Choose a class</option></select>
-            </div>
-            <div class="field">
-              <label for="qaStudentCode">Admission / Student ID (optional)</label>
-              <input id="qaStudentCode" maxlength="80" placeholder="e.g. SF-2026-041" autocomplete="off">
+          <div class="field">
+            <label for="qaStudentClass">Class</label>
+            <select id="qaStudentClass" required><option value="">Choose a class</option></select>
+          </div>
+          <div id="qaStudentAutoCodeBanner" class="sf-adm-auto-banner">
+            <div>
+              <span class="sf-adm-auto-label">Admission number (auto-generated)</span>
+              <strong id="qaStudentAutoCodePreview" class="sf-adm-auto-code">SF/2026/001</strong>
             </div>
           </div>
           <div class="sf-modal-foot">
@@ -3020,6 +3199,10 @@
           <div class="sf-qr-camera-col">
             <div id="qrViewport" class="sf-qr-viewport">
               <video id="qrVideo" playsinline muted></video>
+              <button type="button" id="qrFlipCamBtn" class="sf-cam-flip-btn" aria-label="Toggle front and rear camera" aria-pressed="false" title="Toggle between rear and front camera">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></svg>
+                <span id="qrFlipCamLabel">Rear · Flip to Front</span>
+              </button>
               <div class="sf-qr-reticle" aria-hidden="true">
                 <span class="sf-qr-corner tl"></span>
                 <span class="sf-qr-corner tr"></span>
@@ -3034,7 +3217,7 @@
 
             <div class="sf-qr-controls-row">
               <button type="button" id="qrToggleCamBtn" class="secondary btn-sm">Pause camera</button>
-              <button type="button" id="qrSwitchCamBtn" class="secondary btn-sm">Switch camera</button>
+              <button type="button" id="qrSwitchCamBtn" class="secondary btn-sm" aria-pressed="false">Camera: Rear</button>
               <label class="secondary btn-sm sf-qr-file-btn" for="qrPhotoFileInput">
                 <span>Scan from photo</span>
                 <input id="qrPhotoFileInput" type="file" accept="image/*" capture="environment" class="sr-only">
@@ -3093,6 +3276,415 @@
     </div>
   </div>
 
+  <!-- Printable Student ID Card Generator Modal (CR80 + Photo + Code 128 Barcode) -->
+  <div id="studentIdCardBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="studentIdCardModal" class="sf-modal sf-idcard-modal" role="dialog" aria-modal="true" aria-labelledby="studentIdCardTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="studentIdCardTitle">Student ID Card</h2>
+          <p class="muted" id="studentIdCardSub">CR80 standard (85.6 × 53.98 mm) with portrait photo and scannable Code 128 barcode.</p>
+        </div>
+        <button id="closeStudentIdCardBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close student ID card generator">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="sf-idcard-workspace">
+        <div class="sf-idcard-stage-wrap">
+          <div class="sf-idcard-stage-bar">
+            <span>Live print preview</span>
+            <span class="sf-idcard-dim-note">CR80 · 100% scale on A4</span>
+          </div>
+          <div id="idCardPreviewStage" class="sf-idcard-preview-stage"></div>
+        </div>
+
+        <aside class="sf-idcard-controls">
+          <div id="idCardPhotoSection" class="sf-idcard-control-block">
+            <div class="sf-idcard-block-title">Student photo</div>
+            <div class="sf-idcard-photo-row">
+              <div id="idCardPhotoThumb" class="sf-idcard-photo-thumb"></div>
+              <div class="sf-idcard-photo-actions">
+                <input id="idCardPhotoInput" type="file" accept="image/png,image/jpeg,image/webp" class="hidden">
+                <div class="row-tight" style="gap:6px;flex-wrap:wrap">
+                  <button type="button" id="idCardUploadPhotoBtn" class="secondary btn-sm">Upload photo</button>
+                  <button type="button" id="idCardRemovePhotoBtn" class="secondary btn-sm hidden">Remove</button>
+                </div>
+                <small id="idCardPhotoStatus" class="muted">Portrait 3:4 · PNG, JPG, or WebP (auto-cropped &amp; saved).</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="sf-idcard-control-block">
+            <div class="sf-idcard-block-head">
+              <span class="sf-idcard-block-title">Card format</span>
+              <button type="button" id="idCardOpenCustomizeFromModalBtn" class="secondary btn-sm hidden">Customize</button>
+            </div>
+            <div class="sf-idcard-form-grid">
+              <div class="field" style="margin:0">
+                <label for="idCardOrientation">Orientation</label>
+                <select id="idCardOrientation">
+                  <option value="landscape">Landscape (85.6 × 54 mm)</option>
+                  <option value="portrait">Portrait (54 × 85.6 mm)</option>
+                </select>
+              </div>
+              <div class="field" style="margin:0">
+                <label for="idCardTheme">Card theme</label>
+                <select id="idCardTheme">
+                  <option value="navy">Royal Navy</option>
+                  <option value="emerald">Academic Emerald</option>
+                  <option value="burgundy">Heritage Burgundy</option>
+                  <option value="slate">Modern Slate</option>
+                  <option value="custom">Custom school theme</option>
+                </select>
+              </div>
+              <div class="field" style="margin:0">
+                <label for="idCardSessionInput">Academic session</label>
+                <input id="idCardSessionInput" type="text" maxlength="24" placeholder="e.g. 2026/2027">
+              </div>
+              <div class="field" style="margin:0">
+                <label for="idCardValidThruInput">Valid through</label>
+                <input id="idCardValidThruInput" type="text" maxlength="20" placeholder="e.g. Aug 2027">
+              </div>
+              <div id="idCardIssueDateOverrideWrap" class="field" style="margin:0;grid-column:1 / -1">
+                <label for="idCardIssueDateInput">Issue date (optional)</label>
+                <input id="idCardIssueDateInput" type="date">
+              </div>
+            </div>
+            <label class="sf-idcard-checkbox-row" for="idCardIncludeBack">
+              <input id="idCardIncludeBack" type="checkbox" checked>
+              <span>Include back side (emergency guardian contact, signature &amp; barcode)</span>
+            </label>
+          </div>
+
+          <div class="sf-idcard-control-block">
+            <div class="sf-idcard-block-title">Code 128 barcode payload</div>
+            <code id="idCardBarcodeValuePreview" class="sf-idcard-code-preview">—</code>
+            <small class="muted">Automatically encodes the student's permanent admission number for gate, library, and attendance barcode scanners.</small>
+          </div>
+
+          <div id="idCardStatusMsg" class="message hidden" role="status"></div>
+        </aside>
+      </div>
+
+      <div class="sf-modal-foot sf-debug-foot">
+        <button id="printStudentIdCardsBtn" type="button">Print ID card</button>
+        <button id="downloadStudentIdCardsPdfBtn" type="button" class="secondary">Download PDF</button>
+        <button id="cancelStudentIdCardBtn" type="button" class="secondary">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Administrator Student ID Card Customization Modal (Custom Colors, Watermark & Emergency Fields) -->
+  <div id="idCardCustomizeBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="idCardCustomizeModal" class="sf-modal sf-idcard-modal sf-idcard-custom-modal" role="dialog" aria-modal="true" aria-labelledby="idCardCustomizeTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="idCardCustomizeTitle">Customize Student ID Cards</h2>
+          <p class="muted" id="idCardCustomizeSub">Configure school color themes, upload an official watermark seal, and choose which emergency contact fields print on the back.</p>
+        </div>
+        <button id="closeIdCardCustomizeBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close ID card customization">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="sf-idcard-workspace sf-idcard-custom-workspace">
+        <div class="sf-idcard-stage-wrap">
+          <div class="sf-idcard-stage-bar">
+            <span>Live Front &amp; Back preview</span>
+            <select id="idCardCustomPreviewOrientation" class="sf-idcard-mini-select" aria-label="Preview orientation">
+              <option value="landscape">Landscape</option>
+              <option value="portrait">Portrait</option>
+            </select>
+          </div>
+          <div id="idCardCustomizePreviewStage" class="sf-idcard-preview-stage sf-idcard-preview-stage--single"></div>
+        </div>
+
+        <aside class="sf-idcard-controls">
+          <div class="sf-idcard-control-block">
+            <div class="sf-idcard-block-title">Color theme</div>
+            <div id="idCardPresetSwatches" class="sf-idcard-preset-grid" role="group" aria-label="ID card color themes">
+              <button type="button" class="sf-idcard-preset-btn" data-idcard-preset="navy"><span class="sf-idcard-swatch-dot" style="background:#0f2a5c;border-color:#c59b27"></span>Navy</button>
+              <button type="button" class="sf-idcard-preset-btn" data-idcard-preset="emerald"><span class="sf-idcard-swatch-dot" style="background:#0f4c3a;border-color:#c99b2e"></span>Emerald</button>
+              <button type="button" class="sf-idcard-preset-btn" data-idcard-preset="burgundy"><span class="sf-idcard-swatch-dot" style="background:#6b1426;border-color:#c59535"></span>Burgundy</button>
+              <button type="button" class="sf-idcard-preset-btn" data-idcard-preset="slate"><span class="sf-idcard-swatch-dot" style="background:#1e293b;border-color:#2563eb"></span>Slate</button>
+              <button type="button" class="sf-idcard-preset-btn" data-idcard-preset="custom"><span class="sf-idcard-swatch-dot sf-idcard-swatch-dot--custom"></span>Custom</button>
+            </div>
+            <div class="sf-idcard-color-grid">
+              <div class="sf-idcard-color-field">
+                <label for="idCardCustomPrimaryHex">Header / brand</label>
+                <div class="sf-idcard-color-input-row">
+                  <input id="idCardCustomPrimaryColor" type="color" value="#0f2a5c" aria-label="Header primary color picker">
+                  <input id="idCardCustomPrimaryHex" type="text" maxlength="7" value="#0f2a5c" spellcheck="false" autocomplete="off">
+                </div>
+              </div>
+              <div class="sf-idcard-color-field">
+                <label for="idCardCustomAccentHex">Accent bar</label>
+                <div class="sf-idcard-color-input-row">
+                  <input id="idCardCustomAccentColor" type="color" value="#c59b27" aria-label="Accent bar color picker">
+                  <input id="idCardCustomAccentHex" type="text" maxlength="7" value="#c59b27" spellcheck="false" autocomplete="off">
+                </div>
+              </div>
+              <div class="sf-idcard-color-field">
+                <label for="idCardCustomSurfaceHex">Card surface</label>
+                <div class="sf-idcard-color-input-row">
+                  <input id="idCardCustomSurfaceColor" type="color" value="#ffffff" aria-label="Card surface color picker">
+                  <input id="idCardCustomSurfaceHex" type="text" maxlength="7" value="#ffffff" spellcheck="false" autocomplete="off">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sf-idcard-control-block">
+            <div class="sf-idcard-block-title">School watermark</div>
+            <div class="sf-idcard-wm-row">
+              <div id="idCardWatermarkThumb" class="sf-idcard-wm-thumb"><span>None</span></div>
+              <div class="sf-idcard-photo-actions">
+                <input id="idCardWatermarkInput" type="file" accept="image/png,image/jpeg,image/webp" class="hidden">
+                <div class="row-tight" style="gap:6px;flex-wrap:wrap">
+                  <button type="button" id="idCardUploadWatermarkBtn" class="secondary btn-sm">Upload watermark</button>
+                  <button type="button" id="idCardUseCrestWatermarkBtn" class="secondary btn-sm">Use school crest</button>
+                  <button type="button" id="idCardRemoveWatermarkBtn" class="secondary btn-sm hidden">Remove</button>
+                </div>
+                <small class="muted">Transparent PNG or school seal · printed behind card text while keeping barcodes high-contrast.</small>
+              </div>
+            </div>
+            <div class="sf-idcard-form-grid">
+              <div class="field" style="margin:0">
+                <label for="idCardWatermarkPlacement">Placement</label>
+                <select id="idCardWatermarkPlacement">
+                  <option value="center">Centered emblem</option>
+                  <option value="corner">Bottom-right seal</option>
+                  <option value="tiled">Diagonal pattern</option>
+                </select>
+              </div>
+              <div class="field" style="margin:0">
+                <label for="idCardWatermarkOpacity">Opacity <span id="idCardWatermarkOpacityVal" class="sf-idcard-range-val">10%</span></label>
+                <input id="idCardWatermarkOpacity" type="range" min="4" max="30" step="1" value="10">
+              </div>
+            </div>
+          </div>
+
+          <div class="sf-idcard-control-block">
+            <div class="sf-idcard-block-title">Emergency contact &amp; back-side fields</div>
+            <div class="sf-idcard-toggle-list">
+              <label class="sf-idcard-checkbox-row" for="idCardToggleDefaultBack">
+                <input id="idCardToggleDefaultBack" type="checkbox" checked>
+                <span>Include back side by default when printing</span>
+              </label>
+              <label class="sf-idcard-checkbox-row" for="idCardToggleGuardianName">
+                <input id="idCardToggleGuardianName" type="checkbox" checked>
+                <span>Guardian full name</span>
+              </label>
+              <label class="sf-idcard-checkbox-row" for="idCardToggleGuardianPhone">
+                <input id="idCardToggleGuardianPhone" type="checkbox" checked>
+                <span>Guardian phone number</span>
+              </label>
+              <label class="sf-idcard-checkbox-row" for="idCardToggleGuardianEmail">
+                <input id="idCardToggleGuardianEmail" type="checkbox">
+                <span>Guardian email address</span>
+              </label>
+              <label class="sf-idcard-checkbox-row" for="idCardToggleSchoolAddress">
+                <input id="idCardToggleSchoolAddress" type="checkbox" checked>
+                <span>School campus address</span>
+              </label>
+              <label class="sf-idcard-checkbox-row" for="idCardToggleHotline">
+                <input id="idCardToggleHotline" type="checkbox">
+                <span>School emergency hotline number</span>
+              </label>
+              <div id="idCardEmergencyHotlineWrap" class="field hidden" style="margin:2px 0 4px 24px">
+                <label for="idCardEmergencyHotlineInput">Hotline number</label>
+                <input id="idCardEmergencyHotlineInput" type="text" maxlength="60" placeholder="e.g. +234 800 555 0199">
+              </div>
+              <label class="sf-idcard-checkbox-row" for="idCardToggleReturnNotice">
+                <input id="idCardToggleReturnNotice" type="checkbox" checked>
+                <span>Return-if-found property notice</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="sf-idcard-control-block">
+            <div class="sf-idcard-block-title">Issue date field</div>
+            <label class="sf-idcard-checkbox-row" for="idCardToggleIssueDate">
+              <input id="idCardToggleIssueDate" type="checkbox" checked>
+              <span>Show issue date on printed ID cards</span>
+            </label>
+            <div id="idCardIssueDateFieldsWrap" class="sf-idcard-subfields">
+              <div class="sf-idcard-form-grid">
+                <div class="field" style="margin:0">
+                  <label for="idCardIssueDatePlacement">Placement</label>
+                  <select id="idCardIssueDatePlacement">
+                    <option value="back">Back header</option>
+                    <option value="front">Front details</option>
+                    <option value="both">Front &amp; Back</option>
+                  </select>
+                </div>
+                <div class="field" style="margin:0">
+                  <label for="idCardIssueDateFormat">Date format</label>
+                  <select id="idCardIssueDateFormat">
+                    <option value="iso">YYYY-MM-DD</option>
+                    <option value="short">DD MMM YYYY</option>
+                    <option value="slash">DD/MM/YYYY</option>
+                  </select>
+                </div>
+                <div class="field" style="margin:0">
+                  <label for="idCardIssueDateMode">Date source</label>
+                  <select id="idCardIssueDateMode">
+                    <option value="today">Print date (auto)</option>
+                    <option value="custom">Custom fixed date</option>
+                  </select>
+                </div>
+                <div class="field" style="margin:0">
+                  <label for="idCardIssueDateLabel">Field label</label>
+                  <input id="idCardIssueDateLabel" type="text" maxlength="24" placeholder="e.g. Issued">
+                </div>
+              </div>
+              <div id="idCardCustomIssueDateWrap" class="field hidden" style="margin:0">
+                <label for="idCardCustomIssueDate">Fixed issue date</label>
+                <input id="idCardCustomIssueDate" type="date">
+              </div>
+            </div>
+          </div>
+
+          <div class="sf-idcard-control-block">
+            <div class="sf-idcard-block-title">Signature fields</div>
+            <label class="sf-idcard-checkbox-row" for="idCardToggleSignatures">
+              <input id="idCardToggleSignatures" type="checkbox" checked>
+              <span>Show signature block on back of card</span>
+            </label>
+            <div id="idCardSignatureFieldsWrap" class="sf-idcard-subfields">
+              <label class="sf-idcard-checkbox-row" for="idCardToggleAuthoritySig">
+                <input id="idCardToggleAuthoritySig" type="checkbox" checked>
+                <span>Authorised signatory line</span>
+              </label>
+              <div id="idCardAuthoritySigDetails" class="sf-idcard-sig-detail-box">
+                <div class="field" style="margin:0">
+                  <label for="idCardAuthoritySigLabel">Signatory title</label>
+                  <input id="idCardAuthoritySigLabel" type="text" maxlength="32" placeholder="e.g. Principal / Head Teacher">
+                </div>
+                <div class="sf-idcard-wm-row">
+                  <div id="idCardAuthoritySigThumb" class="sf-idcard-sig-thumb"><span>Ink line</span></div>
+                  <div class="sf-idcard-photo-actions">
+                    <input id="idCardAuthoritySigInput" type="file" accept="image/png,image/jpeg,image/webp" class="hidden">
+                    <div class="row-tight" style="gap:6px;flex-wrap:wrap">
+                      <button type="button" id="idCardUploadAuthoritySigBtn" class="secondary btn-sm">Upload signature</button>
+                      <button type="button" id="idCardRemoveAuthoritySigBtn" class="secondary btn-sm hidden">Remove</button>
+                    </div>
+                    <small class="muted">Optional digital signature (transparent PNG works best).</small>
+                  </div>
+                </div>
+              </div>
+
+              <label class="sf-idcard-checkbox-row" for="idCardToggleStudentSig">
+                <input id="idCardToggleStudentSig" type="checkbox" checked>
+                <span>Student / cardholder signature line</span>
+              </label>
+              <div id="idCardStudentSigDetails" class="field" style="margin:0 0 0 24px">
+                <label for="idCardStudentSigLabel">Student line label</label>
+                <input id="idCardStudentSigLabel" type="text" maxlength="32" placeholder="e.g. Student Signature">
+              </div>
+            </div>
+          </div>
+
+          <div id="idCardCustomizeStatusMsg" class="message hidden" role="status"></div>
+        </aside>
+      </div>
+
+      <div class="sf-modal-foot sf-debug-foot">
+        <button id="saveIdCardCustomizeBtn" type="button">Save customization</button>
+        <button id="resetIdCardCustomizeBtn" type="button" class="secondary">Reset defaults</button>
+        <button id="cancelIdCardCustomizeBtn" type="button" class="secondary">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Student ID Card Barcode Verification Modal (Live Camera + Photo + USB/Manual Lookup) -->
+  <div id="idCardVerifyBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="idCardVerifyModal" class="sf-modal sf-idcard-modal sf-idverify-modal" role="dialog" aria-modal="true" aria-labelledby="idCardVerifyTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="idCardVerifyTitle">Verify Student ID Card</h2>
+          <p class="muted" id="idCardVerifySub">Scan a student ID card Code 128 barcode or QR badge with your camera to confirm active enrollment and look up the student record.</p>
+        </div>
+        <button id="closeIdCardVerifyBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close ID card verification scanner">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="sf-idverify-workspace">
+        <div class="sf-idverify-camera-col">
+          <div id="idCardVerifyViewport" class="sf-idverify-viewport">
+            <video id="idCardVerifyVideo" class="sf-idverify-video" playsinline muted autoplay></video>
+            <button type="button" id="idCardVerifyFlipCamBtn" class="sf-cam-flip-btn" aria-label="Toggle front and rear camera" aria-pressed="false" title="Toggle between rear and front camera">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></svg>
+              <span id="idCardVerifyFlipCamLabel">Rear · Flip to Front</span>
+            </button>
+            <div class="sf-idverify-reticle" aria-hidden="true">
+              <div class="sf-idverify-frame">
+                <span class="sf-idverify-corner sf-idverify-corner--tl"></span>
+                <span class="sf-idverify-corner sf-idverify-corner--tr"></span>
+                <span class="sf-idverify-corner sf-idverify-corner--bl"></span>
+                <span class="sf-idverify-corner sf-idverify-corner--br"></span>
+                <span class="sf-idverify-laser"></span>
+              </div>
+              <span class="sf-idverify-frame-hint">Center the ID card barcode horizontally inside the frame</span>
+            </div>
+            <div id="idCardVerifyOverlay" class="sf-idverify-overlay">
+              <p id="idCardVerifyOverlayText">Requesting camera access…</p>
+              <button type="button" id="idCardVerifyRetryCamBtn" class="secondary btn-sm hidden">Retry camera</button>
+            </div>
+          </div>
+
+          <div class="sf-idverify-cam-toolbar">
+            <button type="button" id="idCardVerifyToggleCamBtn" class="secondary btn-sm">Pause camera</button>
+            <button type="button" id="idCardVerifySwitchCamBtn" class="secondary btn-sm" aria-pressed="false">Camera: Rear</button>
+            <button type="button" id="idCardVerifyTorchBtn" class="secondary btn-sm hidden" aria-pressed="false">Flashlight</button>
+            <button type="button" id="idCardVerifySoundBtn" class="secondary btn-sm" aria-pressed="true">Sound: On</button>
+            <input id="idCardVerifyPhotoInput" type="file" accept="image/png,image/jpeg,image/webp" class="hidden">
+            <button type="button" id="idCardVerifyUploadPhotoBtn" class="secondary btn-sm">Scan card photo</button>
+          </div>
+
+          <form id="idCardVerifyManualForm" class="sf-idverify-manual-form" autocomplete="off">
+            <label for="idCardVerifyManualInput">Manual lookup or USB barcode scanner</label>
+            <div class="sf-idverify-manual-row">
+              <input id="idCardVerifyManualInput" type="text" maxlength="64" placeholder="Scan or type admission number (e.g. SF/2026/001)">
+              <button type="submit" id="idCardVerifyManualSubmitBtn" class="btn-sm">Verify</button>
+            </div>
+            <small class="muted">Works with handheld USB/Bluetooth barcode readers, Code 128 ID cards, and SchoolFlow QR badges.</small>
+          </form>
+        </div>
+
+        <aside class="sf-idverify-result-col">
+          <div id="idCardVerifyResultPanel" class="sf-idverify-result-panel" aria-live="polite">
+            <div class="sf-idverify-empty">
+              <div class="sf-idverify-empty-icon" aria-hidden="true">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="8" x2="7" y2="16"/><line x1="10" y1="8" x2="10" y2="16"/><line x1="14" y1="8" x2="14" y2="16"/><line x1="17" y1="8" x2="17" y2="16"/></svg>
+              </div>
+              <strong>Ready to verify student ID cards</strong>
+              <p class="muted">Point your camera at the Code 128 barcode on any SchoolFlow ID card, upload a photo, or enter an admission number to verify identity and enrollment status instantly.</p>
+            </div>
+          </div>
+
+          <div class="sf-idverify-history-section">
+            <div class="sf-idverify-history-head">
+              <div>
+                <span class="sf-idcard-block-title">Recent verifications</span>
+                <span id="idCardVerifyHistoryCount" class="sf-idverify-history-count">0 scans</span>
+              </div>
+              <button type="button" id="idCardVerifyClearHistoryBtn" class="secondary btn-sm hidden">Clear log</button>
+            </div>
+            <div id="idCardVerifyHistoryList" class="sf-idverify-history-list">
+              <p class="muted sf-idverify-history-empty">Verified and flagged scans from this session will appear here.</p>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <div class="sf-modal-foot sf-debug-foot">
+        <button id="doneIdCardVerifyBtn" type="button" class="secondary">Close scanner</button>
+      </div>
+    </div>
+  </div>
+
   <div class="shell-footer-note">
     <p class="notice" style="margin:0">Privacy: do not use real student records until your school has reviewed permissions, configured account recovery and email delivery, and tested its access controls. Never put a Supabase service-role key in this page.</p>
   </div>
@@ -3115,6 +3707,10 @@
       <button id="fqScanQrBtn" type="button" class="sf-dock-btn sf-dock-btn--ghost" title="Scan student QR attendance badge">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-3"/><path d="M14 20h6"/></svg>
         <span>Scan QR</span>
+      </button>
+      <button id="fqVerifyIdBtn" type="button" class="sf-dock-btn sf-dock-btn--ghost" title="Verify student ID card barcode using camera">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="8" x2="7" y2="16"/><line x1="11" y1="8" x2="11" y2="16"/><line x1="16" y1="8" x2="16" y2="16"/></svg>
+        <span>Verify ID</span>
       </button>
       <button id="fqCollapseBtn" type="button" class="sf-dock-collapse" aria-label="Minimize quick actions bar" aria-expanded="true" title="Minimize quick actions bar">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>

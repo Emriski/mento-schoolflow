@@ -1,4 +1,4 @@
-const CACHE_NAME = "schoolflow-shell-v16";
+const CACHE_NAME = "schoolflow-shell-v17";
 const PRECACHE_URLS = [
   "/portal.html",
   "/parent.html",

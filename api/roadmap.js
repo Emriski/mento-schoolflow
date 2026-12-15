@@ -11,6 +11,10 @@ import { handleSchoolBrandingRequest } from "./_lib/school-branding.js";
 import { handleClassesManageRequest } from "./_lib/classes-manage.js";
 import { handleFinanceReconciliationRequest } from "./_lib/finance-reconciliation.js";
 import { handleFinanceDiscountsRequest } from "./_lib/finance-discounts.js";
+import {
+  handleAdmissionNumberConfigRequest,
+  handleRegisterStudentRequest,
+} from "./_lib/admission-numbers.js";
 import { handleAcademicAiToolRequest, sendJson } from "./_lib/gemini.js";
 
 export default async function handler(req, res) {
@@ -32,6 +36,8 @@ export default async function handler(req, res) {
   if (route === "classes-manage") return handleClassesManageRequest(req, res);
   if (route === "finance-reconcile") return handleFinanceReconciliationRequest(req, res);
   if (route === "finance-discounts") return handleFinanceDiscountsRequest(req, res);
+  if (route === "admission-numbers-config") return handleAdmissionNumberConfigRequest(req, res);
+  if (route === "admissions-register-student") return handleRegisterStudentRequest(req, res);
   if (route === "ai-academic") return handleAcademicAiToolRequest(req, res);
   return sendJson(res, 404, { error: "Roadmap API route not found." });
 }

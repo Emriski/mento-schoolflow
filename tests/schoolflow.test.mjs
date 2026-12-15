@@ -57,6 +57,44 @@ import {
   getDiscountTypeLabel,
 } from "../src/finance-discount-utils.js";
 import { handleFinanceDiscountsRequest } from "../api/_lib/finance-discounts.js";
+import {
+  CODE128_PATTERNS,
+  encodeCode128B,
+  buildCode128Svg,
+  sanitizeStudentPhotoSource,
+  resolveStudentBarcodeValue,
+  buildStudentIdCardHtml,
+  buildPrintableIdCardsSheetHtml,
+  getStudentIdCardPrintCss,
+  normalizeIdCardCustomization,
+  normalizeIssueDateConfig,
+  normalizeSignatureConfig,
+  formatIdCardDate,
+  resolveEffectiveIssueDate,
+  resolveEffectiveSignatureConfig,
+  resolveIdCardTheme,
+  getContrastTextColor,
+  buildEmergencyContactEntries,
+} from "../src/student-id-card.js";
+import {
+  decodeCode128FromLuminanceRow,
+  decodeCode128FromImageData,
+  parseScannedIdPayload,
+  lookupStudentByBarcode,
+  normalizeCameraFacingMode,
+  getOppositeCameraFacingMode,
+  pickVideoDeviceForFacingMode,
+} from "../src/id-card-scanner.js";
+import {
+  DEFAULT_ADMISSION_NUMBER_CONFIG,
+  formatAdmissionNumber,
+  validateAdmissionNumberConfig,
+} from "../src/admission-number-utils.js";
+import {
+  clearAdmissionNumberFallbackStateForTests,
+  handleAdmissionNumberConfigRequest,
+  handleRegisterStudentRequest,
+} from "../api/_lib/admission-numbers.js";
 
 // ---------------------------------------------------------------------------
 // Test helpers: lightweight mock HTTP req/res + scoped global.fetch stub
@@ -1845,6 +1883,1066 @@ test("computeFeeCollectionStats computes cumulative monthly/weekly trends, term 
   assert.ok(chartSrc.includes("Cumulative Collected"), "Expected cumulative trajectory series in trends chart");
   assert.ok(chartSrc.includes("Fee collection trends"), "Expected dedicated Fee collection trends section");
 });
+
+// ---------------------------------------------------------------------------
+// 17. Custom Admission Number Configuration: Formatting, Validation & All 12 Scenarios
+// ---------------------------------------------------------------------------
+test("Custom Admission Number Configuration: formats, validation, reset policies, concurrency, isolation, RBAC, non-reuse, and retries", async () => {
+  clearAdmissionNumberFallbackStateForTests();
+
+  // --- Pure formatter & validation checks (Scenarios 1-5) ---
+  // 1. Default SF format
+  assert.equal(
+    formatAdmissionNumber(DEFAULT_ADMISSION_NUMBER_CONFIG, 1, { academicYear: "2026/2027" }),
+    "SF/2026/001"
+  );
+  assert.equal(
+    formatAdmissionNumber(DEFAULT_ADMISSION_NUMBER_CONFIG, 2, { academicYear: "2026/2027" }),
+    "SF/2026/002"
+  );
+  assert.equal(
+    formatAdmissionNumber(DEFAULT_ADMISSION_NUMBER_CONFIG, 3, { academicYear: "2026/2027" }),
+    "SF/2026/003"
+  );
+
+  // 2. Custom school prefix
+  assert.equal(
+    formatAdmissionNumber(
+      { prefix: "OIS", includeYear: true, yearFormat: "YYYY", startingNumber: 1, numberLength: 3, separator: "/" },
+      1,
+      { academicYear: "2026/2027" }
+    ),
+    "OIS/2026/001"
+  );
+
+  // 3. Starting number at 100
+  const start100 = validateAdmissionNumberConfig(
+    { prefix: "OIS", includeYear: true, yearFormat: "YYYY", startingNumber: 100, numberLength: 3, separator: "/", academicYear: "2026/2027" }
+  );
+  assert.equal(start100.ok, true);
+  assert.equal(start100.preview, "OIS/2026/100");
+  assert.deepEqual(start100.examples, ["OIS/2026/100", "OIS/2026/101", "OIS/2026/102"]);
+
+  // 4. Four-digit numbers with hyphen
+  assert.equal(
+    formatAdmissionNumber(
+      { prefix: "BIS", includeYear: true, yearFormat: "YYYY", startingNumber: 1, numberLength: 4, separator: "-" },
+      1,
+      { academicYear: "2026/2027" }
+    ),
+    "BIS-2026-0001"
+  );
+
+  // 5. Without admission year & no separator
+  assert.equal(
+    formatAdmissionNumber(
+      { prefix: "SCH", includeYear: false, yearFormat: "YYYY", startingNumber: 1001, numberLength: 4, separator: "" },
+      1001
+    ),
+    "SCH1001"
+  );
+
+  // Invalid configurations rejected
+  assert.equal(validateAdmissionNumberConfig({ prefix: "SF/BAD!", startingNumber: 1, numberLength: 3 }).ok, false);
+  assert.equal(validateAdmissionNumberConfig({ prefix: "SF", startingNumber: 0, numberLength: 3 }).ok, false);
+  assert.equal(validateAdmissionNumberConfig({ prefix: "SF", startingNumber: 1000, numberLength: 3 }).ok, false);
+
+  // --- Full multi-tenant stateful mock Supabase backend covering Scenarios 1-12 ---
+  const SCHOOL_A = "aaaa1111-1111-4111-8111-111111111111";
+  const SCHOOL_B = "bbbb2222-2222-4222-8222-222222222222";
+  const CLASS_A = "aaaa3333-3333-4333-8333-333333333333";
+  const CLASS_B = "bbbb4444-4444-4444-8444-444444444444";
+
+  const USERS = {
+    "token-admin-a1-123456789012345": { id: "11111111-1111-4111-8111-111111111101", role: "admin", schoolId: SCHOOL_A, portal: "staff" },
+    "token-admin-a2-123456789012345": { id: "11111111-1111-4111-8111-111111111102", role: "admin", schoolId: SCHOOL_A, portal: "staff" },
+    "token-head-a-1234567890123456": { id: "11111111-1111-4111-8111-111111111103", role: "head_teacher", schoolId: SCHOOL_A, portal: "staff" },
+    "token-teacher-a-1234567890123": { id: "11111111-1111-4111-8111-111111111104", role: "teacher", schoolId: SCHOOL_A, portal: "staff" },
+    "token-parent-a-12345678901234": { id: "11111111-1111-4111-8111-111111111105", role: "parent", schoolId: SCHOOL_A, portal: "parent" },
+    "token-admin-b1-123456789012345": { id: "22222222-2222-4222-8222-222222222201", role: "admin", schoolId: SCHOOL_B, portal: "staff" },
+  };
+
+  let dbStudents = [
+    { id: "stu-legacy-a1", school_id: SCHOOL_A, class_id: CLASS_A, full_name: "Existing Legacy Student", student_code: "LEGACY/2025/001" },
+  ];
+  let failNextInsert = false;
+  let insertDelayMs = 0;
+  let studentCounter = 1;
+
+  const mockFetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || "GET").toUpperCase();
+    const authHeader = String(init.headers?.Authorization || init.headers?.authorization || "");
+    const tok = authHeader.replace(/^Bearer\s+/i, "").trim();
+    const caller = USERS[tok] || null;
+
+    if (u.includes("/auth/v1/user")) {
+      if (!caller) return jsonResponse({ error: "unauthorized" }, 401);
+      return jsonResponse({ id: caller.id, email: `${caller.role}@school.test` }, 200);
+    }
+    if (u.includes("/rest/v1/profiles?")) {
+      if (!caller || caller.portal !== "staff") return jsonResponse([], 200);
+      return jsonResponse([{ id: caller.id, school_id: caller.schoolId, role: caller.role, full_name: caller.role }], 200);
+    }
+    if (u.includes("/rest/v1/student_guardians?") && method === "GET") {
+      if (caller?.portal === "parent") {
+        return jsonResponse([{ school_id: caller.schoolId, student_id: "stu-legacy-a1" }], 200);
+      }
+      return jsonResponse([], 200);
+    }
+    if (u.includes("/rest/v1/student_guardians") && method === "POST") {
+      return jsonResponse([{ id: "guard-1" }], 201);
+    }
+    if (u.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+      return jsonResponse([], 200);
+    }
+    if (u.includes("/rest/v1/rpc/schoolflow_my_school_id")) {
+      return jsonResponse(caller?.schoolId || null, 200);
+    }
+    if (u.includes("/rest/v1/rpc/schoolflow_my_role")) {
+      return jsonResponse(caller?.role || null, 200);
+    }
+    if (u.includes("/rest/v1/school_ownership_history?")) {
+      return jsonResponse([], 200);
+    }
+    // Simulate pre-migration PostgREST missing RPC so fallback atomic engine is exercised end-to-end
+    if (u.includes("/rest/v1/rpc/schoolflow_get_admission_number_config") ||
+        u.includes("/rest/v1/rpc/schoolflow_save_admission_number_config") ||
+        u.includes("/rest/v1/rpc/schoolflow_register_student_with_admission_number")) {
+      return jsonResponse({ code: "PGRST202", message: "Could not find the function" }, 404);
+    }
+    if (u.includes("/rest/v1/classes?")) {
+      const okClass = (caller?.schoolId === SCHOOL_A && u.includes(CLASS_A)) || (caller?.schoolId === SCHOOL_B && u.includes(CLASS_B));
+      return jsonResponse(okClass ? [{ id: caller.schoolId === SCHOOL_A ? CLASS_A : CLASS_B }] : [], 200);
+    }
+    if (u.includes("/rest/v1/students?") && method === "GET") {
+      const scoped = dbStudents.filter((s) => s.school_id === caller?.schoolId);
+      return jsonResponse(scoped, 200);
+    }
+    if (u.includes("/rest/v1/students") && method === "POST") {
+      if (insertDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, insertDelayMs));
+      }
+      if (failNextInsert) {
+        failNextInsert = false;
+        return jsonResponse({ message: "Simulated transient database write error" }, 500);
+      }
+      const payload = JSON.parse(String(init.body || "{}"));
+      // Enforce unique index per school just like PostgreSQL
+      const dup = dbStudents.find(
+        (s) => s.school_id === payload.school_id && String(s.student_code || "").toLowerCase() === String(payload.student_code || "").toLowerCase()
+      );
+      if (dup) {
+        return jsonResponse({ code: "23505", message: "duplicate key value violates unique constraint" }, 409);
+      }
+      const created = {
+        id: `stu-${String(studentCounter++).padStart(4, "0")}`,
+        ...payload,
+      };
+      dbStudents.push(created);
+      return jsonResponse([created], 201);
+    }
+    return jsonResponse({}, 404);
+  };
+
+  await withMockFetch(mockFetch, async () => {
+    // --- Scenario 11: Unauthorized users attempting to read/change settings ---
+    const unauthRes = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({ method: "GET", url: "/api/settings/admission-numbers", token: "" }), unauthRes);
+    assert.equal(unauthRes.out.statusCode, 401);
+
+    const parentGet = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({ method: "GET", url: "/api/settings/admission-numbers", token: "token-parent-a-12345678901234" }), parentGet);
+    assert.equal(parentGet.out.statusCode, 403);
+
+    const teacherGet = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({ method: "GET", url: "/api/settings/admission-numbers", token: "token-teacher-a-1234567890123" }), teacherGet);
+    assert.equal(teacherGet.out.statusCode, 403);
+
+    const teacherPut = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({
+      method: "PUT",
+      url: "/api/settings/admission-numbers",
+      token: "token-teacher-a-1234567890123",
+      body: { prefix: "HACK", startingNumber: 1, numberLength: 3, separator: "/", includeYear: true, resetPolicy: "academic_year", academicYear: "2026/2027" },
+    }), teacherPut);
+    assert.equal(teacherPut.out.statusCode, 403);
+
+    const headPut = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({
+      method: "PUT",
+      url: "/api/settings/admission-numbers",
+      token: "token-head-a-1234567890123456",
+      body: { prefix: "HT", startingNumber: 1, numberLength: 3, separator: "/", includeYear: true, resetPolicy: "academic_year", academicYear: "2026/2027" },
+    }), headPut);
+    assert.equal(headPut.out.statusCode, 403);
+
+    const teacherReg = makeRes();
+    await handleRegisterStudentRequest(makeReq({
+      method: "POST",
+      url: "/api/admissions/register-student",
+      token: "token-teacher-a-1234567890123",
+      body: { classId: CLASS_A, fullName: "Blocked Student" },
+    }), teacherReg);
+    assert.equal(teacherReg.out.statusCode, 403);
+
+    // --- Scenario 1 & 8: Default SF format + Two administrators registering students simultaneously ---
+    const saveDefaultA = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({
+      method: "PUT",
+      url: "/api/settings/admission-numbers",
+      token: "token-admin-a1-123456789012345",
+      body: { prefix: "SF", includeYear: true, yearFormat: "YYYY", startingNumber: 1, numberLength: 3, separator: "/", resetPolicy: "academic_year", academicYear: "2026/2027" },
+    }), saveDefaultA);
+    assert.equal(saveDefaultA.out.statusCode, 200);
+    assert.equal(saveDefaultA.out.json.status.nextPreview, "SF/2026/001");
+
+    insertDelayMs = 20;
+    const concRes1 = makeRes();
+    const concRes2 = makeRes();
+    const concRes3 = makeRes();
+    await Promise.all([
+      handleRegisterStudentRequest(makeReq({
+        method: "POST",
+        url: "/api/admissions/register-student",
+        token: "token-admin-a1-123456789012345",
+        body: { classId: CLASS_A, fullName: "Concurrent One", idempotencyKey: "conc-1" },
+      }), concRes1),
+      handleRegisterStudentRequest(makeReq({
+        method: "POST",
+        url: "/api/admissions/register-student",
+        token: "token-admin-a2-123456789012345",
+        body: { classId: CLASS_A, fullName: "Concurrent Two", idempotencyKey: "conc-2" },
+      }), concRes2),
+      handleRegisterStudentRequest(makeReq({
+        method: "POST",
+        url: "/api/admissions/register-student",
+        token: "token-admin-a1-123456789012345",
+        body: { classId: CLASS_A, fullName: "Concurrent Three", idempotencyKey: "conc-3" },
+      }), concRes3),
+    ]);
+    insertDelayMs = 0;
+
+    const concurrentCodes = [concRes1, concRes2, concRes3].map((r) => {
+      assert.equal(r.out.statusCode, 201);
+      return r.out.json.studentCode;
+    }).sort();
+    assert.deepEqual(concurrentCodes, ["SF/2026/001", "SF/2026/002", "SF/2026/003"]);
+
+    // --- Scenario 12: Failed registration does NOT burn number; idempotent retry does NOT duplicate ---
+    failNextInsert = true;
+    const failedRes = makeRes();
+    await handleRegisterStudentRequest(makeReq({
+      method: "POST",
+      url: "/api/admissions/register-student",
+      token: "token-admin-a1-123456789012345",
+      body: { classId: CLASS_A, fullName: "Transient Fail Student", idempotencyKey: "retry-key-4" },
+    }), failedRes);
+    assert.equal(failedRes.out.statusCode, 502);
+
+    // Retry after DB recovers MUST receive SF/2026/004 (number was not burned)
+    const recoveredRes = makeRes();
+    await handleRegisterStudentRequest(makeReq({
+      method: "POST",
+      url: "/api/admissions/register-student",
+      token: "token-admin-a1-123456789012345",
+      body: { classId: CLASS_A, fullName: "Transient Fail Student", idempotencyKey: "retry-key-4" },
+    }), recoveredRes);
+    assert.equal(recoveredRes.out.statusCode, 201);
+    assert.equal(recoveredRes.out.json.studentCode, "SF/2026/004");
+
+    // Duplicate retry with same idempotencyKey replays SF/2026/004 without allocating SF/2026/005
+    const replayRes = makeRes();
+    await handleRegisterStudentRequest(makeReq({
+      method: "POST",
+      url: "/api/admissions/register-student",
+      token: "token-admin-a1-123456789012345",
+      body: { classId: CLASS_A, fullName: "Transient Fail Student", idempotencyKey: "retry-key-4" },
+    }), replayRes);
+    assert.equal(replayRes.out.statusCode, 200);
+    assert.equal(replayRes.out.json.idempotentReplay, true);
+    assert.equal(replayRes.out.json.studentCode, "SF/2026/004");
+    assert.equal(replayRes.out.json.studentId, recoveredRes.out.json.studentId);
+
+    // --- Non-reuse after student deletion ---
+    dbStudents = dbStudents.filter((s) => s.student_code !== "SF/2026/004");
+    const afterDeleteRes = makeRes();
+    await handleRegisterStudentRequest(makeReq({
+      method: "POST",
+      url: "/api/admissions/register-student",
+      token: "token-admin-a1-123456789012345",
+      body: { classId: CLASS_A, fullName: "After Deletion Student", idempotencyKey: "after-del-5" },
+    }), afterDeleteRes);
+    assert.equal(afterDeleteRes.out.statusCode, 201);
+    assert.equal(afterDeleteRes.out.json.studentCode, "SF/2026/005");
+
+    // --- Scenario 6: Academic-year numbering reset (configured academic year 2027/2028) ---
+    const saveNextAyA = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({
+      method: "PUT",
+      url: "/api/settings/admission-numbers",
+      token: "token-admin-a1-123456789012345",
+      body: { prefix: "SF", includeYear: true, yearFormat: "YYYY", startingNumber: 1, numberLength: 3, separator: "/", resetPolicy: "academic_year", academicYear: "2027/2028" },
+    }), saveNextAyA);
+    assert.equal(saveNextAyA.out.statusCode, 200);
+    assert.equal(saveNextAyA.out.json.status.nextPreview, "SF/2027/001");
+
+    const ayResetStudent = makeRes();
+    await handleRegisterStudentRequest(makeReq({
+      method: "POST",
+      url: "/api/admissions/register-student",
+      token: "token-admin-a1-123456789012345",
+      body: { classId: CLASS_A, fullName: "New Academic Year Student" },
+    }), ayResetStudent);
+    assert.equal(ayResetStudent.out.statusCode, 201);
+    assert.equal(ayResetStudent.out.json.studentCode, "SF/2027/001");
+
+    // --- Scenario 9: Two different schools generating numbers independently ---
+    // School B uses BIS-2026-0001 (4-digit hyphenated) and continuous numbering (Scenario 4 & 7)
+    const saveSchoolB = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({
+      method: "PUT",
+      url: "/api/settings/admission-numbers",
+      token: "token-admin-b1-123456789012345",
+      body: { prefix: "BIS", includeYear: true, yearFormat: "YYYY", startingNumber: 1, numberLength: 4, separator: "-", resetPolicy: "continuous", academicYear: "2026/2027" },
+    }), saveSchoolB);
+    assert.equal(saveSchoolB.out.statusCode, 200);
+    assert.equal(saveSchoolB.out.json.status.nextPreview, "BIS-2026-0001");
+
+    const schoolBStu1 = makeRes();
+    await handleRegisterStudentRequest(makeReq({
+      method: "POST",
+      url: "/api/admissions/register-student",
+      token: "token-admin-b1-123456789012345",
+      body: { classId: CLASS_B, fullName: "School B First" },
+    }), schoolBStu1);
+    assert.equal(schoolBStu1.out.statusCode, 201);
+    assert.equal(schoolBStu1.out.json.studentCode, "BIS-2026-0001");
+
+    const schoolBStu2 = makeRes();
+    await handleRegisterStudentRequest(makeReq({
+      method: "POST",
+      url: "/api/admissions/register-student",
+      token: "token-admin-b1-123456789012345",
+      body: { classId: CLASS_B, fullName: "School B Second" },
+    }), schoolBStu2);
+    assert.equal(schoolBStu2.out.statusCode, 201);
+    assert.equal(schoolBStu2.out.json.studentCode, "BIS-2026-0002");
+
+    // Scenario 7: School B moves to 2027/2028 under continuous numbering -> continues at 0003!
+    const saveSchoolB2027 = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({
+      method: "PUT",
+      url: "/api/settings/admission-numbers",
+      token: "token-admin-b1-123456789012345",
+      body: { prefix: "BIS", includeYear: true, yearFormat: "YYYY", startingNumber: 1, numberLength: 4, separator: "-", resetPolicy: "continuous", academicYear: "2027/2028" },
+    }), saveSchoolB2027);
+    assert.equal(saveSchoolB2027.out.statusCode, 200);
+    assert.equal(saveSchoolB2027.out.json.status.nextPreview, "BIS-2027-0003");
+
+    const schoolBStu3 = makeRes();
+    await handleRegisterStudentRequest(makeReq({
+      method: "POST",
+      url: "/api/admissions/register-student",
+      token: "token-admin-b1-123456789012345",
+      body: { classId: CLASS_B, fullName: "School B Third Continuous" },
+    }), schoolBStu3);
+    assert.equal(schoolBStu3.out.statusCode, 201);
+    assert.equal(schoolBStu3.out.json.studentCode, "BIS-2027-0003");
+
+    // --- Scenario 10: Existing students retain original numbers after config changes + duplicate config blocked ---
+    // Attempting to save config that generates existing LEGACY/2025/001 must be rejected with 409
+    const conflictSave = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({
+      method: "PUT",
+      url: "/api/settings/admission-numbers",
+      token: "token-admin-a1-123456789012345",
+      body: { prefix: "LEGACY", includeYear: true, yearFormat: "YYYY", startingNumber: 1, numberLength: 3, separator: "/", resetPolicy: "academic_year", academicYear: "2025/2026" },
+    }), conflictSave);
+    assert.equal(conflictSave.out.statusCode, 409);
+    assert.equal(conflictSave.out.json.conflict, true);
+
+    // Changing School A to OIS starting at 100 applies only to future students
+    const saveOisA = makeRes();
+    await handleAdmissionNumberConfigRequest(makeReq({
+      method: "PUT",
+      url: "/api/settings/admission-numbers",
+      token: "token-admin-a1-123456789012345",
+      body: { prefix: "OIS", includeYear: true, yearFormat: "YYYY", startingNumber: 100, numberLength: 3, separator: "/", resetPolicy: "academic_year", academicYear: "2027/2028" },
+    }), saveOisA);
+    assert.equal(saveOisA.out.statusCode, 200);
+    assert.equal(saveOisA.out.json.status.nextPreview, "OIS/2027/100");
+
+    const oisStu = makeRes();
+    await handleRegisterStudentRequest(makeReq({
+      method: "POST",
+      url: "/api/admissions/register-student",
+      token: "token-admin-a1-123456789012345",
+      body: { classId: CLASS_A, fullName: "OIS Student" },
+    }), oisStu);
+    assert.equal(oisStu.out.statusCode, 201);
+    assert.equal(oisStu.out.json.studentCode, "OIS/2027/100");
+
+    // Confirm existing students in School A kept their exact original numbers untouched
+    assert.ok(dbStudents.some((s) => s.id === "stu-legacy-a1" && s.student_code === "LEGACY/2025/001"));
+    assert.ok(dbStudents.some((s) => s.student_code === "SF/2026/001"));
+    assert.ok(dbStudents.some((s) => s.student_code === "SF/2027/001"));
+  });
+
+  // --- Static verification of UI, workflows, and SQL migration safeguards ---
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('id="tab-settings"'), "Missing #tab-settings section in portal.html");
+  assert.ok(portalHtml.includes('id="admissionNumberConfigForm"'), "Missing #admissionNumberConfigForm in portal.html");
+  assert.ok(portalHtml.includes('id="admCfgLivePreview"'), "Missing live preview in Settings");
+  assert.ok(portalHtml.includes('id="studentAutoCodePreview"'), "Missing auto preview in #studentForm");
+  assert.ok(portalHtml.includes('id="admissionAutoCodePreview"'), "Missing auto preview in #admissionForm");
+  assert.ok(portalHtml.includes('id="qaStudentAutoCodePreview"'), "Missing auto preview in #qaStudentForm");
+
+  const migrationSql = fs.readFileSync(
+    path.resolve("supabase/migrations/20261214160000_custom_admission_number_config.sql"),
+    "utf8"
+  );
+  assert.ok(migrationSql.includes("pg_advisory_xact_lock"), "Migration must use advisory transaction lock");
+  assert.ok(migrationSql.includes("trg_preserve_student_admission_number"), "Migration must preserve assigned student_code via trigger");
+  assert.ok(migrationSql.includes("students_school_student_code_uidx"), "Migration must create guarded unique index on students");
+  assert.ok(migrationSql.includes("ENABLE ROW LEVEL SECURITY"), "Migration must enable RLS on new tables");
+  assert.ok(migrationSql.includes("NOTIFY pgrst, 'reload schema'"), "Migration must notify PostgREST schema reload");
+});
+
+// ---------------------------------------------------------------------------
+// 21. Printable Student ID Card Generator (Code 128B Barcode, Photo, CR80)
+// ---------------------------------------------------------------------------
+test("ISO/IEC 15417 Code 128 pattern table has 107 unique valid patterns and exact mod-103 checksum", () => {
+  assert.equal(CODE128_PATTERNS.length, 107);
+  assert.equal(new Set(CODE128_PATTERNS).size, 107, "All 107 Code 128 patterns must be unique");
+
+  for (let i = 0; i <= 105; i++) {
+    const p = CODE128_PATTERNS[i];
+    assert.equal(p.length, 6, `Pattern ${i} must have 6 widths`);
+    const digits = [...p].map(Number);
+    const total = digits.reduce((a, b) => a + b, 0);
+    const barSum = digits[0] + digits[2] + digits[4];
+    const spaceSum = digits[1] + digits[3] + digits[5];
+    assert.equal(total, 11, `Pattern ${i} must total 11 modules`);
+    assert.equal(barSum % 2, 0, `Pattern ${i} must have even bar parity`);
+    assert.equal(spaceSum % 2, 1, `Pattern ${i} must have odd space parity`);
+  }
+  const stopDigits = [...CODE128_PATTERNS[106]].map(Number);
+  assert.equal(stopDigits.length, 7);
+  assert.equal(stopDigits.reduce((a, b) => a + b, 0), 13);
+
+  // Verify Code 128B encoding of "SF/2026/001"
+  const enc = encodeCode128B("SF/2026/001", { quietModules: 10 });
+  assert.equal(enc.text, "SF/2026/001");
+  assert.equal(enc.values[0], 104); // Start B
+  assert.equal(enc.values[enc.values.length - 1], 106); // Stop
+  // Recompute weighted checksum independently
+  let weighted = 104;
+  for (let i = 0; i < enc.text.length; i++) {
+    weighted += (enc.text.charCodeAt(i) - 32) * (i + 1);
+  }
+  assert.equal(enc.checksum, weighted % 103);
+  // Total modules = 10 (left QZ) + (1 start + 11 chars + 1 checksum) * 11 + 13 (stop) + 10 (right QZ) = 176
+  assert.equal(enc.totalModules, 10 + 13 * 11 + 13 + 10);
+  assert.ok(enc.bars.length > 30);
+
+  const svg = buildCode128Svg("SF/2026/001", { height: 32, showLabel: true });
+  assert.ok(svg.includes('<svg class="sf-id-barcode-svg"'));
+  assert.ok(svg.includes('viewBox="0 0 176 32"'));
+  assert.ok(svg.includes("SF/2026/001"));
+});
+
+test("Student ID card photo sanitization, barcode fallback, CR80 rendering, XSS escaping, and portal.html wiring", () => {
+  const validPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+X8sAAAAASUVORK5CYII=";
+  assert.equal(sanitizeStudentPhotoSource(validPng), validPng);
+  assert.equal(sanitizeStudentPhotoSource("https://cdn.example.edu/students/ada.jpg"), "https://cdn.example.edu/students/ada.jpg");
+  assert.equal(sanitizeStudentPhotoSource("javascript:alert(1)"), "");
+  assert.equal(sanitizeStudentPhotoSource("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="), "");
+  assert.equal(sanitizeStudentPhotoSource("http://insecure.example.com/a.jpg"), "");
+
+  assert.equal(resolveStudentBarcodeValue({ id: "12345678-aaaa-bbbb", student_code: "OIS/2026/042" }), "OIS/2026/042");
+  assert.equal(resolveStudentBarcodeValue({ id: "ab12cd34-5678-90ef", student_code: "" }), "SF-AB12CD34");
+
+  const cardWithPhoto = buildStudentIdCardHtml(
+    {
+      id: "stu-1",
+      full_name: 'Ada <script>alert("x")</script> Okafor',
+      student_code: "OIS/2026/001",
+      class_name: "JSS 1",
+      photo_url: validPng,
+      guardian_name: "Mrs. Okafor",
+      guardian_phone: "+234 800 000 1111",
+    },
+    {
+      schoolName: "Oakridge International",
+      schoolAddress: "14 Admiralty Way, Lekki",
+      orientation: "landscape",
+      theme: "navy",
+      academicSession: "2026/2027",
+      validThru: "Aug 2027",
+      includeBack: true,
+    }
+  );
+  assert.ok(cardWithPhoto.includes("sf-id-card--front"));
+  assert.ok(cardWithPhoto.includes("sf-id-card--back"));
+  assert.ok(cardWithPhoto.includes("sf-id-photo-img"));
+  assert.ok(cardWithPhoto.includes("OIS/2026/001"));
+  assert.ok(cardWithPhoto.includes("Mrs. Okafor"));
+  assert.ok(cardWithPhoto.includes("<svg class=\"sf-id-barcode-svg\""));
+  assert.ok(!cardWithPhoto.includes("<script>"), "Student name must be HTML-escaped");
+
+  const cardWithoutPhoto = buildStudentIdCardHtml(
+    { id: "stu-2", full_name: "Chidi Nwosu", student_code: "", class_name: "Primary 4" },
+    { orientation: "portrait", includeBack: false }
+  );
+  assert.ok(cardWithoutPhoto.includes("sf-id-card--portrait"));
+  assert.ok(cardWithoutPhoto.includes("sf-id-photo-initials"));
+  assert.ok(cardWithoutPhoto.includes(">CN<"));
+  assert.ok(!cardWithoutPhoto.includes("sf-id-card--back"));
+
+  const batchSheet = buildPrintableIdCardsSheetHtml(
+    [
+      { id: "stu-1", full_name: "Ada Okafor", student_code: "OIS/2026/001", class_name: "JSS 1" },
+      { id: "stu-2", full_name: "Chidi Nwosu", student_code: "OIS/2026/002", class_name: "JSS 1" },
+    ],
+    { schoolName: "Oakridge International", orientation: "landscape" }
+  );
+  assert.ok(batchSheet.includes("Oakridge International — Student ID Cards"));
+  assert.ok(batchSheet.includes("OIS/2026/001"));
+  assert.ok(batchSheet.includes("OIS/2026/002"));
+
+  const printCss = getStudentIdCardPrintCss({ orientation: "landscape", showCropMarks: true });
+  assert.ok(printCss.includes("85.6mm"));
+  assert.ok(printCss.includes("53.98mm"));
+  assert.ok(printCss.includes("print-color-adjust: exact"));
+
+  // Static wiring check in portal.html
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('id="openBatchIdCardsBtn"'), "Missing batch Print ID cards button in student directory");
+  assert.ok(portalHtml.includes('id="openProfileIdCardBtn"'), "Missing ID Card button in student profile panel");
+  assert.ok(portalHtml.includes('id="studentIdCardBackdrop"'), "Missing #studentIdCardBackdrop modal");
+  assert.ok(portalHtml.includes('id="idCardPhotoInput"'), "Missing student photo upload input");
+  assert.ok(portalHtml.includes('id="printStudentIdCardsBtn"'), "Missing Print ID card button");
+  assert.ok(portalHtml.includes('id="downloadStudentIdCardsPdfBtn"'), "Missing Download PDF button");
+});
+
+test("ID card customization supports custom hex color themes, WCAG contrast, watermarks, and emergency contact field toggles", () => {
+  const validPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+X8sAAAAASUVORK5CYII=";
+
+  // Contrast helper flips between white on dark headers and dark slate on bright headers
+  assert.equal(getContrastTextColor("#0f2a5c"), "#ffffff");
+  assert.equal(getContrastTextColor("#f8fafc"), "#0f172a");
+
+  // Normalization clamps opacity, validates hex & strips unsafe watermark URLs
+  const norm = normalizeIdCardCustomization({
+    theme: "custom",
+    customColors: { primary: "#1b4332", accent: "#ff0", surface: "not-a-color" },
+    watermarkUrl: "javascript:alert(1)",
+    watermarkOpacity: 0.95,
+    watermarkPlacement: "corner",
+    emergencyFields: {
+      showGuardianName: true,
+      showGuardianPhone: false,
+      showGuardianEmail: true,
+      showSchoolAddress: false,
+      showEmergencyHotline: true,
+      emergencyHotline: "+234 800 555 0199",
+      showReturnNotice: false,
+      showSignatures: false,
+    },
+  });
+  assert.equal(norm.theme, "custom");
+  assert.equal(norm.customColors.primary, "#1b4332");
+  assert.equal(norm.customColors.accent, "#ffff00");
+  assert.equal(norm.customColors.surface, "#ffffff");
+  assert.equal(norm.watermarkUrl, "");
+  assert.equal(norm.watermarkOpacity, 0.3);
+  assert.equal(norm.watermarkPlacement, "corner");
+  assert.equal(norm.emergencyFields.showGuardianPhone, false);
+  assert.equal(norm.emergencyFields.showGuardianEmail, true);
+  assert.equal(norm.emergencyFields.emergencyHotline, "+234 800 555 0199");
+
+  const resolvedCustom = resolveIdCardTheme("custom", { primary: "#fef08a", accent: "#0f172a", surface: "#f8fafc" });
+  assert.equal(resolvedCustom.primary, "#fef08a");
+  assert.equal(resolvedCustom.headerInk, "#0f172a");
+  assert.equal(resolvedCustom.surface, "#f8fafc");
+
+  // Emergency contact entry builder respects every toggle
+  const student = {
+    id: "stu-cust-1",
+    full_name: "Tunde Adeyemi",
+    student_code: "SF/2026/105",
+    class_name: "SS 1",
+    guardian_name: "Mr. Adeyemi",
+    guardian_phone: "+234 809 111 2222",
+    guardian_email: "adeyemi@example.com",
+  };
+  const entries = buildEmergencyContactEntries(student, {
+    schoolAddress: "20 Marina Road, Lagos",
+    emergencyFields: norm.emergencyFields,
+  });
+  assert.equal(entries.guardianParts.length, 2);
+  assert.equal(entries.guardianParts[0].text, "Mr. Adeyemi");
+  assert.equal(entries.guardianParts[1].text, "adeyemi@example.com");
+  assert.equal(entries.schoolAddress, "");
+  assert.equal(entries.hotline, "+234 800 555 0199");
+
+  // Rendered HTML includes custom CSS variables, watermark layer, hotline, email, and omits toggled-off blocks
+  const html = buildStudentIdCardHtml(student, {
+    schoolName: "Greenfield Academy",
+    schoolAddress: "20 Marina Road, Lagos",
+    theme: "custom",
+    customColors: { primary: "#1b4332", accent: "#d97706", surface: "#f8fafc" },
+    watermarkUrl: validPng,
+    watermarkOpacity: 0.14,
+    watermarkPlacement: "tiled",
+    emergencyFields: norm.emergencyFields,
+    includeBack: true,
+  });
+  assert.ok(html.includes("--id-primary:#1b4332"));
+  assert.ok(html.includes("--id-accent:#d97706"));
+  assert.ok(html.includes("--id-surface:#f8fafc"));
+  assert.ok(html.includes("sf-id-watermark--tiled"));
+  assert.ok(html.includes("opacity:0.14"));
+  assert.ok(html.includes("School Emergency Hotline"));
+  assert.ok(html.includes("+234 800 555 0199"));
+  assert.ok(html.includes("adeyemi@example.com"));
+  assert.ok(!html.includes("+234 809 111 2222"), "Guardian phone must be omitted when toggled off");
+  assert.ok(!html.includes("20 Marina Road, Lagos"), "School address must be omitted when toggled off");
+  assert.ok(!html.includes("sf-id-back-notice"), "Return notice must be omitted when toggled off");
+  assert.ok(!html.includes("sf-id-sig-row"), "Signatures must be omitted when toggled off");
+
+  // Static wiring check for Administrator Customization Modal in portal.html
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('id="openIdCardCustomizeBtn"'), "Missing Customize ID cards toolbar button");
+  assert.ok(portalHtml.includes('id="idCardCustomizeBackdrop"'), "Missing #idCardCustomizeBackdrop modal");
+  assert.ok(portalHtml.includes('id="idCardCustomPrimaryColor"'), "Missing custom primary color picker");
+  assert.ok(portalHtml.includes('id="idCardWatermarkInput"'), "Missing watermark file input");
+  assert.ok(portalHtml.includes('id="idCardWatermarkOpacity"'), "Missing watermark opacity slider");
+  assert.ok(portalHtml.includes('id="idCardToggleGuardianPhone"'), "Missing guardian phone toggle");
+  assert.ok(portalHtml.includes('id="idCardToggleHotline"'), "Missing emergency hotline toggle");
+  assert.ok(portalHtml.includes('id="saveIdCardCustomizeBtn"'), "Missing Save customization button");
+});
+
+test("24. Printable student ID card optional signature & issue-date configuration", () => {
+  // Date formatting across iso, short, and slash formats
+  assert.equal(formatIdCardDate("2026-09-05", "iso"), "2026-09-05");
+  assert.equal(formatIdCardDate("2026-09-05", "short"), "05 Sep 2026");
+  assert.equal(formatIdCardDate("2026-09-05", "slash"), "05/09/2026");
+
+  // Issue date normalization strips invalid values cleanly
+  const badIssueCfg = normalizeIssueDateConfig({
+    showIssueDate: true,
+    mode: "invalid",
+    customDate: "not-a-date",
+    format: "unknown",
+    placement: "sideways",
+    label: "   ",
+  });
+  assert.equal(badIssueCfg.mode, "today");
+  assert.equal(badIssueCfg.customDate, "");
+  assert.equal(badIssueCfg.format, "iso");
+  assert.equal(badIssueCfg.placement, "back");
+  assert.equal(badIssueCfg.label, "Issued");
+
+  // Resolve effective issue date: disabled, custom fixed date, and per-print override
+  const hiddenIssue = resolveEffectiveIssueDate({
+    issueDate: "2026-09-05",
+    issueDateConfig: { showIssueDate: false, placement: "both" },
+  });
+  assert.equal(hiddenIssue.visible, false);
+  assert.equal(hiddenIssue.showOnFront, false);
+  assert.equal(hiddenIssue.showOnBack, false);
+
+  const customIssue = resolveEffectiveIssueDate({
+    issueDateConfig: {
+      showIssueDate: true,
+      mode: "custom",
+      customDate: "2026-01-15",
+      format: "short",
+      placement: "front",
+      label: "Date Issued",
+    },
+  });
+  assert.equal(customIssue.visible, true);
+  assert.equal(customIssue.showOnFront, true);
+  assert.equal(customIssue.showOnBack, false);
+  assert.equal(customIssue.formatted, "15 Jan 2026");
+  assert.equal(customIssue.label, "Date Issued");
+
+  const overrideIssue = resolveEffectiveIssueDate({
+    issueDate: "2026-10-01",
+    issueDateConfig: {
+      showIssueDate: true,
+      mode: "custom",
+      customDate: "2026-01-15",
+      format: "slash",
+      placement: "both",
+      label: "Issued",
+    },
+  });
+  assert.equal(overrideIssue.showOnFront, true);
+  assert.equal(overrideIssue.showOnBack, true);
+  assert.equal(overrideIssue.formatted, "01/10/2026");
+
+  // Signature normalization sanitizes digital signature URLs (blocks SVG & javascript:)
+  const validSigPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const badSigCfg = normalizeSignatureConfig({
+    enabled: true,
+    showAuthoritySignature: true,
+    authorityLabel: "Principal <script>x</script>",
+    authoritySignatureUrl: "javascript:alert(1)",
+    showStudentSignature: false,
+    studentLabel: "Cardholder",
+  });
+  assert.equal(badSigCfg.authoritySignatureUrl, "");
+  assert.equal(badSigCfg.showStudentSignature, false);
+
+  const svgBlockedSig = normalizeSignatureConfig({
+    authoritySignatureUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+  });
+  assert.equal(svgBlockedSig.authoritySignatureUrl, "");
+
+  // Legacy emergencyFields.showSignatures=false still disables signatures when signatureConfig is absent
+  const legacyOff = resolveEffectiveSignatureConfig({
+    emergencyFields: { showSignatures: false },
+  });
+  assert.equal(legacyOff.enabled, false);
+  assert.equal(legacyOff.hasVisibleLine, false);
+
+  // Full customization normalization preserves nested issueDateConfig & signatureConfig
+  const fullNorm = normalizeIdCardCustomization({
+    issueDateConfig: {
+      showIssueDate: true,
+      mode: "custom",
+      customDate: "2026-09-01",
+      format: "short",
+      placement: "both",
+      label: "Valid From",
+    },
+    signatureConfig: {
+      enabled: true,
+      showAuthoritySignature: true,
+      authorityLabel: "School Principal",
+      authoritySignatureUrl: validSigPng,
+      showStudentSignature: false,
+      studentLabel: "Student",
+    },
+  });
+  assert.equal(fullNorm.issueDateConfig.placement, "both");
+  assert.equal(fullNorm.signatureConfig.authorityLabel, "School Principal");
+  assert.equal(fullNorm.signatureConfig.authoritySignatureUrl, validSigPng);
+  assert.equal(fullNorm.signatureConfig.showStudentSignature, false);
+
+  // Rendered HTML includes front & back issue date, single-column signature slot, digital signature image, and XSS escaping
+  const student = {
+    id: "stu-sig-1",
+    full_name: "Chidinma Okafor",
+    student_code: "SF/2026/210",
+    class_name: "SS 2",
+    guardian_name: "Mrs. Okafor",
+    guardian_phone: "+234 803 222 3333",
+  };
+  const renderedBoth = buildStudentIdCardHtml(student, {
+    schoolName: "Greenfield Academy",
+    includeBack: true,
+    issueDateConfig: {
+      showIssueDate: true,
+      mode: "custom",
+      customDate: "2026-09-01",
+      format: "short",
+      placement: "both",
+      label: "Issued <tag>",
+    },
+    signatureConfig: {
+      enabled: true,
+      showAuthoritySignature: true,
+      authorityLabel: "Principal <b>Office</b>",
+      authoritySignatureUrl: validSigPng,
+      showStudentSignature: false,
+    },
+  });
+  assert.ok(renderedBoth.includes('data-front-field="issue-date"'), "Expected front issue-date field");
+  assert.ok(renderedBoth.includes('data-back-field="issue-date"'), "Expected back issue-date field");
+  assert.ok(renderedBoth.includes("01 Sep 2026"), "Expected formatted short issue date");
+  assert.ok(renderedBoth.includes("Issued &lt;tag&gt;"), "Issue date label must be HTML-escaped");
+  assert.ok(renderedBoth.includes("sf-id-sig-row--single"), "Single enabled signature must use single-column modifier");
+  assert.ok(renderedBoth.includes('data-sig-slot="authority"'), "Expected authority signature slot");
+  assert.ok(!renderedBoth.includes('data-sig-slot="student"'), "Student signature slot must be omitted when disabled");
+  assert.ok(renderedBoth.includes("sf-id-sig-img"), "Expected digital signature image element");
+  assert.ok(renderedBoth.includes("Principal &lt;b&gt;Office&lt;/b&gt;"), "Signature label must be HTML-escaped");
+  assert.ok(!renderedBoth.includes("<script>"), "Must never output unescaped script tags");
+
+  // Rendered HTML omits issue date and signatures completely when both are disabled
+  const renderedOff = buildStudentIdCardHtml(student, {
+    schoolName: "Greenfield Academy",
+    includeBack: true,
+    issueDateConfig: { showIssueDate: false },
+    signatureConfig: { enabled: false },
+  });
+  assert.ok(!renderedOff.includes('data-front-field="issue-date"'), "Front issue date must be omitted when disabled");
+  assert.ok(!renderedOff.includes('data-back-field="issue-date"'), "Back issue date must be omitted when disabled");
+  assert.ok(!renderedOff.includes("sf-id-sig-row"), "Signature row must be omitted when disabled");
+
+  // Static wiring check for issue-date & signature configuration controls in portal.html
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  for (const id of [
+    "idCardIssueDateOverrideWrap",
+    "idCardIssueDateInput",
+    "idCardToggleIssueDate",
+    "idCardIssueDatePlacement",
+    "idCardIssueDateFormat",
+    "idCardIssueDateMode",
+    "idCardIssueDateLabel",
+    "idCardCustomIssueDate",
+    "idCardToggleSignatures",
+    "idCardToggleAuthoritySig",
+    "idCardAuthoritySigLabel",
+    "idCardAuthoritySigInput",
+    "idCardUploadAuthoritySigBtn",
+    "idCardRemoveAuthoritySigBtn",
+    "idCardToggleStudentSig",
+    "idCardStudentSigLabel",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `Missing #${id} in portal.html`);
+  }
+});
+
+test("25. Camera Code 128 barcode decoder & student ID card verification engine", () => {
+  // Helper: rasterize an ISO/IEC 15417 Code 128B barcode into a synthetic camera RGBA frame
+  function rasterizeCode128ImageData(payload, { pxPerModule = 3, reverse = false, shadeGradient = false, vertical = false } = {}) {
+    const encoded = encodeCode128B(payload, { quietModules: 12 });
+    const lengthPx = encoded.totalModules * pxPerModule;
+    const thicknessPx = 80;
+    const width = vertical ? thicknessPx : lengthPx;
+    const height = vertical ? lengthPx : thicknessPx;
+    const data = new Uint8ClampedArray(width * height * 4);
+
+    // Precompute dark/light bar mask along barcode axis
+    const mask = new Uint8Array(lengthPx);
+    for (const bar of encoded.bars) {
+      const start = Math.floor(bar.x * pxPerModule);
+      const end = Math.min(lengthPx, Math.floor((bar.x + bar.width) * pxPerModule));
+      for (let i = start; i < end; i++) {
+        mask[reverse ? lengthPx - 1 - i : i] = 1;
+      }
+    }
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const axisPos = vertical ? y : x;
+        const isDark = mask[axisPos] === 1;
+        // Simulate gentle uneven lighting across the physical card when requested
+        const lightShift = shadeGradient ? Math.round((axisPos / lengthPx) * 65) : 0;
+        const lum = isDark ? Math.min(95, 18 + Math.round(lightShift * 0.45)) : Math.max(150, 245 - lightShift);
+        const idx = (y * width + x) * 4;
+        data[idx] = lum;
+        data[idx + 1] = lum;
+        data[idx + 2] = lum;
+        data[idx + 3] = 255;
+      }
+    }
+    return { width, height, data };
+  }
+
+  // Round-trip decode standard SchoolFlow admission numbers (normal, uneven lighting, upside-down, vertical)
+  const img1 = rasterizeCode128ImageData("SF/2026/001", { pxPerModule: 3 });
+  const dec1 = decodeCode128FromImageData(img1);
+  assert.ok(dec1, "Expected Code 128 decoder to read SF/2026/001");
+  assert.equal(dec1.text, "SF/2026/001");
+  assert.equal(dec1.format, "code_128");
+
+  const img2 = rasterizeCode128ImageData("BIS-2026-0042", { pxPerModule: 2, shadeGradient: true });
+  const dec2 = decodeCode128FromImageData(img2);
+  assert.ok(dec2, "Expected adaptive threshold to decode shaded barcode");
+  assert.equal(dec2.text, "BIS-2026-0042");
+
+  const imgUpsideDown = rasterizeCode128ImageData("OIS/2026/109", { pxPerModule: 3, reverse: true });
+  const decUpsideDown = decodeCode128FromImageData(imgUpsideDown);
+  assert.ok(decUpsideDown, "Expected reversed/upside-down Code 128 barcode to decode");
+  assert.equal(decUpsideDown.text, "OIS/2026/109");
+
+  const imgVertical = rasterizeCode128ImageData("SCH1001", { pxPerModule: 3, vertical: true });
+  const decVertical = decodeCode128FromImageData(imgVertical, { scanVertical: true });
+  assert.ok(decVertical, "Expected vertical portrait Code 128 barcode to decode");
+  assert.equal(decVertical.text, "SCH1001");
+
+  // Corrupted luminance row without valid checksum must be rejected (null)
+  const flatRow = new Uint8Array(300).fill(220);
+  assert.equal(decodeCode128FromLuminanceRow(flatRow), null);
+
+  // Payload parser handles Code 128 admission numbers, SF1 QR badges, UUIDs, and JSON
+  const stuUuid = "11111111-2222-4333-8444-555555555555";
+  assert.equal(parseScannedIdPayload(`SF1:${stuUuid}`).studentId, stuUuid);
+  assert.equal(parseScannedIdPayload("SF/2026/001").studentCode, "SF/2026/001");
+  assert.equal(parseScannedIdPayload(`{"sid":"${stuUuid}"}`).studentId, stuUuid);
+
+  // Student ID card verification lookup across Active, Fallback Code, QR Badge, Pending, Archived, and Unknown
+  const sampleClasses = [
+    { id: "cls-1", name: "JSS 2 Gold" },
+    { id: "cls-2", name: "SS 1 Science" },
+  ];
+  const sampleStudents = [
+    {
+      id: stuUuid,
+      full_name: "Amara Eze",
+      student_code: "SF/2026/001",
+      class_id: "cls-1",
+      active: true,
+      admission_status: "admitted",
+    },
+    {
+      id: "abcdef12-3456-4789-8abc-def012345678",
+      full_name: "Sadiq Bello",
+      student_code: "",
+      class_id: "cls-2",
+      active: true,
+      admission_status: "admitted",
+    },
+    {
+      id: "22222222-3333-4444-8555-666666666666",
+      full_name: "Tomiwa Ogunleye",
+      student_code: "SF/2026/019",
+      class_id: "cls-1",
+      active: true,
+      admission_status: "pending",
+    },
+    {
+      id: "33333333-4444-4555-8666-777777777777",
+      full_name: "Kemi Balogun",
+      student_code: "SF/2025/088",
+      class_id: "cls-2",
+      active: false,
+      admission_status: "admitted",
+    },
+  ];
+  const sampleGuardians = [
+    {
+      student_id: stuUuid,
+      guardian_name: "Mrs. Ngozi Eze",
+      guardian_phone: "+234 803 111 4444",
+      guardian_email: "ngozi@example.com",
+    },
+  ];
+  const todayAtt = new Map([[stuUuid, "present"]]);
+
+  const activeRes = lookupStudentByBarcode("  sf/2026/001 ", {
+    students: sampleStudents,
+    classes: sampleClasses,
+    guardians: sampleGuardians,
+    todayAttendanceByStudent: todayAtt,
+    source: "camera",
+  });
+  assert.equal(activeRes.status, "verified");
+  assert.equal(activeRes.student.id, stuUuid);
+  assert.equal(activeRes.className, "JSS 2 Gold");
+  assert.equal(activeRes.guardians.length, 1);
+  assert.equal(activeRes.todayAttendance, "present");
+
+  // Matches student without admission number via fallback canonical ID barcode SF-ABCDEF12
+  const fallbackCode = resolveStudentBarcodeValue(sampleStudents[1]);
+  const fallbackRes = lookupStudentByBarcode(fallbackCode, {
+    students: sampleStudents,
+    classes: sampleClasses,
+    guardians: sampleGuardians,
+  });
+  assert.equal(fallbackRes.status, "verified");
+  assert.equal(fallbackRes.student.full_name, "Sadiq Bello");
+
+  // Matches SchoolFlow QR badge payload
+  const qrRes = lookupStudentByBarcode(`SF1:${stuUuid}`, {
+    students: sampleStudents,
+    classes: sampleClasses,
+    guardians: sampleGuardians,
+  });
+  assert.equal(qrRes.status, "verified");
+  assert.equal(qrRes.student.full_name, "Amara Eze");
+
+  // Flags pending admission & archived/inactive cards accurately
+  const pendingRes = lookupStudentByBarcode("SF/2026/019", {
+    students: sampleStudents,
+    classes: sampleClasses,
+  });
+  assert.equal(pendingRes.status, "pending");
+
+  const inactiveRes = lookupStudentByBarcode("SF/2025/088", {
+    students: sampleStudents,
+    classes: sampleClasses,
+  });
+  assert.equal(inactiveRes.status, "inactive");
+
+  const missingRes = lookupStudentByBarcode("UNKNOWN-9999", {
+    students: sampleStudents,
+    classes: sampleClasses,
+  });
+  assert.equal(missingRes.status, "not_found");
+  assert.equal(missingRes.student, null);
+
+  // Verify UI wiring in portal.html & camera permission in metadata.json
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  for (const id of [
+    "openIdCardVerifyBtn",
+    "fqVerifyIdBtn",
+    "idCardVerifyBackdrop",
+    "idCardVerifyModal",
+    "idCardVerifyVideo",
+    "idCardVerifyToggleCamBtn",
+    "idCardVerifySwitchCamBtn",
+    "idCardVerifyFlipCamBtn",
+    "idCardVerifyFlipCamLabel",
+    "idCardVerifyTorchBtn",
+    "idCardVerifySoundBtn",
+    "idCardVerifyPhotoInput",
+    "idCardVerifyManualForm",
+    "idCardVerifyManualInput",
+    "idCardVerifyResultPanel",
+    "idCardVerifyHistoryList",
+    "qrFlipCamBtn",
+    "qrFlipCamLabel",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `Missing #${id} in portal.html`);
+  }
+
+  // Front/rear camera lens toggle helpers & multi-device fallback selection
+  assert.equal(normalizeCameraFacingMode("user"), "user");
+  assert.equal(normalizeCameraFacingMode("environment"), "environment");
+  assert.equal(normalizeCameraFacingMode("invalid"), "environment");
+  assert.equal(getOppositeCameraFacingMode("environment"), "user");
+  assert.equal(getOppositeCameraFacingMode("user"), "environment");
+
+  const mobileDevices = [
+    { kind: "audioinput", deviceId: "mic-1", label: "Built-in Microphone" },
+    { kind: "videoinput", deviceId: "cam-front", label: "Front Camera (Selfie)" },
+    { kind: "videoinput", deviceId: "cam-rear", label: "Back Triple Camera" },
+  ];
+  const pickFront = pickVideoDeviceForFacingMode(mobileDevices, "user", "cam-rear");
+  assert.equal(pickFront.deviceId, "cam-front");
+  assert.equal(pickFront.cameraCount, 2);
+
+  const pickRear = pickVideoDeviceForFacingMode(mobileDevices, "environment", "cam-front");
+  assert.equal(pickRear.deviceId, "cam-rear");
+  assert.equal(pickRear.cameraCount, 2);
+
+  // Generic dual desktop webcams without front/rear keywords cycle cleanly round-robin
+  const desktopDevices = [
+    { kind: "videoinput", deviceId: "usb-cam-1", label: "HD Pro Webcam C920" },
+    { kind: "videoinput", deviceId: "usb-cam-2", label: "Studio Camera 4K" },
+  ];
+  assert.equal(pickVideoDeviceForFacingMode(desktopDevices, "user", "usb-cam-1").deviceId, "usb-cam-2");
+  assert.equal(pickVideoDeviceForFacingMode(desktopDevices, "environment", "usb-cam-2").deviceId, "usb-cam-1");
+  assert.equal(pickVideoDeviceForFacingMode([], "user", "").cameraCount, 0);
+
+  const metadata = JSON.parse(fs.readFileSync(path.resolve("metadata.json"), "utf8"));
+  assert.ok(
+    Array.isArray(metadata.requestFramePermissions) && metadata.requestFramePermissions.includes("camera"),
+    "metadata.json must declare camera permission"
+  );
+});
+
+
+
+
+
 
 
 

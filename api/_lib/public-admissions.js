@@ -9,6 +9,7 @@ import { readJsonBody, sendJson } from "./gemini.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
 import { getFallbackSchoolLogo, sanitizeLogoDataUrl } from "./school-branding.js";
 import { dedupeClassRows } from "../../src/class-utils.js";
+import { withPublicSchoolAdmissionCode } from "./admission-numbers.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -29,10 +30,10 @@ function getServiceHeaders(req) {
   };
 }
 
-function generateAdmissionCode() {
+function generateHoneypotReference() {
   const year = new Date().getFullYear();
   const suffix = crypto.randomBytes(3).toString("hex").toUpperCase();
-  return `ADM-${year}-${suffix}`;
+  return `SF/${year}/${suffix}`;
 }
 
 export async function handlePublicSchoolInfoRequest(req, res) {
@@ -135,7 +136,7 @@ export async function handlePublicApplyRequest(req, res) {
 
   // Honeypot anti-spam check
   if (String(body?.website || "").trim().length > 0) {
-    return sendJson(res, 200, { reference: generateAdmissionCode(), status: "pending" });
+    return sendJson(res, 200, { reference: generateHoneypotReference(), status: "pending" });
   }
 
   const schoolId = String(body?.schoolId || "").trim();
@@ -176,40 +177,59 @@ export async function handlePublicApplyRequest(req, res) {
   }
 
   try {
-    // The database function creates the pending student and guardian row in one transaction.
-    // It also stores date of birth in student_guardians, matching the existing Staging schema.
-    const admissionCode = generateAdmissionCode();
-    const applyRes = await fetch(`${svc.url}/rest/v1/rpc/schoolflow_submit_public_admission`, {
-      method: "POST",
-      headers: svc.headers,
-      body: JSON.stringify({
-        p_school_id: schoolId,
-        p_class_id: classId,
-        p_full_name: fullName,
-        p_date_of_birth: dateOfBirth || null,
-        p_student_code: admissionCode,
-        p_guardian_name: guardianName,
-        p_guardian_phone: guardianPhone,
-        p_guardian_email: guardianEmail || null,
-      }),
+    // Allocate using the school's unified admission number configuration (DB RPC allocates natively
+    // once 20261214160000 migration is applied; pre-migration uses the serialized school allocator).
+    const outcome = await withPublicSchoolAdmissionCode(svc, schoolId, async (candidateCode) => {
+      const applyRes = await fetch(`${svc.url}/rest/v1/rpc/schoolflow_submit_public_admission`, {
+        method: "POST",
+        headers: svc.headers,
+        body: JSON.stringify({
+          p_school_id: schoolId,
+          p_class_id: classId,
+          p_full_name: fullName,
+          p_date_of_birth: dateOfBirth || null,
+          p_student_code: candidateCode,
+          p_guardian_name: guardianName,
+          p_guardian_phone: guardianPhone,
+          p_guardian_email: guardianEmail || null,
+        }),
+      });
+      if (!applyRes.ok) {
+        const payload = await applyRes.json().catch(() => ({}));
+        const detail = String(payload?.message || "");
+        const status = /does not belong|valid parent|student name|required/i.test(detail) ? 400 : 502;
+        return {
+          ok: false,
+          statusCode: status,
+          error: detail || "Could not submit your application right now. Please try again.",
+        };
+      }
+      const createdRows = await applyRes.json().catch(() => []);
+      const created = Array.isArray(createdRows) ? createdRows[0] : null;
+      if (!created?.student_id) {
+        return {
+          ok: false,
+          statusCode: 502,
+          error: "Application could not be confirmed.",
+        };
+      }
+      return {
+        ok: true,
+        statusCode: 201,
+        assignedCode: created.student_code || candidateCode,
+        created,
+      };
     });
-    if (!applyRes.ok) {
-      const payload = await applyRes.json().catch(() => ({}));
-      const detail = String(payload?.message || "");
-      const status = /does not belong|valid parent|student name|required/i.test(detail) ? 400 : 502;
-      return sendJson(res, status, { error: detail || "Could not submit your application right now. Please try again." });
-    }
-    const createdRows = await applyRes.json().catch(() => []);
-    const created = Array.isArray(createdRows) ? createdRows[0] : null;
-    if (!created?.student_id) {
-      return sendJson(res, 502, { error: "Application could not be confirmed." });
+
+    if (!outcome.ok) {
+      return sendJson(res, outcome.statusCode || 502, { error: outcome.error });
     }
 
     return sendJson(res, 201, {
-      reference: created.student_code || admissionCode,
+      reference: outcome.assignedCode,
       studentName: fullName,
-      className: created.class_name,
-      schoolName: created.school_name,
+      className: outcome.created.class_name,
+      schoolName: outcome.created.school_name,
       status: "pending",
     });
   } catch {

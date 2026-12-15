@@ -30,6 +30,10 @@ import { handleSchoolBrandingRequest } from "./api/_lib/school-branding.js";
 import { handleClassesManageRequest } from "./api/_lib/classes-manage.js";
 import { handleFinanceReconciliationRequest } from "./api/_lib/finance-reconciliation.js";
 import { handleFinanceDiscountsRequest } from "./api/_lib/finance-discounts.js";
+import {
+  handleAdmissionNumberConfigRequest,
+  handleRegisterStudentRequest,
+} from "./api/_lib/admission-numbers.js";
 import { blockReadOnlyPreviewMutation } from "./api/_lib/preview-guard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -124,7 +128,8 @@ async function handleRequest(req, res) {
       reqUrl.pathname === "/api/announcements" ||
       reqUrl.pathname === "/api/school/branding" ||
       reqUrl.pathname === "/api/finance/reconciliation" ||
-      reqUrl.pathname === "/api/finance/discounts";
+      reqUrl.pathname === "/api/finance/discounts" ||
+      reqUrl.pathname === "/api/settings/admission-numbers";
     if (blockReadOnlyPreviewMutation(req, res, { allowReadMethods })) {
       return;
     }
@@ -184,6 +189,12 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/finance/discounts") {
       return await handleFinanceDiscountsRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/settings/admission-numbers") {
+      return await handleAdmissionNumberConfigRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/admissions/register-student") {
+      return await handleRegisterStudentRequest(req, res);
     }
     return sendJson(res, 404, { error: "API route not found." });
   }

@@ -13,6 +13,8 @@
     { "source": "/api/classes/manage", "destination": "/api/roadmap?route=classes-manage" },
     { "source": "/api/finance/reconciliation", "destination": "/api/roadmap?route=finance-reconcile" },
     { "source": "/api/finance/discounts", "destination": "/api/roadmap?route=finance-discounts" },
+    { "source": "/api/settings/admission-numbers", "destination": "/api/roadmap?route=admission-numbers-config" },
+    { "source": "/api/admissions/register-student", "destination": "/api/roadmap?route=admissions-register-student" },
     { "source": "/api/ai/academic", "destination": "/api/roadmap?route=ai-academic" }
   ],
   "headers": [

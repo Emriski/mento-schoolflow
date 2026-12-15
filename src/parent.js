@@ -54,6 +54,7 @@ import {
  renderUpcomingNotificationStripHtml,
 } from "./meeting-scheduler.js";
 import { mountAnnouncementTicker } from "./announcement-ticker.js";
+import { initPhotoShowcases } from "./photo-showcase.js";
 import {
  installMapsQuotaDefense,
  setMapsAuthTokenProvider,
@@ -82,6 +83,7 @@ import {
 } from "./parent-family-utils.js";
 
 installMapsQuotaDefense();
+initPhotoShowcases();
 
 // Use production Supabase on production builds or canonical live hosts; Vercel previews and local dev use staging.
 const PROD_HOSTS=['mento-schoolflow.vercel.app','mento-schoolflow-mento-solutions.vercel.app','mento-schoolflow-git-main-mento-solutions.vercel.app'];

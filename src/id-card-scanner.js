@@ -836,12 +836,151 @@ export async function acquireCameraStream({
   };
 }
 
+export function normalizeScanMode(mode) {
+  const m = String(mode || "").trim().toLowerCase();
+  if (m === "barcode" || m === "qr") return m;
+  return "both";
+}
+
+export function matchesScanMode(format, scanMode = "both") {
+  const mode = normalizeScanMode(scanMode);
+  if (mode === "both") return true;
+  const fmt = String(format || "").trim().toLowerCase();
+  const isQr = fmt === "qr_code" || fmt === "qr" || fmt === "aztec" || fmt === "data_matrix";
+  if (mode === "qr") return isQr;
+  return !isQr;
+}
+
+export function formatScanFormatLabel(format, source = "camera") {
+  if (source === "manual") return "Manual / USB input";
+  const fmt = String(format || "").trim().toLowerCase();
+  if (fmt === "qr_code" || fmt === "qr") return "QR Badge";
+  if (fmt === "code_128") return "Code 128 Barcode";
+  if (fmt === "code_39") return "Code 39 Barcode";
+  if (fmt === "ean_13" || fmt === "ean_8") return "EAN Barcode";
+  return fmt ? fmt.replace(/_/g, " ").toUpperCase() : "ID Code";
+}
+
+export function computeVerificationSessionStats(history) {
+  const list = Array.isArray(history) ? history : [];
+  let verified = 0;
+  let pending = 0;
+  let inactive = 0;
+  let notFound = 0;
+  for (const item of list) {
+    const st = String(item?.status || "");
+    if (st === "verified") verified += 1;
+    else if (st === "pending") pending += 1;
+    else if (st === "inactive") inactive += 1;
+    else notFound += 1;
+  }
+  return {
+    total: list.length,
+    verified,
+    pending,
+    inactive,
+    notFound,
+    flagged: pending + inactive + notFound,
+  };
+}
+
+function safeCsvCell(value) {
+  const s = String(value ?? "").replace(/[\r\n]+/g, " ").trim();
+  if (/^[=+\-@\t\r]/.test(s)) return `'${s}`;
+  return s;
+}
+
+export function buildVerificationLogCsv(history) {
+  const list = Array.isArray(history) ? history : [];
+  const headers = [
+    "Timestamp",
+    "Verdict",
+    "Student Name",
+    "Admission Number",
+    "Class",
+    "Code Type",
+    "Scan Source",
+    "Scanned Value",
+    "Attendance Today",
+  ];
+  const rows = list.map((item) => [
+    safeCsvCell(item?.verifiedAt || ""),
+    safeCsvCell(item?.statusLabel || item?.status || ""),
+    safeCsvCell(item?.student?.full_name || "Unrecognized"),
+    safeCsvCell(item?.student?.student_code || item?.barcodeValue || ""),
+    safeCsvCell(item?.className || ""),
+    safeCsvCell(formatScanFormatLabel(item?.format, item?.source)),
+    safeCsvCell(item?.source || "camera"),
+    safeCsvCell(item?.scannedValue || ""),
+    safeCsvCell(item?.todayAttendance || ""),
+  ]);
+  return { headers, rows };
+}
+
 /**
- * Live device-camera barcode scanner controller for student ID card verification.
- * Supports rapid front/rear lens toggling, mobile torch/flashlight toggle, native BarcodeDetector,
- * pure-JS Code 128 scanline decoding, and jsQR fallback.
+ * Real-time keyboard-wedge buffer for handheld USB/Bluetooth barcode & QR scanners.
+ * Distinguishes rapid scanner bursts (< maxInterKeyMs between characters ending in Enter)
+ * from ordinary human typing so staff can scan anywhere on the Student Management module.
  */
-export function createCameraBarcodeScanner({ videoEl, onDecode, onStateChange, onTorchChange }) {
+export function createHardwareScannerBuffer({
+  maxInterKeyMs = 65,
+  minLength = 4,
+  maxLength = 96,
+  onScan,
+} = {}) {
+  let buffer = "";
+  let lastKeyAt = 0;
+
+  function reset() {
+    buffer = "";
+    lastKeyAt = 0;
+  }
+
+  function feedKey(key, nowMs = Date.now()) {
+    if (typeof key !== "string") return null;
+    if (key === "Enter" || key === "Tab") {
+      const elapsed = lastKeyAt ? nowMs - lastKeyAt : Infinity;
+      const candidate = buffer.trim();
+      reset();
+      if (candidate.length >= minLength && elapsed <= maxInterKeyMs * 2.5) {
+        if (typeof onScan === "function") onScan(candidate);
+        return candidate;
+      }
+      return null;
+    }
+    if (key.length !== 1) {
+      if (key === "Escape") reset();
+      return null;
+    }
+    if (lastKeyAt && nowMs - lastKeyAt > maxInterKeyMs) {
+      buffer = "";
+    }
+    if (buffer.length < maxLength) {
+      buffer += key;
+    }
+    lastKeyAt = nowMs;
+    return null;
+  }
+
+  return {
+    feedKey,
+    reset,
+    getBuffer: () => buffer,
+  };
+}
+
+/**
+ * Live device-camera barcode & QR scanner controller for student ID verification.
+ * Supports rapid front/rear lens toggling, mobile torch/flashlight toggle, scan mode filtering
+ * (both / barcode / qr), native BarcodeDetector, pure-JS Code 128 decoding, and jsQR fallback.
+ */
+export function createCameraBarcodeScanner({
+  videoEl,
+  onDecode,
+  onStateChange,
+  onTorchChange,
+  scanMode: initialScanMode = "both",
+}) {
   let stream = null;
   let rafId = null;
   let running = false;
@@ -855,6 +994,7 @@ export function createCameraBarcodeScanner({ videoEl, onDecode, onStateChange, o
   let lastTick = 0;
   let frameCount = 0;
   let nativeDetector = null;
+  let scanMode = normalizeScanMode(initialScanMode);
 
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -871,6 +1011,7 @@ export function createCameraBarcodeScanner({ videoEl, onDecode, onStateChange, o
         switching,
         torchSupported,
         torchOn,
+        scanMode,
       });
     }
   }
@@ -917,6 +1058,11 @@ export function createCameraBarcodeScanner({ videoEl, onDecode, onStateChange, o
     emitState("stopped", "Camera paused.");
   }
 
+  function setScanMode(nextMode) {
+    scanMode = normalizeScanMode(nextMode);
+    return scanMode;
+  }
+
   async function processFrame() {
     if (!running || busy || !videoEl || !ctx || videoEl.readyState < 2) return;
     const vw = videoEl.videoWidth;
@@ -929,11 +1075,30 @@ export function createCameraBarcodeScanner({ videoEl, onDecode, onStateChange, o
       if (nativeDetector) {
         try {
           const hits = await nativeDetector.detect(videoEl);
-          if (hits?.length && hits[0]?.rawValue) {
-            const val = String(hits[0].rawValue).trim();
-            if (val && typeof onDecode === "function") {
-              onDecode({ text: val, format: String(hits[0].format || "code_128") });
-              return;
+          if (hits?.length) {
+            const matchedHit = hits.find(
+              (h) => h?.rawValue && matchesScanMode(h.format || "code_128", scanMode)
+            );
+            if (matchedHit?.rawValue) {
+              const val = String(matchedHit.rawValue).trim();
+              if (val && typeof onDecode === "function") {
+                const pts = Array.isArray(matchedHit.cornerPoints) && matchedHit.cornerPoints.length >= 4
+                  ? matchedHit.cornerPoints.map((p) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 }))
+                  : matchedHit.boundingBox
+                    ? [
+                        { x: matchedHit.boundingBox.x, y: matchedHit.boundingBox.y },
+                        { x: matchedHit.boundingBox.x + matchedHit.boundingBox.width, y: matchedHit.boundingBox.y },
+                        { x: matchedHit.boundingBox.x + matchedHit.boundingBox.width, y: matchedHit.boundingBox.y + matchedHit.boundingBox.height },
+                        { x: matchedHit.boundingBox.x, y: matchedHit.boundingBox.y + matchedHit.boundingBox.height },
+                      ]
+                    : null;
+                onDecode({
+                  text: val,
+                  format: String(matchedHit.format || "code_128"),
+                  bounds: pts ? { points: pts, width: vw, height: vh } : null,
+                });
+                return;
+              }
             }
           }
         } catch {
@@ -952,24 +1117,48 @@ export function createCameraBarcodeScanner({ videoEl, onDecode, onStateChange, o
       }
       ctx.drawImage(videoEl, 0, 0, w, h);
 
-      // Crop central horizontal barcode band (faster + higher contrast) on odd frames, full frame on even
       frameCount += 1;
-      const bandTop = Math.floor(h * 0.2);
-      const bandHeight = Math.max(40, Math.floor(h * 0.6));
-      const bandData = ctx.getImageData(0, bandTop, w, bandHeight);
 
-      const code128 = decodeCode128FromImageData(bandData, { scanVertical: frameCount % 3 === 0 });
-      if (code128?.text && typeof onDecode === "function") {
-        onDecode({ text: code128.text, format: "code_128" });
-        return;
+      if (scanMode !== "qr") {
+        // Crop central horizontal barcode band (faster + higher contrast)
+        const bandTop = Math.floor(h * 0.2);
+        const bandHeight = Math.max(40, Math.floor(h * 0.6));
+        const bandData = ctx.getImageData(0, bandTop, w, bandHeight);
+
+        const code128 = decodeCode128FromImageData(bandData, { scanVertical: frameCount % 3 === 0 });
+        if (code128?.text && typeof onDecode === "function") {
+          onDecode({
+            text: code128.text,
+            format: "code_128",
+            bounds: {
+              points: [
+                { x: w * 0.14, y: bandTop + bandHeight * 0.25 },
+                { x: w * 0.86, y: bandTop + bandHeight * 0.25 },
+                { x: w * 0.86, y: bandTop + bandHeight * 0.75 },
+                { x: w * 0.14, y: bandTop + bandHeight * 0.75 },
+              ],
+              width: w,
+              height: h,
+            },
+          });
+          return;
+        }
       }
 
-      // 3. Every 3rd frame check jsQR so QR badges also verify seamlessly
-      if (frameCount % 3 === 0) {
+      // 3. jsQR decoding every frame in QR mode, and every 2nd frame in combined mode
+      if (scanMode === "qr" || (scanMode === "both" && frameCount % 2 === 0)) {
         const fullData = ctx.getImageData(0, 0, w, h);
         const qr = jsQR(fullData.data, w, h, { inversionAttempts: "dontInvert" });
         if (qr?.data && typeof onDecode === "function") {
-          onDecode({ text: String(qr.data).trim(), format: "qr_code" });
+          const loc = qr.location;
+          const pts = loc?.topLeftCorner
+            ? [loc.topLeftCorner, loc.topRightCorner, loc.bottomRightCorner, loc.bottomLeftCorner]
+            : null;
+          onDecode({
+            text: String(qr.data).trim(),
+            format: "qr_code",
+            bounds: pts ? { points: pts, width: w, height: h } : null,
+          });
         }
       }
     } finally {
@@ -1044,7 +1233,7 @@ export function createCameraBarcodeScanner({ videoEl, onDecode, onStateChange, o
 
       switching = false;
       running = true;
-      emitState("scanning", "Align the student ID card barcode inside the frame.");
+      emitState("scanning", "Align a student ID barcode or QR badge inside the frame.");
       rafId = requestAnimationFrame(scanLoop);
       return true;
     } catch (err) {
@@ -1094,6 +1283,8 @@ export function createCameraBarcodeScanner({ videoEl, onDecode, onStateChange, o
     stop,
     toggleCamera,
     toggleTorch,
+    setScanMode,
+    getScanMode: () => scanMode,
     isRunning: () => running,
     getFacingMode: () => facingMode,
     getCameraCount: () => cameraCount,

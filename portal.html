@@ -475,6 +475,14 @@
         <div id="dashboardTermProgress" class="sf-term-progress hidden" aria-live="polite"></div>
       </div>
 
+      <nav id="dashboardShortcutBar" class="sf-shortcut-bar" aria-label="Quick-actions shortcut bar">
+        <div class="sf-shortcut-bar-head">
+          <span class="sf-shortcut-bar-title">Quick actions</span>
+          <span class="sf-shortcut-bar-hint">Alt+1–6</span>
+        </div>
+        <div id="dashboardShortcutActions" class="sf-shortcut-bar-list"></div>
+      </nav>
+
       <div class="sf-portal-banner sf-portal-banner--staff">
         <div class="sf-portal-banner-copy">
           <span class="sf-portal-banner-eyebrow">Daily Teaching &amp; Operations</span>
@@ -1211,6 +1219,28 @@
       </div>
 
       <div id="attMiniAnalytics"></div>
+
+      <section id="monthlyAttReportBar" class="sf-monthly-att-bar" aria-label="Monthly attendance summary PDF report">
+        <div class="sf-monthly-att-copy">
+          <strong class="sf-monthly-att-title">Monthly attendance summary PDF</strong>
+          <span id="attMonthlyReportMeta" class="sf-monthly-att-meta">Select a month to export class totals, daily register logs, and student breakdown.</span>
+        </div>
+        <div class="sf-monthly-att-controls">
+          <label class="sf-monthly-att-field">
+            <span class="sf-monthly-att-label">Month</span>
+            <input id="attMonthlyReportMonth" type="month" aria-label="Report month">
+          </label>
+          <label class="sf-monthly-att-field">
+            <span class="sf-monthly-att-label">Class scope</span>
+            <select id="attMonthlyReportClass" aria-label="Report class scope"><option value="">All classes</option></select>
+          </label>
+          <button type="button" id="downloadMonthlyAttPdfBtn" class="btn-sm sf-monthly-att-btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>Download monthly PDF</span>
+          </button>
+        </div>
+      </section>
+
       <div id="attendanceAlertsPanel" class="sf-auto-alerts hidden" aria-live="polite"></div>
 
       <div id="attendanceRegisterPanel">
@@ -1334,6 +1364,7 @@
                 <button type="button" id="histLensStudentsBtn" class="sf-seg-btn" role="tab" aria-selected="false" data-hist-lens="students">Individual students</button>
               </div>
               <button type="button" id="histAttExportCsv" class="secondary btn-sm">Export CSV</button>
+              <button type="button" id="histAttDownloadMonthlyPdfBtn" class="secondary btn-sm">Monthly PDF</button>
             </div>
           </div>
         </div>
@@ -1354,7 +1385,10 @@
       <div class="section-bar">
         <div>
           <h2>Classes &amp; students</h2>
-          <p class="muted">Manage classes and teachers, inspect student profiles and term performance trends, and keep transport records organised.</p>
+          <p class="muted">Manage classes and teachers, verify student IDs by barcode or QR code, inspect profiles, and keep transport records organised.</p>
+        </div>
+        <div class="row-tight" style="gap:8px;flex-wrap:wrap">
+          <button type="button" id="classesHeaderRapidScanBtn" class="btn-sm">Scan student ID</button>
         </div>
       </div>
 
@@ -1369,6 +1403,98 @@
       </div>
 
       <div id="classesMiniAnalytics"></div>
+
+      <section id="studentRapidVerifySection" class="sf-roster-verify" aria-label="Rapid student ID barcode and QR verification">
+        <div class="sf-roster-verify-head">
+          <div class="sf-roster-verify-title-wrap">
+            <h3 class="sf-roster-verify-title">Rapid ID verification scanner</h3>
+            <div class="sf-roster-verify-meta">
+              <span>Code 128 barcodes &amp; SF1 QR badges</span>
+              <span aria-hidden="true">&middot;</span>
+              <span id="rosterVerifySessionCount" class="sf-roster-verify-count">0 scans this session</span>
+              <span aria-hidden="true">&middot;</span>
+              <span id="rosterVerifyStatsLine" class="sf-roster-verify-stats">0 verified &middot; 0 flagged</span>
+            </div>
+          </div>
+          <div class="sf-roster-verify-controls">
+            <div class="sf-seg-control sf-seg-compact" role="group" aria-label="Scanner code mode">
+              <button type="button" class="sf-seg-btn is-active" data-roster-scan-mode="both" aria-pressed="true">All codes</button>
+              <button type="button" class="sf-seg-btn" data-roster-scan-mode="barcode" aria-pressed="false">Barcode</button>
+              <button type="button" class="sf-seg-btn" data-roster-scan-mode="qr" aria-pressed="false">QR Badge</button>
+            </div>
+            <button type="button" id="rosterInlineCamToggleBtn" class="btn-sm" aria-expanded="false">Start camera</button>
+            <input id="rosterInlinePhotoInput" type="file" accept="image/png,image/jpeg,image/webp" class="hidden">
+            <button type="button" id="rosterInlinePhotoBtn" class="secondary btn-sm">Scan photo</button>
+            <button type="button" id="rosterOpenFullVerifyBtn" class="secondary btn-sm">Full-screen</button>
+          </div>
+        </div>
+
+        <form id="rosterRapidVerifyForm" class="sf-roster-verify-bar" autocomplete="off">
+          <label for="rosterRapidVerifyInput" class="sr-only">Scan barcode, QR payload, or admission number</label>
+          <input id="rosterRapidVerifyInput" type="text" maxlength="80" placeholder="Scan with USB reader or enter admission no. / QR code (e.g. SF/2026/001 or SF1:…)">
+          <button type="submit" id="rosterRapidVerifySubmitBtn" class="btn-sm">Verify ID</button>
+        </form>
+
+        <div class="sf-roster-verify-options">
+          <label class="sf-check-label" for="rosterAutoCheckInToggle">
+            <input id="rosterAutoCheckInToggle" type="checkbox">
+            <span>Auto-mark verified students Present today (gate check-in mode)</span>
+          </label>
+          <span class="sf-roster-verify-shortcut">Shortcut: Alt+Shift+V focuses scanner</span>
+        </div>
+
+        <div id="rosterInlineScannerDeck" class="sf-roster-verify-deck hidden">
+          <div id="rosterInlineCamCol" class="sf-roster-verify-cam-col hidden">
+            <div id="rosterInlineViewport" class="sf-idverify-viewport sf-roster-verify-viewport">
+              <video id="rosterInlineVideo" class="sf-idverify-video" playsinline muted autoplay></video>
+              <canvas id="rosterInlineLiveCanvas" class="sf-roster-live-canvas" aria-hidden="true"></canvas>
+              <span id="rosterInlineLiveIndicator" class="sf-roster-live-indicator hidden" aria-live="polite">
+                <span class="sf-roster-live-dot" aria-hidden="true"></span>
+                <span>Live scan active</span>
+              </span>
+              <button type="button" id="rosterInlineFlipCamBtn" class="sf-cam-flip-btn" aria-label="Toggle front and rear camera" aria-pressed="false" title="Toggle between rear and front camera">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></svg>
+                <span id="rosterInlineFlipCamLabel">Rear &middot; Flip to Front</span>
+              </button>
+              <div class="sf-idverify-reticle" aria-hidden="true">
+                <div class="sf-idverify-frame">
+                  <span class="sf-idverify-corner sf-idverify-corner--tl"></span>
+                  <span class="sf-idverify-corner sf-idverify-corner--tr"></span>
+                  <span class="sf-idverify-corner sf-idverify-corner--bl"></span>
+                  <span class="sf-idverify-corner sf-idverify-corner--br"></span>
+                  <span class="sf-idverify-laser"></span>
+                </div>
+                <span id="rosterInlineFrameHint" class="sf-idverify-frame-hint">Center barcode or QR badge inside the frame</span>
+              </div>
+              <div id="rosterInlineOverlay" class="sf-idverify-overlay">
+                <p id="rosterInlineOverlayText">Starting camera…</p>
+                <button type="button" id="rosterInlineRetryCamBtn" class="secondary btn-sm hidden">Retry camera</button>
+              </div>
+            </div>
+            <div class="sf-roster-verify-cam-bar">
+              <button type="button" id="rosterInlineTorchBtn" class="secondary btn-sm hidden" aria-pressed="false">Flashlight</button>
+              <button type="button" id="rosterInlineSoundBtn" class="secondary btn-sm" aria-pressed="true">Sound: On</button>
+              <button type="button" id="rosterInlineCloseDeckBtn" class="secondary btn-sm">Hide scanner</button>
+            </div>
+          </div>
+
+          <div class="sf-roster-verify-result-col">
+            <div id="rosterInlineResultPanel" class="sf-roster-verify-result" aria-live="polite">
+              <p class="muted" style="margin:0;font-size:13px">Ready to verify. Point your camera at a student ID card barcode or QR badge, upload a photo, or scan with a USB reader above.</p>
+            </div>
+            <div id="rosterInlineHistoryWrap" class="sf-roster-verify-history hidden">
+              <div class="sf-roster-verify-history-head">
+                <span class="sf-roster-verify-history-label">Recent verifications</span>
+                <div class="row-tight" style="gap:6px">
+                  <button type="button" id="rosterInlineExportLogBtn" class="secondary btn-sm">Export CSV</button>
+                  <button type="button" id="rosterInlineClearHistoryBtn" class="secondary btn-sm">Clear</button>
+                </div>
+              </div>
+              <div id="rosterInlineHistoryList" class="sf-roster-verify-history-list"></div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <div id="classCreateArea" class="grid">
         <form id="classForm">
@@ -1488,11 +1614,17 @@
         <div class="row-tight" style="justify-content:space-between;margin-bottom:12px;gap:10px;flex-wrap:wrap">
           <div>
             <h3 style="margin:0">Student directory</h3>
-            <small class="muted">Search by student name or admission number, open profiles, or print CR80 student ID cards with photos and barcodes.</small>
+            <small class="muted">Search students, verify IDs directly by barcode or QR code, or generate and download printable student ID QR badges and CR80 ID cards.</small>
           </div>
           <div class="row-tight" style="gap:8px;flex-wrap:wrap">
             <span id="studentCount" class="status">0 students</span>
+            <div class="sf-seg-control sf-seg-compact" role="tablist" aria-label="Student roster view mode">
+              <button type="button" id="rosterViewListBtn" class="sf-seg-btn is-active" role="tab" aria-selected="true" data-roster-view="list">List</button>
+              <button type="button" id="rosterViewQrBtn" class="sf-seg-btn" role="tab" aria-selected="false" data-roster-view="qr_cards">QR Badges</button>
+            </div>
             <button type="button" id="openIdCardVerifyBtn" class="secondary btn-sm">Verify ID card</button>
+            <button type="button" id="openRosterQrBadgesBtn" class="secondary btn-sm">QR badges</button>
+            <button type="button" id="downloadRosterQrPdfBtn" class="secondary btn-sm">Download QR PDF</button>
             <button type="button" id="openIdCardCustomizeBtn" class="secondary btn-sm hidden">Customize ID cards</button>
             <button type="button" id="openBatchIdCardsBtn" class="secondary btn-sm">Print ID cards</button>
           </div>
@@ -1505,6 +1637,18 @@
         </div>
         <div id="studentDirectoryNotice" class="notice hidden" style="margin-bottom:12px"></div>
 
+        <div id="rosterSelectionBar" class="sf-roster-selection-bar hidden" role="region" aria-label="Selected students QR badge actions">
+          <div class="row-tight" style="gap:10px;flex-wrap:wrap">
+            <strong id="rosterSelectionCount" class="sf-roster-selection-count">0 students selected</strong>
+            <button type="button" id="rosterSelectAllVisibleBtn" class="secondary btn-sm">Select all visible</button>
+            <button type="button" id="rosterClearSelectionBtn" class="secondary btn-sm">Clear selection</button>
+          </div>
+          <div class="row-tight" style="gap:8px;flex-wrap:wrap">
+            <button type="button" id="rosterSelectedPreviewQrBtn" class="secondary btn-sm">Preview QR badges</button>
+            <button type="button" id="rosterSelectedDownloadQrPdfBtn" class="btn-sm">Download QR PDF</button>
+          </div>
+        </div>
+
         <div id="studentDirectory" class="list"></div>
 
         <section id="studentProfilePanel" class="profile-surface hidden">
@@ -1514,6 +1658,7 @@
               <p id="studentProfileSub" class="muted"></p>
             </div>
             <div class="row-tight" style="gap:8px">
+              <button type="button" id="openProfileQrBadgeBtn" class="secondary btn-sm">QR Badge</button>
               <button type="button" id="openProfileIdCardBtn" class="secondary btn-sm">ID Card</button>
               <button type="button" id="closeStudentProfile" class="secondary btn-sm">Close profile</button>
             </div>
@@ -3270,7 +3415,9 @@
       </div>
       <div id="qrBadgesGrid" class="sf-qr-badges-grid"></div>
       <div class="sf-modal-foot sf-debug-foot">
-        <button id="printQrBadgesBtn" type="button">Print / Save PDF badges</button>
+        <button id="downloadQrBadgesPdfBtn" type="button">Download PDF</button>
+        <button id="downloadSingleQrBadgePngBtn" type="button" class="secondary hidden">Download PNG</button>
+        <button id="printQrBadgesBtn" type="button" class="secondary">Print badges</button>
         <button type="button" class="secondary" data-qr-badges-close>Close</button>
       </div>
     </div>

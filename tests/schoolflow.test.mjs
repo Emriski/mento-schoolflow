@@ -84,7 +84,35 @@ import {
   normalizeCameraFacingMode,
   getOppositeCameraFacingMode,
   pickVideoDeviceForFacingMode,
+  normalizeScanMode,
+  matchesScanMode,
+  formatScanFormatLabel,
+  computeVerificationSessionStats,
+  buildVerificationLogCsv,
+  createHardwareScannerBuffer,
 } from "../src/id-card-scanner.js";
+import {
+  buildStudentQrBadgeModels,
+  buildQrBadgesPrintSheetHtml,
+  getQrBadgesPrintCss,
+} from "../src/qr-badge-pdf.js";
+import {
+  normalizeMonthKey,
+  formatMonthLabel,
+  classifyStudentAttendanceStanding,
+  buildMonthlyAttendanceReportModel,
+} from "../src/attendance-monthly-pdf.js";
+import {
+  SCHOOL_PHOTO_DECKS,
+  PHOTO_SHOWCASE_SELECTORS,
+  resolveShowcaseConfig,
+  stepSlideIndex,
+} from "../src/photo-showcase.js";
+import {
+  getDashboardShortcutsForRole,
+  matchDashboardShortcutHotkey,
+  renderDashboardShortcutBarHtml,
+} from "../src/dashboard-shortcuts.js";
 import {
   DEFAULT_ADMISSION_NUMBER_CONFIG,
   formatAdmissionNumber,
@@ -2939,11 +2967,601 @@ test("25. Camera Code 128 barcode decoder & student ID card verification engine"
   );
 });
 
+// ---------------------------------------------------------------------------
+// 26. Printable Student ID QR Badges from Student Roster (PDF / PNG / Print)
+// ---------------------------------------------------------------------------
+test("26. Printable Student ID QR Badges: models, multi-class roster, sanitization, escaping, and UI wiring", async () => {
+  const sampleClasses = [
+    { id: "cls-jss1", name: "JSS 1 Gold" },
+    { id: "cls-ss2", name: "SS 2 Science" },
+  ];
+  const validPngDataUrl =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const cachedPhotos = new Map([
+    ["11111111-2222-3333-4444-555555555555", validPngDataUrl],
+  ]);
 
+  const rosterStudents = [
+    {
+      id: "11111111-2222-3333-4444-555555555555",
+      full_name: "Amina Yusuf",
+      student_code: "SF/2026/001",
+      class_id: "cls-jss1",
+      photo_url: "",
+    },
+    {
+      id: "abcdef12-3456-7890-abcd-ef1234567890",
+      full_name: "Chinedu <script>alert(1)</script> Okafor",
+      student_code: "",
+      class_id: "cls-ss2",
+      photo_url: "javascript:alert(1)",
+    },
+    {
+      id: "99999999-aaaa-bbbb-cccc-dddddddddddd",
+      full_name: "Zainab Bello",
+      student_code: "SF/2026/042",
+      class_id: "cls-missing",
+      photo_url: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+    },
+    null,
+  ];
 
+  const stubQrGen = async (stu) => `data:image/png;base64,QR_${stu.id.slice(0, 4)}`;
+  const models = await buildStudentQrBadgeModels(rosterStudents, {
+    classes: sampleClasses,
+    schoolName: "Oakridge <Academy> & Co",
+    academicSession: "2026/2027",
+    getCachedPhoto: (id) => cachedPhotos.get(id) || "",
+    qrGenerator: stubQrGen,
+  });
 
+  assert.equal(models.length, 3, "Should filter out null entries and keep valid students");
 
+  // Student 1: class resolved via class_id, photo loaded from cache, admission code preserved
+  assert.equal(models[0].name, "Amina Yusuf");
+  assert.equal(models[0].className, "JSS 1 Gold");
+  assert.equal(models[0].code, "SF/2026/001");
+  assert.equal(models[0].displayCode, "SF/2026/001");
+  assert.equal(models[0].payload, "SF1:11111111-2222-3333-4444-555555555555");
+  assert.equal(models[0].shortId, "SF1:11111111");
+  assert.equal(models[0].photoUrl, validPngDataUrl);
+  assert.equal(models[0].initials, "AY");
+  assert.equal(models[0].dataUrl, "data:image/png;base64,QR_1111");
 
+  // Student 2: missing student_code falls back to barcode value; javascript: photo blocked
+  assert.equal(models[1].className, "SS 2 Science");
+  assert.equal(models[1].code, "");
+  assert.ok(models[1].displayCode.length > 0, "Fallback displayCode must be non-empty");
+  assert.equal(models[1].photoUrl, "", "javascript: photo URL must be rejected");
+  assert.equal(models[1].shortId, "SF1:ABCDEF12");
 
+  // Student 3: unknown class falls back to Unassigned class; SVG data URL blocked
+  assert.equal(models[2].className, "Unassigned class");
+  assert.equal(models[2].photoUrl, "", "SVG data URL photo must be rejected");
+  assert.equal(models[2].initials, "ZB");
+
+  // Print CSS resolves custom theme colors
+  const customCss = getQrBadgesPrintCss("custom", {
+    primary: "#1e3a5f",
+    accent: "#d97706",
+  });
+  assert.ok(customCss.includes("#1e3a5f"), "Print CSS must apply custom primary color");
+  assert.ok(customCss.includes("#d97706"), "Print CSS must apply custom accent color");
+  assert.ok(customCss.includes("@page { size: A4 portrait;"), "Print CSS must define A4 portrait page rules");
+
+  // Print sheet HTML escapes XSS payloads and renders initials fallback when photo is blocked
+  const sheetHtml = buildQrBadgesPrintSheetHtml(models, {
+    sheetTitle: "Roster <Badges>",
+    subtitle: "2026/2027 Session",
+  });
+  assert.ok(sheetHtml.includes("Roster &lt;Badges&gt;"), "Sheet title must be HTML-escaped");
+  assert.ok(sheetHtml.includes("Oakridge &lt;Academy&gt; &amp; Co"), "School name must be HTML-escaped");
+  assert.ok(!sheetHtml.includes("<script>"), "Student name must never render raw <script> tags");
+  assert.ok(!sheetHtml.includes("javascript:alert"), "Rejected photo URL must not appear in print HTML");
+  assert.ok(sheetHtml.includes("badge-avatar--initials"), "Initials fallback should render for students without safe photos");
+  assert.ok(sheetHtml.includes("SF/2026/001"), "Admission code must appear on badge");
+  assert.ok(sheetHtml.includes("SF1:11111111"), "Short verification ID must appear on badge");
+
+  // Static UI wiring in portal.html & src/portal.js
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  for (const id of [
+    "openRosterQrBadgesBtn",
+    "openProfileQrBadgeBtn",
+    "qrBadgesModal",
+    "qrBadgesGrid",
+    "downloadQrBadgesPdfBtn",
+    "downloadSingleQrBadgePngBtn",
+    "printQrBadgesBtn",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `Missing #${id} in portal.html`);
+  }
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(
+    portalJs.includes('data-student-action="qr_badge"'),
+    "Student roster rows must include per-student QR Badge action button"
+  );
+  assert.ok(
+    portalJs.includes("downloadStudentQrBadgesPdf"),
+    "portal.js must wire direct PDF QR badge sheet download"
+  );
+  assert.ok(
+    portalJs.includes("downloadSingleQrBadgePng"),
+    "portal.js must wire standalone PNG QR badge download"
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 27. Inline Rapid Barcode & QR Verification Utility + Direct Roster QR Downloads
+// ---------------------------------------------------------------------------
+test("27. Inline Student Management barcode/QR rapid scanner: mode filtering, format labels, DOM & camera lifecycle", () => {
+  // Scan mode normalization & filtering
+  assert.equal(normalizeScanMode("both"), "both");
+  assert.equal(normalizeScanMode("barcode"), "barcode");
+  assert.equal(normalizeScanMode("QR"), "qr");
+  assert.equal(normalizeScanMode("unknown"), "both");
+
+  assert.equal(matchesScanMode("code_128", "both"), true);
+  assert.equal(matchesScanMode("qr_code", "both"), true);
+  assert.equal(matchesScanMode("code_128", "barcode"), true);
+  assert.equal(matchesScanMode("qr_code", "barcode"), false);
+  assert.equal(matchesScanMode("qr_code", "qr"), true);
+  assert.equal(matchesScanMode("code_128", "qr"), false);
+
+  // Format display labels
+  assert.equal(formatScanFormatLabel("qr_code", "camera"), "QR Badge");
+  assert.equal(formatScanFormatLabel("code_128", "camera"), "Code 128 Barcode");
+  assert.equal(formatScanFormatLabel("code_128", "manual"), "Manual / USB input");
+
+  // Session stats breakdown & CSV log formula-injection neutralization
+  const sampleHistory = [
+    {
+      verifiedAt: "2026-12-15T08:00:00Z",
+      status: "verified",
+      statusLabel: "Verified Active Student",
+      student: { full_name: "Amina Yusuf", student_code: "SF/2026/001" },
+      className: "JSS 1A",
+      format: "qr_code",
+      source: "camera",
+      scannedValue: "SF1:11111111-2222-3333-4444-555555555555",
+      todayAttendance: "present",
+    },
+    {
+      verifiedAt: "2026-12-15T08:01:00Z",
+      status: "pending",
+      statusLabel: "Pending Admission",
+      student: { full_name: "=CMD()", student_code: "SF/2026/009" },
+      className: "JSS 1A",
+      format: "code_128",
+      source: "camera",
+      scannedValue: "SF/2026/009",
+      todayAttendance: "",
+    },
+    {
+      verifiedAt: "2026-12-15T08:02:00Z",
+      status: "not_found",
+      statusLabel: "Unrecognized ID",
+      student: null,
+      className: "",
+      format: "code_128",
+      source: "manual",
+      scannedValue: "+1234",
+      todayAttendance: "",
+    },
+  ];
+  const stats = computeVerificationSessionStats(sampleHistory);
+  assert.equal(stats.total, 3);
+  assert.equal(stats.verified, 1);
+  assert.equal(stats.pending, 1);
+  assert.equal(stats.notFound, 1);
+  assert.equal(stats.flagged, 2);
+
+  const csvLog = buildVerificationLogCsv(sampleHistory);
+  assert.equal(csvLog.headers.length, 9);
+  assert.equal(csvLog.rows.length, 3);
+  assert.equal(csvLog.rows[0][5], "QR Badge");
+  assert.equal(csvLog.rows[1][2], "'=CMD()", "CSV export must neutralize leading formula characters");
+  assert.equal(csvLog.rows[2][7], "'+1234", "CSV export must neutralize leading + characters");
+
+  // Inline scanner landmarks & direct roster QR PDF button in portal.html inside #tab-classes
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  for (const id of [
+    "classesHeaderRapidScanBtn",
+    "studentRapidVerifySection",
+    "rosterVerifySessionCount",
+    "rosterVerifyStatsLine",
+    "rosterAutoCheckInToggle",
+    "rosterInlineCamToggleBtn",
+    "rosterInlinePhotoInput",
+    "rosterInlinePhotoBtn",
+    "rosterOpenFullVerifyBtn",
+    "rosterRapidVerifyForm",
+    "rosterRapidVerifyInput",
+    "rosterRapidVerifySubmitBtn",
+    "rosterInlineScannerDeck",
+    "rosterInlineCamCol",
+    "rosterInlineViewport",
+    "rosterInlineVideo",
+    "rosterInlineFlipCamBtn",
+    "rosterInlineFlipCamLabel",
+    "rosterInlineTorchBtn",
+    "rosterInlineSoundBtn",
+    "rosterInlineResultPanel",
+    "rosterInlineHistoryList",
+    "rosterInlineExportLogBtn",
+    "rosterInlineClearHistoryBtn",
+    "rosterInlineCloseDeckBtn",
+    "downloadRosterQrPdfBtn",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `Missing #${id} in portal.html`);
+  }
+
+  // Verify section is placed prominently at top of #tab-classes (above #classCreateArea & #studentDirectory)
+  const classesTabIdx = portalHtml.indexOf('id="tab-classes"');
+  const rapidSectionIdx = portalHtml.indexOf('id="studentRapidVerifySection"');
+  const classCreateIdx = portalHtml.indexOf('id="classCreateArea"');
+  const rosterDirIdx = portalHtml.indexOf('id="studentDirectory"');
+  assert.ok(
+    classesTabIdx > 0 && rapidSectionIdx > classesTabIdx && rapidSectionIdx < classCreateIdx && rapidSectionIdx < rosterDirIdx,
+    "Rapid ID verification scanner must be positioned prominently near the top of #tab-classes"
+  );
+
+  // Verify direct download actions, auto-check-in, CSV export & camera cleanup hooks in src/portal.js
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(
+    portalJs.includes('data-student-action="download_qr"'),
+    "Student roster rows must include direct one-click Download QR button"
+  );
+  assert.ok(
+    portalJs.includes("downloadRosterQrBadgesPdfDirect"),
+    "portal.js must wire direct filtered roster QR PDF download"
+  );
+  assert.ok(
+    portalJs.includes("downloadSingleStudentQrBadgeDirect"),
+    "portal.js must wire direct single-student QR badge download"
+  );
+  assert.ok(
+    portalJs.includes("focusStudentInRoster"),
+    "portal.js must support focusing a verified student directly inside the roster"
+  );
+  assert.ok(
+    portalJs.includes("rosterAutoCheckInToggle") && portalJs.includes("buildVerificationLogCsv"),
+    "portal.js must wire gate auto-check-in and verification CSV log export"
+  );
+  assert.ok(
+    portalJs.includes("if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();"),
+    "Leaving #tab-classes must stop the inline scanner camera stream"
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 28. Real-Time Hardware Scanner Wedge, Live Overlay Canvas & Roster Multi-Select QR Badges
+// ---------------------------------------------------------------------------
+test("28. Real-time hardware scanner wedge buffer, live overlay canvas, and roster multi-select QR badge batch export", () => {
+  const captured = [];
+  const wedge = createHardwareScannerBuffer({
+    maxInterKeyMs: 65,
+    minLength: 4,
+    onScan: (val) => captured.push(val),
+  });
+
+  // Rapid hardware burst (< 20ms per char) ending in Enter triggers immediate scan
+  let t = 1000;
+  for (const ch of "SF/2026/007") {
+    wedge.feedKey(ch, t);
+    t += 15;
+  }
+  const hit = wedge.feedKey("Enter", t + 10);
+  assert.equal(hit, "SF/2026/007");
+  assert.deepEqual(captured, ["SF/2026/007"]);
+
+  // Slow human typing (> 120ms between keys) must NOT falsely trigger a hardware scan
+  let slowT = 5000;
+  for (const ch of "SF/2026/008") {
+    wedge.feedKey(ch, slowT);
+    slowT += 150;
+  }
+  assert.equal(wedge.feedKey("Enter", slowT + 150), null);
+  assert.equal(captured.length, 1);
+
+  // Rapid QR badge payload (SF1:<uuid>) scans cleanly in real time
+  let qrT = 9000;
+  const qrPayload = "SF1:11111111-2222-3333-4444-555555555555";
+  for (const ch of qrPayload) {
+    wedge.feedKey(ch, qrT);
+    qrT += 10;
+  }
+  assert.equal(wedge.feedKey("Enter", qrT + 10), qrPayload);
+  assert.equal(captured.length, 2);
+
+  // Verify live detection canvas, live indicator, and roster multi-select QR bar in portal.html
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  for (const id of [
+    "rosterInlineLiveCanvas",
+    "rosterInlineLiveIndicator",
+    "rosterSelectionBar",
+    "rosterSelectionCount",
+    "rosterSelectAllVisibleBtn",
+    "rosterClearSelectionBtn",
+    "rosterSelectedPreviewQrBtn",
+    "rosterSelectedDownloadQrPdfBtn",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `Missing #${id} in portal.html`);
+  }
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(
+    portalJs.includes("drawRosterInlineDetectionBox") && portalJs.includes("rosterHardwareWedge"),
+    "portal.js must wire real-time detection box rendering and hardware wedge capture"
+  );
+  assert.ok(
+    portalJs.includes("data-roster-select-id") && portalJs.includes("rosterSelectedDownloadQrPdfBtn"),
+    "portal.js must wire multi-select roster checkboxes and selected QR PDF download"
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 29. Monthly Attendance Summary PDF Report & Animated Roster QR Badge Cards
+// ---------------------------------------------------------------------------
+test("29. Monthly attendance summary PDF aggregation and animated roster QR badge cards", () => {
+  assert.equal(normalizeMonthKey("2026-12-15"), "2026-12");
+  assert.equal(normalizeMonthKey("2026-02"), "2026-02");
+  assert.equal(formatMonthLabel("2026-12"), "December 2026");
+
+  assert.equal(classifyStudentAttendanceStanding(96.2, 10), "Exemplary");
+  assert.equal(classifyStudentAttendanceStanding(88.0, 10), "On track");
+  assert.equal(classifyStudentAttendanceStanding(78.0, 10), "Monitor");
+  assert.equal(classifyStudentAttendanceStanding(60.0, 10), "At risk");
+  assert.equal(classifyStudentAttendanceStanding(null, 0), "Not marked");
+
+  const classes = [
+    { id: "cls-1", name: "Grade 5A" },
+    { id: "cls-2", name: "Grade 6B" },
+  ];
+  const students = [
+    { id: "stu-1", full_name: "Ada Obi", student_code: "SF/2026/001", class_id: "cls-1", active: true, admission_status: "admitted" },
+    { id: "stu-2", full_name: "Bola Ade", student_code: "SF/2026/002", class_id: "cls-1", active: true, admission_status: "admitted" },
+    { id: "stu-3", full_name: "Chidi Eze", student_code: "SF/2026/003", class_id: "cls-1", active: true, admission_status: "admitted" },
+    { id: "stu-4", full_name: "Dara Musa", student_code: "SF/2026/004", class_id: "cls-2", active: true, admission_status: "admitted" },
+  ];
+  const sessions = [
+    { id: "sess-dec-1", class_id: "cls-1", attendance_date: "2026-12-01", status: "submitted" },
+    { id: "sess-dec-2", class_id: "cls-1", attendance_date: "2026-12-02", status: "submitted" },
+    { id: "sess-dec-3", class_id: "cls-2", attendance_date: "2026-12-02", status: "draft" },
+    // Different month — must be ignored for 2026-12
+    { id: "sess-nov-1", class_id: "cls-1", attendance_date: "2026-11-28", status: "submitted" },
+  ];
+  const recordsBySession = new Map([
+    ["sess-dec-1", new Map([
+      ["stu-1", { status: "present" }],
+      ["stu-2", { status: "absent" }],
+    ])],
+    ["sess-dec-2", new Map([
+      ["stu-1", { status: "late" }],
+      ["stu-2", { status: "absent" }],
+    ])],
+    ["sess-dec-3", new Map([
+      ["stu-4", { status: "present" }],
+    ])],
+    ["sess-nov-1", new Map([
+      ["stu-1", { status: "absent" }],
+    ])],
+  ]);
+
+  const schoolReport = buildMonthlyAttendanceReportModel({
+    monthKey: "2026-12",
+    sessions,
+    recordsBySession,
+    classes,
+    students,
+    classId: "",
+    schoolName: "Greenfield Academy",
+    preparedBy: "Principal Okoro",
+  });
+
+  assert.equal(schoolReport.monthKey, "2026-12");
+  assert.equal(schoolReport.monthLabel, "December 2026");
+  assert.equal(schoolReport.scopeClassName, "All classes");
+  assert.equal(schoolReport.totals.sessionsCount, 3);
+  assert.equal(schoolReport.totals.daysRecorded, 2);
+  assert.equal(schoolReport.totals.present, 2);
+  assert.equal(schoolReport.totals.late, 1);
+  assert.equal(schoolReport.totals.absent, 2);
+  assert.equal(schoolReport.totals.totalMarks, 5);
+  assert.equal(schoolReport.totals.overallRatePct, 60);
+  assert.equal(schoolReport.totals.punctualityRatePct, 40);
+  assert.equal(schoolReport.classRows.length, 2);
+  assert.equal(schoolReport.dailyRows.length, 2);
+  // Active student stu-3 has 0 marks in Dec but should still appear in student breakdown as "Not marked"
+  assert.equal(schoolReport.studentRows.length, 4);
+  const unmarked = schoolReport.studentRows.find((r) => r.studentId === "stu-3");
+  assert.ok(unmarked, "Unmarked active student must appear in monthly breakdown");
+  assert.equal(unmarked.standing, "Not marked");
+  // Watchlist must catch stu-2 (0% attendance < 75%)
+  assert.equal(schoolReport.atRiskStudents.length, 1);
+  assert.equal(schoolReport.totals.atRiskCount, 1);
+  assert.equal(schoolReport.atRiskStudents[0].studentId, "stu-2");
+
+  // Class-scoped report filters to Grade 6B only
+  const scopedReport = buildMonthlyAttendanceReportModel({
+    monthKey: "2026-12",
+    sessions,
+    recordsBySession,
+    classes,
+    students,
+    classId: "cls-2",
+    schoolName: "Greenfield Academy",
+  });
+  assert.equal(scopedReport.scopeClassName, "Grade 6B");
+  assert.equal(scopedReport.totals.sessionsCount, 1);
+  assert.equal(scopedReport.totals.present, 1);
+  assert.equal(scopedReport.totals.overallRatePct, 100);
+  assert.equal(scopedReport.studentRows.length, 1);
+  assert.equal(scopedReport.atRiskStudents.length, 0);
+
+  // Verify DOM & CSS & JS wiring for monthly PDF bar and animated roster QR badge cards
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  for (const id of [
+    "monthlyAttReportBar",
+    "attMonthlyReportMonth",
+    "attMonthlyReportClass",
+    "attMonthlyReportMeta",
+    "downloadMonthlyAttPdfBtn",
+    "histAttDownloadMonthlyPdfBtn",
+    "rosterViewListBtn",
+    "rosterViewQrBtn",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `Missing #${id} in portal.html`);
+  }
+
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.ok(css.includes("@keyframes sfQrBadgeFadeIn"), "Missing @keyframes sfQrBadgeFadeIn in schoolflow.css");
+  assert.ok(css.includes(".sf-qr-badge-card:hover"), "Missing hover effect on .sf-qr-badge-card in schoolflow.css");
+  assert.ok(css.includes(".sf-roster-qr-grid"), "Missing .sf-roster-qr-grid inline roster layout in schoolflow.css");
+  assert.ok(css.includes(".sf-monthly-att-bar"), "Missing .sf-monthly-att-bar styles in schoolflow.css");
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(
+    portalJs.includes("downloadMonthlyAttendancePdf") && portalJs.includes("triggerMonthlyAttendancePdfDownload"),
+    "portal.js must wire monthly attendance PDF export"
+  );
+  assert.ok(
+    portalJs.includes("renderRosterQrCardsView") && portalJs.includes("--qr-card-delay:"),
+    "portal.js must render animated QR badge cards in roster view with staggered fade-in delay"
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 30. Balanced Photo Showcases (Auto-Cycling Heroes + Calm Interactive Strips)
+// ---------------------------------------------------------------------------
+test("30. Balanced photo showcases resolve hero vs calm modes, reference existing assets, and wire across portals", () => {
+  // Circular index stepping handles forward, backward, wrap-around, and empty decks
+  assert.equal(stepSlideIndex(0, 1, 4), 1);
+  assert.equal(stepSlideIndex(3, 1, 4), 0);
+  assert.equal(stepSlideIndex(0, -1, 4), 3);
+  assert.equal(stepSlideIndex(2, 0, 0), 0);
+
+  // Every image referenced across all curated showcase decks must exist on disk
+  for (const [deckName, slides] of Object.entries(SCHOOL_PHOTO_DECKS)) {
+    assert.ok(slides.length >= 3, `Deck "${deckName}" should contain at least 3 slides`);
+    for (const slide of slides) {
+      assert.ok(slide.src.startsWith("/assets/school/"), `Unexpected slide path in "${deckName}": ${slide.src}`);
+      const relPath = slide.src.replace(/^\/+/, "");
+      const diskPath = fs.existsSync(path.resolve("public", relPath))
+        ? path.resolve("public", relPath)
+        : path.resolve(relPath);
+      assert.ok(fs.existsSync(diskPath), `Missing showcase photo on disk: ${slide.src}`);
+      assert.ok(slide.alt && slide.alt.length >= 10, `Slide in "${deckName}" needs descriptive alt text`);
+    }
+  }
+
+  // Hero & welcome banners auto-cycle gently
+  const staffAuth = resolveShowcaseConfig({
+    className: "sf-auth-photo-frame",
+    primarySrc: "/assets/school/school-campus-hero.jpg",
+  });
+  assert.equal(staffAuth.mode, "hero");
+  assert.equal(staffAuth.autoplay, true);
+  assert.equal(staffAuth.deckKey, "staff-auth");
+  assert.equal(staffAuth.slides[0].src, "/assets/school/school-campus-hero.jpg");
+
+  const parentAuth = resolveShowcaseConfig({
+    className: "sf-auth-photo-frame sf-auth-photo-frame--parent",
+    primarySrc: "/assets/school/parent-student-study.jpg",
+  });
+  assert.equal(parentAuth.mode, "hero");
+  assert.equal(parentAuth.autoplay, true);
+  assert.equal(parentAuth.deckKey, "parent-auth");
+
+  const staffBanner = resolveShowcaseConfig({
+    className: "sf-portal-banner-media",
+    primarySrc: "/assets/school/teacher-classroom-lesson.jpg",
+  });
+  assert.equal(staffBanner.mode, "hero");
+  assert.equal(staffBanner.autoplay, true);
+
+  // Working module strips stay calm (no distracting autoplay while entering marks/fees)
+  const attStrip = resolveShowcaseConfig({
+    className: "sf-section-photo-media",
+    primarySrc: "/assets/school/school-morning-attendance.jpg",
+  });
+  assert.equal(attStrip.mode, "calm");
+  assert.equal(attStrip.autoplay, false);
+  assert.equal(attStrip.deckKey, "attendance");
+  assert.equal(attStrip.slides[0].src, "/assets/school/school-morning-attendance.jpg");
+
+  const financeStrip = resolveShowcaseConfig({
+    className: "sf-section-photo-media",
+    primarySrc: "/assets/school/school-finance-office.jpg",
+  });
+  assert.equal(financeStrip.mode, "calm");
+  assert.equal(financeStrip.autoplay, false);
+  assert.equal(financeStrip.deckKey, "finance");
+
+  assert.ok(PHOTO_SHOWCASE_SELECTORS.includes(".sf-auth-photo-frame"));
+  assert.ok(PHOTO_SHOWCASE_SELECTORS.includes(".sf-section-photo-media"));
+  assert.ok(PHOTO_SHOWCASE_SELECTORS.includes(".sf-parent-hero-media"));
+
+  // Verify wiring in portal.js, parent.js, apply.js, and schoolflow.css
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
+  const applyJs = fs.readFileSync(path.resolve("src/apply.js"), "utf8");
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+
+  assert.ok(portalJs.includes("initPhotoShowcases()"), "portal.js must initialize photo showcases");
+  assert.ok(parentJs.includes("initPhotoShowcases()"), "parent.js must initialize photo showcases");
+  assert.ok(applyJs.includes("initPhotoShowcases()"), "apply.js must initialize photo showcases");
+  assert.ok(css.includes(".sf-photo-showcase--hero") && css.includes(".sf-photo-showcase--calm"), "schoolflow.css must style hero and calm photo showcases");
+  assert.ok(css.includes("@keyframes sfShowcaseProgress") && css.includes("prefers-reduced-motion"), "schoolflow.css must include hero progress animation and reduced-motion safeguards");
+});
+
+// ---------------------------------------------------------------------------
+// 31. Dashboard Quick-Actions Shortcut Bar & Role-Aware Keyboard Hotkeys
+// ---------------------------------------------------------------------------
+test("31. Dashboard quick-actions shortcut bar provides role-aware shortcuts, Alt+1..6 hotkeys, and clean portal wiring", () => {
+  const adminShortcuts = getDashboardShortcutsForRole("admin");
+  const teacherShortcuts = getDashboardShortcutsForRole("teacher");
+
+  assert.equal(adminShortcuts.length, 6);
+  assert.equal(teacherShortcuts.length, 6);
+  assert.equal(adminShortcuts[0].id, "record_attendance");
+  assert.equal(adminShortcuts[0].primary, true);
+  assert.ok(adminShortcuts.some((s) => s.id === "monthly_att_pdf"), "Admin shortcuts must include monthly attendance PDF");
+  assert.ok(adminShortcuts.some((s) => s.id === "generate_reports"), "Admin shortcuts must include report generation");
+  assert.ok(adminShortcuts.some((s) => s.id === "collect_fees"), "Admin shortcuts must include fee collection");
+
+  // Teachers must NOT get admin-only fee collection, and should get score recording instead
+  assert.ok(!teacherShortcuts.some((s) => s.id === "collect_fees"), "Teacher shortcuts must exclude admin-only fee collection");
+  assert.ok(teacherShortcuts.some((s) => s.id === "record_results"), "Teacher shortcuts must include recording scores");
+
+  // Keyboard shortcut matching (Alt+1..6 only, ignoring Ctrl/Meta/Shift combos)
+  assert.equal(matchDashboardShortcutHotkey({ altKey: true, key: "1" }, "admin")?.id, "record_attendance");
+  assert.equal(matchDashboardShortcutHotkey({ altKey: true, key: "2" }, "admin")?.id, "monthly_att_pdf");
+  assert.equal(matchDashboardShortcutHotkey({ altKey: true, key: "4" }, "admin")?.id, "collect_fees");
+  assert.equal(matchDashboardShortcutHotkey({ altKey: true, key: "3" }, "teacher")?.id, "record_results");
+  assert.equal(matchDashboardShortcutHotkey({ altKey: true, shiftKey: true, key: "1" }, "admin"), null);
+  assert.equal(matchDashboardShortcutHotkey({ altKey: false, key: "1" }, "admin"), null);
+
+  // Rendered HTML includes data attributes and kbd hints
+  const html = renderDashboardShortcutBarHtml("admin");
+  assert.ok(html.includes('data-dashboard-shortcut="record_attendance"'));
+  assert.ok(html.includes('data-dashboard-shortcut="monthly_att_pdf"'));
+  assert.ok(html.includes('data-dashboard-shortcut="generate_reports"'));
+  assert.ok(html.includes("Alt+1"));
+
+  // Verify DOM, CSS, and portal.js wiring
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('id="dashboardShortcutBar"'), "Missing #dashboardShortcutBar in portal.html");
+  assert.ok(portalHtml.includes('id="dashboardShortcutActions"'), "Missing #dashboardShortcutActions in portal.html");
+
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.ok(css.includes(".sf-shortcut-bar") && css.includes(".sf-shortcut-btn.is-primary"), "Missing shortcut bar styles in schoolflow.css");
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(
+    portalJs.includes("renderDashboardShortcutBarHtml") && portalJs.includes("executeDashboardShortcut") && portalJs.includes("matchDashboardShortcutHotkey"),
+    "portal.js must render and execute dashboard shortcuts"
+  );
+});
 
 

@@ -5,6 +5,11 @@ import { mountPwaInstallPrompt } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
 import { openConfirmModal, openPromptModal, printHtmlDocument } from "./dialog-helpers.js";
 import {
+ DEFAULT_GATE_LATE_CUTOFF,
+ normalizeGateCutoffTime,
+ resolveGateCheckinStatus,
+ computeGateSessionStats,
+ buildGateCheckinCsv,
  buildStudentQrPayload,
  matchStudentFromQr,
  playScanTone,
@@ -805,6 +810,7 @@ const overviewState={
  weeklyStartDate:'',
  weeklyEndDate:'',
  weeklyRangeLabel:'Last 7 days',
+ weeklyClassId:'',
  weeklyOverviewFromIso:'',
  weeklyLoadedRangeKey:'',
  weeklyExtraSessions:[],
@@ -856,6 +862,7 @@ function resetWorkspaceState(){
  overviewState.weeklyStartDate='';
  overviewState.weeklyEndDate='';
  overviewState.weeklyRangeLabel='Last 7 days';
+ overviewState.weeklyClassId='';
  overviewState.weeklyOverviewFromIso='';
  overviewState.weeklyLoadedRangeKey='';
  overviewState.weeklyExtraSessions=[];
@@ -944,6 +951,23 @@ function getActiveWeeklyTrendRange(){
  });
 }
 
+function syncWeeklyTrendClassFilterOptions(){
+ const classSel=$('weeklyTrendClassFilter');
+ if(!classSel)return null;
+ const available=(profile?.role==='teacher'&&typeof getTeacherAssignedClasses==='function')
+  ? (getTeacherAssignedClasses().length?getTeacherAssignedClasses():classes)
+  : classes;
+ const list=Array.isArray(available)?available:[];
+ const prevVal=overviewState.weeklyClassId||classSel.value||'';
+ const opts='<option value="">All classes</option>'+list.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+ if(classSel.innerHTML!==opts)classSel.innerHTML=opts;
+ const validVal=list.some(c=>c.id===prevVal)?prevVal:'';
+ if(classSel.value!==validVal)classSel.value=validVal;
+ overviewState.weeklyClassId=validVal;
+ classSel.classList.toggle('is-filtered',Boolean(validVal));
+ return list.find(c=>c.id===validVal)||null;
+}
+
 function syncWeeklyTrendFilterControls(resolved){
  const now=new Date();
  const todayIso=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
@@ -1003,6 +1027,11 @@ function applyWeeklyTrendRange(resolved,{skipRender=false}={}){
  }
 }
 
+$('weeklyTrendClassFilter')?.addEventListener('change',e=>{
+ overviewState.weeklyClassId=e.target.value||'';
+ e.target.classList.toggle('is-filtered',Boolean(overviewState.weeklyClassId));
+ renderOverviewChartAndCalendar();
+});
 $('weeklyTrendPreset')?.addEventListener('change',e=>{
  const preset=e.target.value||'last_7d';
  const ay=$('overviewYearSelect')?.value||currentAcademicYear();
@@ -1152,6 +1181,7 @@ function renderOverviewChartAndCalendar(){
  if(weeklyTrendEl){
   const activeRange=getActiveWeeklyTrendRange();
   syncWeeklyTrendFilterControls(activeRange);
+  const selectedWeeklyClass=syncWeeklyTrendClassFilterOptions();
   let mergedSessions=effectiveSessions;
   let mergedRecords=effectiveRecords;
   if(overviewState.weeklyExtraSessions.length){
@@ -1172,17 +1202,35 @@ function renderOverviewChartAndCalendar(){
    startDate:activeRange.startDate,
    endDate:activeRange.endDate,
    rangeLabel:activeRange.rangeLabel,
+   classId:overviewState.weeklyClassId||'',
+   className:selectedWeeklyClass?.name||'',
    students,
    classes
   });
   weeklyTrendEl.innerHTML=renderWeeklyAttendanceTrendHtml(weeklyTrend);
-  weeklyTrendEl.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
+  weeklyTrendEl.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>{
+   if(b.dataset.openTab==='attendance'&&overviewState.weeklyClassId&&$('registerClass')){
+    const regSel=$('registerClass');
+    if([...regSel.options].some(o=>o.value===overviewState.weeklyClassId))regSel.value=overviewState.weeklyClassId;
+   }
+   setTab(b.dataset.openTab);
+  }));
   weeklyTrendEl.querySelectorAll('[data-weekly-reset]').forEach(b=>b.addEventListener('click',()=>{
    applyWeeklyTrendRange(resolveWeeklyTrendDateRange('last_7d'));
+  }));
+  weeklyTrendEl.querySelectorAll('[data-weekly-clear-class]').forEach(b=>b.addEventListener('click',()=>{
+   overviewState.weeklyClassId='';
+   const sel=$('weeklyTrendClassFilter');
+   if(sel){sel.value='';sel.classList.remove('is-filtered');}
+   renderOverviewChartAndCalendar();
   }));
   bindWeeklyAttendancePopovers(weeklyTrendEl,weeklyTrend,{
    onOpenRegister:(dateStr)=>{
     if(dateStr&&$('registerDate'))$('registerDate').value=dateStr;
+    if(overviewState.weeklyClassId&&$('registerClass')){
+     const regSel=$('registerClass');
+     if([...regSel.options].some(o=>o.value===overviewState.weeklyClassId))regSel.value=overviewState.weeklyClassId;
+    }
     setTab('attendance');
    }
   });
@@ -1554,30 +1602,38 @@ function renderWorkspaceOverview(){
  $('overviewGreeting').innerHTML='Welcome back, <strong>'+esc(firstName)+'!</strong>';
  $('overviewDescription').textContent=(schoolDisplayName||'SchoolFlow')+' · '+selectedTerm+' ('+selectedYear+') · '+new Date().toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 
+ const gateQrIcon='<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-3"/><path d="M14 20h6"/></svg>';
  const actions=isTeacher?[
-  {title:'Take Attendance',tab:'attendance',tone:'qa-tile-green',icon:icons.attendance},
+  {title:'Gate Check-In',action:'gate_qr',tone:'qa-tile-green',icon:gateQrIcon},
+  {title:'Take Attendance',tab:'attendance',tone:'qa-tile-sky',icon:icons.attendance},
   {title:'My Class Intake',tab:'intake',tone:'qa-tile-blue',icon:icons.classes},
   {title:'Record Results',tab:'results',tone:'qa-tile-purple',icon:icons.results},
   {title:'Send Message',tab:'messages',tone:'qa-tile-mint',icon:icons.messages},
-  {title:'View Reports',tab:'reports',tone:'qa-tile-sky',icon:icons.reports}
+  {title:'View Reports',tab:'reports',tone:'qa-tile-amber',icon:icons.reports}
  ]:isAdmin?[
+  {title:'Gate Check-In',action:'gate_qr',tone:'qa-tile-green',icon:gateQrIcon},
+  {title:'Take Attendance',tab:'attendance',tone:'qa-tile-sky',icon:icons.attendance},
   {title:'Add Student',tab:'classes',tone:'qa-tile-blue',icon:icons.addUser},
-  {title:'Take Attendance',tab:'attendance',tone:'qa-tile-green',icon:icons.attendance},
   {title:'Record Results',tab:'results',tone:'qa-tile-purple',icon:icons.results},
   {title:'Collect Fees',tab:'fees',tone:'qa-tile-amber',icon:icons.fees},
-  {title:'Generate Report',tab:'reports',tone:'qa-tile-sky',icon:icons.reports},
   {title:'Send Notice',tab:'messages',tone:'qa-tile-mint',icon:icons.messages}
  ]:[
+  {title:'Gate Check-In',action:'gate_qr',tone:'qa-tile-green',icon:gateQrIcon},
+  {title:'Take Attendance',tab:'attendance',tone:'qa-tile-sky',icon:icons.attendance},
   {title:'Admissions',tab:'admissions',tone:'qa-tile-amber',icon:icons.addUser},
   {title:'Students',tab:'classes',tone:'qa-tile-blue',icon:icons.classes},
-  {title:'Take Attendance',tab:'attendance',tone:'qa-tile-green',icon:icons.attendance},
   {title:'Record Results',tab:'results',tone:'qa-tile-purple',icon:icons.results},
-  {title:'Generate Report',tab:'reports',tone:'qa-tile-sky',icon:icons.reports},
   {title:'Send Notice',tab:'messages',tone:'qa-tile-mint',icon:icons.messages}
  ];
 
- $('overviewActions').innerHTML=actions.map(a=>'<button type="button" class="quick-action-card" data-open-tab="'+esc(a.tab)+'"><span class="quick-action-tile '+esc(a.tone)+'" aria-hidden="true">'+a.icon+'</span><span class="quick-action-title">'+esc(a.title)+'</span></button>').join('');
+ $('overviewActions').innerHTML=actions.map(a=>{
+  const attr=a.action?'data-open-action="'+esc(a.action)+'"':'data-open-tab="'+esc(a.tab)+'"';
+  return '<button type="button" class="quick-action-card" '+attr+'><span class="quick-action-tile '+esc(a.tone)+'" aria-hidden="true">'+a.icon+'</span><span class="quick-action-title">'+esc(a.title)+'</span></button>';
+ }).join('');
  $('overviewActions').querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
+ $('overviewActions').querySelectorAll('[data-open-action="gate_qr"]').forEach(b=>b.addEventListener('click',()=>{
+  openQrScannerModal({scope:'gate'}).catch(e=>showToast(e?.message||'Could not open gate QR scanner.',{type:'error',title:'Gate QR scanner'}));
+ }));
 
  const shortcutHost=$('dashboardShortcutActions');
  if(shortcutHost){
@@ -7637,8 +7693,7 @@ $('fqOpenRegisterBtn')?.addEventListener('click',()=>{
 });
 $('fqScanQrBtn')?.addEventListener('click',()=>{
  if(!user||!profile)return;
- if(activeTab!=='attendance')setTab('attendance');
- openQrScannerModal().catch(e=>showToast(e?.message||'Could not open QR scanner.',{type:'error',title:'QR scanner'}));
+ openQrScannerModal({scope:'gate'}).catch(e=>showToast(e?.message||'Could not open gate QR scanner.',{type:'error',title:'Gate QR scanner'}));
 });
 $('fqCollapseBtn')?.addEventListener('click',()=>setFloatingDockCollapsed(true));
 $('fqExpandBtn')?.addEventListener('click',()=>setFloatingDockCollapsed(false));
@@ -7654,6 +7709,9 @@ document.addEventListener('keydown',e=>{
  }else if(k==='a'){
   e.preventDefault();
   openQuickAddModal('attendance');
+ }else if(k==='g'){
+  e.preventDefault();
+  openQrScannerModal({scope:'gate'}).catch(err=>showToast(err?.message||'Could not open gate QR scanner.',{type:'error',title:'Gate QR scanner'}));
  }
 });
 
@@ -9528,23 +9586,20 @@ $('attendanceAutomationBar')?.addEventListener('click',async e=>{
  }
 });
 
-/* --- Automated SMS & Push Notifications for Absent Students --- */
+/* --- Automated Push Notifications for Absent Students --- */
 let absentAlertSettings={...DEFAULT_ABSENT_ALERT_SETTINGS};
-let absentAlertProviders={smsConfigured:false,smsProvider:'none',pushConfigured:true};
+let absentAlertProviders={pushConfigured:true};
 let absentAlertLogs=[];
 let absentAlertLoadedSchoolId='';
 
 function renderAbsentAlertLogHtml(logs){
  if(!logs||!logs.length){
-  return '<p class="muted" style="margin:0;font-size:13px">No SMS or push absence alerts dispatched for this date yet.</p>';
+  return '<p class="muted" style="margin:0;font-size:13px">No push absence alerts dispatched for this date yet.</p>';
  }
  return logs.slice(0,24).map(item=>{
-  const chLabel=item.channel==='sms'?'SMS':'Push';
+  const chLabel='Push';
   const statusMap={
-   sent:{label:'SMS sent',cls:'is-ok'},
    delivered:{label:'Push delivered',cls:'is-ok'},
-   queued_gateway:{label:'SMS queued',cls:'is-warn'},
-   no_phone:{label:'No phone',cls:'is-muted'},
    no_account:{label:'No parent app',cls:'is-muted'},
    failed:{label:'Failed',cls:'is-err'},
   };
@@ -9589,7 +9644,6 @@ function renderAbsentAlertPanelUi(classId,list){
  const absentCount=studentsList.filter(s=>marks[s.id]==='absent').length;
 
  const toggleEl=$('attAutoNotifyToggle');
- const smsEl=$('attAutoNotifySms');
  const pushEl=$('attAutoNotifyPush');
  const triggerEl=$('attAutoNotifyTrigger');
  const tplEl=$('attAutoNotifyTemplate');
@@ -9599,7 +9653,6 @@ function renderAbsentAlertPanelUi(classId,list){
  const logListEl=$('attAutoNotifyLogList');
 
  if(toggleEl)toggleEl.checked=Boolean(absentAlertSettings.enabled);
- if(smsEl)smsEl.checked=Boolean(absentAlertSettings.smsEnabled);
  if(pushEl)pushEl.checked=Boolean(absentAlertSettings.pushEnabled);
  if(triggerEl)triggerEl.value=absentAlertSettings.triggerMode||'on_submit';
  if(tplEl&&document.activeElement!==tplEl){
@@ -9609,30 +9662,23 @@ function renderAbsentAlertPanelUi(classId,list){
  panel.classList.toggle('is-active',Boolean(absentAlertSettings.enabled));
 
  if(metaEl){
-  const activeChannels=[
-   absentAlertSettings.smsEnabled?'SMS':null,
-   absentAlertSettings.pushEnabled?'Push':null,
-  ].filter(Boolean);
   if(absentAlertSettings.enabled){
    const timing=absentAlertSettings.triggerMode==='on_mark'?'immediately when marked Absent':'when register is submitted';
-   metaEl.textContent='Active · Sends '+(activeChannels.length?activeChannels.join(' + '):'no channels selected')+' '+timing+'.';
+   metaEl.textContent='Active · Sends '+(absentAlertSettings.pushEnabled?'Push notification':'no channel selected')+' '+timing+'.';
   }else{
-   metaEl.textContent='Off · Turn on to automatically send SMS or push alerts for absent students.';
+   metaEl.textContent='Off · Turn on to automatically send push alerts for absent students.';
   }
  }
 
  if(sendNowBtn){
-  sendNowBtn.disabled=!activeClassId||absentCount===0||(!absentAlertSettings.smsEnabled&&!absentAlertSettings.pushEnabled);
+  sendNowBtn.disabled=!activeClassId||absentCount===0||!absentAlertSettings.pushEnabled;
   sendNowBtn.textContent=absentCount>0
    ?('Send absent alerts now ('+absentCount+')')
    :'Send absent alerts now';
  }
 
  if(provEl){
-  const smsNote=absentAlertProviders.smsConfigured
-   ?('Live SMS gateway: '+String(absentAlertProviders.smsProvider||'configured').toUpperCase())
-   :'Push ready · Configure TERMII_API_KEY or TWILIO_* in server env for live SMS';
-  provEl.textContent=smsNote;
+  provEl.textContent='Parent Portal & browser push alerts ready';
  }
 
  if(logListEl){
@@ -9706,8 +9752,8 @@ async function dispatchAbsentAlertsForStudents(absentList,{classId,date,forceRes
   if(!silentEmpty)showToast('No students are marked Absent in this class yet.',{type:'info',title:'No absent students',key:'att-absent-alert'});
   return null;
  }
- if(!absentAlertSettings.smsEnabled&&!absentAlertSettings.pushEnabled){
-  if(!silentEmpty)showToast('Select SMS or Push notification channel first.',{type:'warning',title:'Choose a channel',key:'att-absent-alert'});
+ if(!absentAlertSettings.pushEnabled){
+  if(!silentEmpty)showToast('Enable Push notification channel first.',{type:'warning',title:'Enable channel',key:'att-absent-alert'});
   return null;
  }
  const token=await getStaffAccessToken().catch(()=>null);
@@ -9728,7 +9774,6 @@ async function dispatchAbsentAlertsForStudents(absentList,{classId,date,forceRes
    className:clsName,
    students:targets.map(s=>({studentId:s.id,studentName:s.full_name||'Student'})),
    channels:{
-    sms:Boolean(absentAlertSettings.smsEnabled),
     push:Boolean(absentAlertSettings.pushEnabled),
    },
    messageTemplate:absentAlertSettings.messageTemplate,
@@ -9771,15 +9816,15 @@ async function dispatchAbsentAlertsForStudents(absentList,{classId,date,forceRes
 
 async function maybeAutoDispatchAbsentAlerts(absentList,{classId,date,trigger='on_submit'}={}){
  if(!absentAlertSettings.enabled)return null;
- if(!absentAlertSettings.smsEnabled&&!absentAlertSettings.pushEnabled)return null;
+ if(!absentAlertSettings.pushEnabled)return null;
  if(trigger==='on_mark'&&absentAlertSettings.triggerMode!=='on_mark')return null;
  return await dispatchAbsentAlertsForStudents(absentList,{classId,date,forceResend:false,silentEmpty:true});
 }
 
 $('attAutoNotifyToggle')?.addEventListener('change',async e=>{
  const enabled=Boolean(e.target.checked);
- if(enabled&&!absentAlertSettings.smsEnabled&&!absentAlertSettings.pushEnabled){
-  await persistAbsentAlertSettings({enabled:true,smsEnabled:true,pushEnabled:true});
+ if(enabled&&!absentAlertSettings.pushEnabled){
+  await persistAbsentAlertSettings({enabled:true,pushEnabled:true});
  }else{
   await persistAbsentAlertSettings({enabled});
  }
@@ -9787,10 +9832,6 @@ $('attAutoNotifyToggle')?.addEventListener('change',async e=>{
   enabled?'Auto-notify for absent students is now ON.':'Auto-notify for absent students is now OFF.',
   {type:'info',title:'Absence alerts',key:'att-absent-toggle'}
  );
-});
-
-$('attAutoNotifySms')?.addEventListener('change',e=>{
- persistAbsentAlertSettings({smsEnabled:Boolean(e.target.checked)}).catch(()=>{});
 });
 
 $('attAutoNotifyPush')?.addEventListener('change',e=>{
@@ -9831,13 +9872,9 @@ $('attAutoNotifySendNowBtn')?.addEventListener('click',async()=>{
   showToast('Mark at least one student Absent before sending alerts.',{type:'info',title:'No absent students',key:'att-absent-alert'});
   return;
  }
- const channelsLabel=[
-  absentAlertSettings.smsEnabled?'SMS':null,
-  absentAlertSettings.pushEnabled?'Push notification':null,
- ].filter(Boolean).join(' & ');
  const confirmed=await openConfirmModal({
   title:'Send absent-student parent alerts?',
-  message:'Send '+channelsLabel+' alerts to parents of '+absentList.length+' absent student'+(absentList.length===1?'':'s')+' on '+date+'?',
+  message:'Send push notifications to parents of '+absentList.length+' absent student'+(absentList.length===1?'':'s')+' on '+date+'?',
   confirmLabel:'Send alerts'
  });
  if(!confirmed)return;
@@ -11514,46 +11551,149 @@ $('aiAcademicForm')?.addEventListener('submit',async e=>{
  finally{busy(form,false)}
 });
 
-// --- QR Code Attendance Scanner & Printable Student QR Badges ---
+// --- Instant Gate Check-In & QR Code Attendance Scanner ---
 let qrScannerController=null;
 let qrScannerOpen=false;
-let qrScanStatus='present';
+let qrScanScope='gate'; // 'gate' (all classes) | 'class' (current register class)
+let qrScanStatus='auto'; // 'auto' (cutoff-based) | 'present' | 'late'
+let qrGateCutoffTime=DEFAULT_GATE_LATE_CUTOFF;
 let qrSoundEnabled=true;
 let qrSessionScans=[];
+let qrScanSeq=0;
+const qrGateCheckedIn=new Map(); // studentId -> { status, classId, date, sessionId, recordId }
 const qrScanCooldowns=new Map();
 const QR_SCAN_COOLDOWN_MS=2500;
 let qrViewportFlashTimer=null;
 let qrBadgesRenderSeq=0;
 let qrLastRenderedBadges=[];
 
+function loadSavedGateCutoff(){
+ try{
+  const key='sf_gate_cutoff_v1_'+(profile?.school_id||'default');
+  const raw=window.localStorage?.getItem(key)||'';
+  return normalizeGateCutoffTime(raw,DEFAULT_GATE_LATE_CUTOFF);
+ }catch{
+  return DEFAULT_GATE_LATE_CUTOFF;
+ }
+}
+
+function saveGateCutoff(val){
+ const normalized=normalizeGateCutoffTime(val,DEFAULT_GATE_LATE_CUTOFF);
+ qrGateCutoffTime=normalized;
+ try{
+  const key='sf_gate_cutoff_v1_'+(profile?.school_id||'default');
+  window.localStorage?.setItem(key,normalized);
+ }catch{
+  // ignore storage quota errors
+ }
+ return normalized;
+}
+
+function getQrAccessibleSchoolStudents(){
+ const allActive=students.filter(s=>s.active&&(s.admission_status||'admitted')==='admitted');
+ if(profile?.role==='teacher'){
+  const assignedIds=new Set(classes.filter(c=>c.teacher_id===user?.id).map(c=>c.id));
+  if(assignedIds.size)return allActive.filter(s=>assignedIds.has(s.class_id));
+ }
+ return allActive;
+}
+
 function getQrSelectedClassInfo(){
  const classId=$('registerClass')?.value||'';
- const date=$('registerDate')?.value||today();
+ const date=(qrScanScope==='gate'?today():($('registerDate')?.value||today()));
  const cls=classes.find(c=>c.id===classId)||null;
- const classStudents=getRegisterStudents(classId);
+ const classStudents=classId?getRegisterStudents(classId):[];
+ const gateStudents=getQrAccessibleSchoolStudents();
  const schoolName=(typeof schoolDisplayName==='function'?schoolDisplayName():(profile?.schools?.name||'SchoolFlow')).trim();
- return {classId,date,cls,className:cls?.name||'Selected class',classStudents,schoolName};
+ return {classId,date,cls,className:cls?.name||'Selected class',classStudents,gateStudents,schoolName};
+}
+
+function syncQrCutoffHud(){
+ const wrap=$('qrGateCutoffWrap');
+ const input=$('qrGateCutoffInput');
+ const hint=$('qrGateCutoffHint');
+ if(wrap)wrap.classList.toggle('hidden',qrScanStatus!=='auto');
+ if(input&&input.value!==qrGateCutoffTime)input.value=qrGateCutoffTime;
+ if(hint){
+  if(qrScanStatus==='auto'){
+   const resolved=resolveGateCheckinStatus({mode:'auto',lateCutoffTime:qrGateCutoffTime});
+   hint.textContent=resolved.status==='late'
+    ?`Auto · Past ${resolved.cutoff} → Late`
+    :`Auto · Before ${resolved.cutoff} → Present`;
+  }else if(qrScanStatus==='late'){
+   hint.textContent='Manual · Marking Late';
+  }else{
+   hint.textContent='Manual · Marking Present';
+  }
+ }
+}
+
+function syncQrScopeAndStatusButtons(){
+ const hasClass=Boolean($('registerClass')?.value);
+ document.querySelectorAll('[data-qr-scope]').forEach(btn=>{
+  const isScope=btn.dataset.qrScope===qrScanScope;
+  btn.classList.toggle('is-active',isScope);
+  btn.setAttribute('aria-pressed',isScope?'true':'false');
+  if(btn.dataset.qrScope==='class')btn.disabled=!hasClass;
+ });
+ document.querySelectorAll('[data-qr-status]').forEach(btn=>{
+  const active=btn.dataset.qrStatus===qrScanStatus;
+  btn.classList.toggle('is-active',active);
+  btn.setAttribute('aria-pressed',active?'true':'false');
+ });
+ const titleEl=$('qrScannerTitle');
+ const subEl=$('qrScannerSub');
+ if(titleEl)titleEl.textContent=qrScanScope==='gate'?'Instant gate check-in scanner':'Class QR attendance scanner';
+ if(subEl){
+  subEl.textContent=qrScanScope==='gate'
+   ?'Scan any student\'s SchoolFlow QR badge at the gate to check them in across all classes.'
+   :'Point your camera at a student\'s QR badge to mark attendance for the selected class.';
+ }
+ syncQrCutoffHud();
 }
 
 function updateQrProgressUi(){
- const {classId,date,className,classStudents}=getQrSelectedClassInfo();
+ const {classId,date,className,classStudents,gateStudents}=getQrSelectedClassInfo();
  const ctxEl=$('qrScannerContext');
- if(ctxEl)ctxEl.textContent=className+' · '+date;
- const total=classStudents.length;
- const markedCount=classStudents.reduce((acc,s)=>acc+(marks[s.id]?1:0),0);
+ if(ctxEl){
+  ctxEl.textContent=qrScanScope==='gate'
+   ?`School Gate (${gateStudents.length} active students) · ${date}`
+   :`${className} · ${date}`;
+ }
+ const stats=computeGateSessionStats(qrSessionScans);
+ const totalEl=$('qrGateTotalCount');
+ const presEl=$('qrGatePresentCount');
+ const lateEl=$('qrGateLateCount');
+ if(totalEl)totalEl.textContent=String(stats.total);
+ if(presEl)presEl.textContent=String(stats.presentCount);
+ if(lateEl)lateEl.textContent=String(stats.lateCount);
+
  const progEl=$('qrMarkedProgress');
- if(progEl)progEl.textContent=markedCount+' / '+total+' marked';
+ if(progEl){
+  if(qrScanScope==='gate'){
+   const clsTxt=stats.uniqueClassesCount?` across ${stats.uniqueClassesCount} ${stats.uniqueClassesCount===1?'class':'classes'}`:'';
+   progEl.textContent=`${stats.total} checked in${clsTxt}`;
+  }else{
+   const total=classStudents.length;
+   const markedCount=classStudents.reduce((acc,s)=>acc+(marks[s.id]?1:0),0);
+   progEl.textContent=`${markedCount} / ${total} marked`;
+  }
+ }
  const countEl=$('qrSessionCount');
- if(countEl)countEl.textContent=qrSessionScans.length+' scanned';
+ if(countEl)countEl.textContent=`${stats.total} checked in`;
+ const exportBtn=$('qrExportGateCsvBtn');
+ if(exportBtn)exportBtn.classList.toggle('hidden',stats.total===0);
+
  const logEl=$('qrScanLog');
  if(logEl){
   if(!qrSessionScans.length){
-   logEl.innerHTML='<p class="muted" style="margin:0;font-size:13px">No badges scanned yet. Hold a student\'s SchoolFlow QR badge in front of the camera or enter their admission ID.</p>';
+   logEl.innerHTML='<p class="muted" style="margin:0;font-size:13px">Ready at the gate. Hold any student\'s SchoolFlow QR badge in front of the camera or enter their admission ID.</p>';
   }else{
-   logEl.innerHTML=qrSessionScans.map(item=>`<div class="sf-qr-log-item is-${esc(item.tone)}"><div><div class="sf-qr-log-name">${esc(item.name)}</div><div class="sf-qr-log-meta">${esc(item.meta)}</div></div><span class="sf-qr-log-badge">${esc(item.badge)}</span></div>`).join('');
+   logEl.innerHTML=qrSessionScans.map(item=>`<div class="sf-qr-log-item is-${esc(item.tone)}${item.undone?' is-undone':''}"><div><div class="sf-qr-log-name">${esc(item.name)}</div><div class="sf-qr-log-meta">${esc(item.meta)}</div></div><span class="sf-qr-log-badge">${esc(item.undone?'Undone':item.badge)}</span></div>`).join('');
   }
  }
- return {classId,total,markedCount};
+ syncQrCutoffHud();
+ return {classId,total:stats.total};
 }
 
 function flashQrViewport(kind){
@@ -11568,21 +11708,34 @@ function flashQrViewport(kind){
  },520);
 }
 
-function setQrLastScanBanner(tone,title,detail=''){
+function getSafeStudentAvatarHtml(student){
+ const name=String(student?.full_name||'ST').trim();
+ const initials=name.split(/\s+/).filter(Boolean).slice(0,2).map(p=>p[0].toUpperCase()).join('')||'ST';
+ const rawUrl=String(student?.photo_url||'').trim();
+ if(/^https?:\/\/|^data:image\/(png|jpeg|jpg|webp);base64,/i.test(rawUrl)){
+  return `<img class="sf-qr-last-avatar" src="${esc(rawUrl)}" alt="" referrerpolicy="no-referrer">`;
+ }
+ return `<span class="sf-qr-last-avatar" aria-hidden="true">${esc(initials)}</span>`;
+}
+
+function setQrLastScanBanner(tone,title,detail='',{student=null,undoScanId=null}={}){
  const banner=$('qrLastScanBanner');
  if(!banner)return;
  banner.className='sf-qr-last-scan is-'+tone;
- banner.innerHTML=`<strong>${esc(title)}</strong>${detail?`<span>${esc(detail)}</span>`:''}`;
+ const avatarHtml=student?getSafeStudentAvatarHtml(student):'';
+ const undoBtnHtml=undoScanId?`<button type="button" class="sf-qr-undo-btn" data-qr-undo-id="${esc(String(undoScanId))}">Undo</button>`:'';
+ banner.innerHTML=`<div class="sf-qr-last-card"><div class="sf-qr-last-main">${avatarHtml}<div class="sf-qr-last-text"><strong>${esc(title)}</strong>${detail?`<span>${esc(detail)}</span>`:''}</div></div>${undoBtnHtml}</div>`;
  banner.classList.remove('hidden');
 }
 
-function updateQrCameraOverlay(state,message,facingMode='environment'){
+function updateQrCameraOverlay(state,message,facingMode='environment',{torchSupported=false,torchEnabled=false}={}){
  const overlay=$('qrCameraOverlay');
  const textEl=$('qrCameraStateText');
  const toggleBtn=$('qrToggleCamBtn');
  const switchBtn=$('qrSwitchCamBtn');
  const flipBtn=$('qrFlipCamBtn');
  const flipLabel=$('qrFlipCamLabel');
+ const torchBtn=$('qrTorchBtn');
  const videoEl=$('qrVideo');
  const vp=$('qrViewport');
  const isFront=facingMode==='user';
@@ -11611,6 +11764,12 @@ function updateQrCameraOverlay(state,message,facingMode='environment'){
  if(flipLabel){
   flipLabel.textContent=isBusy?'Switching…':isFront?'Front · Flip to Rear':'Rear · Flip to Front';
  }
+ if(torchBtn){
+  const showTorch=Boolean(torchSupported)&&state==='scanning';
+  torchBtn.classList.toggle('hidden',!showTorch);
+  torchBtn.textContent=torchEnabled?'Flash: On':'Flash: Off';
+  torchBtn.setAttribute('aria-pressed',torchEnabled?'true':'false');
+ }
 }
 
 function formatScanTime(){
@@ -11619,6 +11778,78 @@ function formatScanTime(){
  }catch(_e){
   return '';
  }
+}
+
+async function saveGateAttendanceMark(student,status,date){
+ const targetClassId=student?.class_id||'';
+ if(!targetClassId||!date)throw new Error('Student is not assigned to a class yet.');
+ const currentRegClass=$('registerClass')?.value||'';
+ const currentRegDate=$('registerDate')?.value||today();
+ const isCurrentRegister=(targetClassId===currentRegClass&&date===currentRegDate);
+
+ if(isCurrentRegister){
+  await saveSingleAttendanceMark(student.id,status);
+  qrGateCheckedIn.set(student.id,{status,classId:targetClassId,date,sessionId:currentRegisterSession?.id||null,recordId:null});
+  return {offline:typeof navigator!=='undefined'&&navigator.onLine===false};
+ }
+
+ if(typeof navigator!=='undefined'&&navigator.onLine===false){
+  enqueueOfflineAttMarks(targetClassId,date,[[student.id,status]],false);
+  qrGateCheckedIn.set(student.id,{status,classId:targetClassId,date,sessionId:null,recordId:null});
+  return {offline:true};
+ }
+
+ // Save directly to the student's class session without disturbing the open register's currentRegisterSession
+ const prevRegSession=currentRegisterSession;
+ try{
+  const session=await ensureAttendanceSession(targetClassId,date);
+  const {data,error}=await db.from('attendance_records').upsert(
+   {session_id:session.id,student_id:student.id,status,marked_by:user.id,marked_at:new Date().toISOString()},
+   {onConflict:'session_id,student_id'}
+  ).select('id,student_id,status').single();
+  if(error)throw error;
+  qrGateCheckedIn.set(student.id,{status,classId:targetClassId,date,sessionId:session.id,recordId:data?.id||null});
+  analyticsCentre.invalidate(['attendance']);
+  loadAttendanceHistory().catch(()=>{});
+  if(activeTab==='overview')renderWorkspaceOverview();
+  return {offline:false,sessionId:session.id,recordId:data?.id||null};
+ }catch(err){
+  if(isLikelyNetworkError(err)){
+   enqueueOfflineAttMarks(targetClassId,date,[[student.id,status]],false);
+   qrGateCheckedIn.set(student.id,{status,classId:targetClassId,date,sessionId:null,recordId:null});
+   return {offline:true};
+  }
+  throw err;
+ }finally{
+  if(prevRegSession&&prevRegSession.class_id===currentRegClass){
+   currentRegisterSession=prevRegSession;
+  }
+ }
+}
+
+async function undoGateScan(scanId){
+ const item=qrSessionScans.find(s=>String(s.scanId)===String(scanId)&&!s.undone);
+ if(!item)return;
+ item.undone=true;
+ const saved=qrGateCheckedIn.get(item.studentId);
+ qrGateCheckedIn.delete(item.studentId);
+ const currentRegClass=$('registerClass')?.value||'';
+ const currentRegDate=$('registerDate')?.value||today();
+ try{
+  if(item.classId===currentRegClass&&item.date===currentRegDate){
+   await clearSingleAttendanceMark(item.studentId);
+  }else if(saved?.sessionId&&typeof navigator!=='undefined'&&navigator.onLine!==false){
+   await db.from('attendance_records').delete().eq('session_id',saved.sessionId).eq('student_id',item.studentId);
+   analyticsCentre.invalidate(['attendance']);
+   loadAttendanceHistory().catch(()=>{});
+   if(activeTab==='overview')renderWorkspaceOverview();
+  }
+  setQrLastScanBanner('info',`Undid check-in for ${item.name}`,`${item.className} · ${item.date}`);
+  showToast(`Undid gate check-in for ${item.name}.`,{type:'info',title:'Check-in undone',key:'qr-scan'});
+ }catch(err){
+  showToast(err?.message||'Could not undo check-in.',{type:'error',title:'Undo failed',key:'qr-scan'});
+ }
+ updateQrProgressUi();
 }
 
 async function handleDecodedQrValue(rawValue,{source='camera',bypassCooldown=false}={}){
@@ -11631,46 +11862,72 @@ async function handleDecodedQrValue(rawValue,{source='camera',bypassCooldown=fal
   if(now-lastAt<QR_SCAN_COOLDOWN_MS)return;
  }
  qrScanCooldowns.set(dedupeKey,now);
- // Prune old entries so map stays tiny during long sessions
- if(qrScanCooldowns.size>120){
+ if(qrScanCooldowns.size>160){
   for(const [k,ts] of qrScanCooldowns.entries()){
    if(now-ts>QR_SCAN_COOLDOWN_MS*4)qrScanCooldowns.delete(k);
   }
  }
 
- const {className,classStudents,date}=getQrSelectedClassInfo();
- const activeSchoolStudents=students.filter(s=>s.active&&(s.admission_status||'admitted')==='admitted');
- const match=matchStudentFromQr(cleaned,classStudents,activeSchoolStudents);
+ const {className,classStudents,gateStudents,date}=getQrSelectedClassInfo();
+ const match=matchStudentFromQr(cleaned,classStudents,gateStudents,{scope:qrScanScope});
  const timeStr=formatScanTime();
 
  if(match.status==='matched'&&match.student){
   const stu=match.student;
-  const targetStatus=qrScanStatus==='late'?'late':'present';
+  const stuClassName=classes.find(c=>c.id===stu.class_id)?.name||'Unassigned class';
+  const resolved=resolveGateCheckinStatus({mode:qrScanStatus,lateCutoffTime:qrGateCutoffTime});
+  const targetStatus=resolved.status;
   const targetLabel=formatAttStatusLabel(targetStatus);
-  const currentStatus=marks[stu.id];
+  const currentRegClass=$('registerClass')?.value||'';
+  const existingStatus=(stu.class_id===currentRegClass&&date===($('registerDate')?.value||today()))
+   ?marks[stu.id]
+   :qrGateCheckedIn.get(stu.id)?.status;
   const codeTag=stu.student_code?' · '+stu.student_code:'';
 
-  if(currentStatus===targetStatus){
+  if(existingStatus===targetStatus){
    flashQrViewport('success');
    if(qrSoundEnabled)playScanTone('info');
-   setQrLastScanBanner('info',stu.full_name+' already marked '+targetLabel,'Scanned at '+timeStr+codeTag);
-   showToast(stu.full_name+' is already marked '+targetLabel+'.',{type:'info',title:'Already marked',key:'qr-scan'});
+   setQrLastScanBanner('info',`${stu.full_name} already checked in (${targetLabel})`,`${stuClassName}${codeTag} · ${timeStr}`,{student:stu});
+   showToast(`${stu.full_name} (${stuClassName}) is already marked ${targetLabel}.`,{type:'info',title:'Already checked in',key:'qr-scan'});
    return;
   }
 
+  const scanId=++qrScanSeq;
   flashQrViewport('success');
   if(qrSoundEnabled)playScanTone('success');
-  setQrLastScanBanner('success',stu.full_name+' marked '+targetLabel,(navigator.onLine===false?'Queued offline · ':'Saved · ')+timeStr+codeTag);
+  const reasonNote=qrScanStatus==='auto'?(targetStatus==='late'?`Past ${resolved.cutoff}`:`On time`):'Manual';
+  setQrLastScanBanner(
+   'success',
+   `${stu.full_name} — ${targetLabel}`,
+   `${stuClassName}${codeTag} · ${timeStr} · ${reasonNote}${navigator.onLine===false?' · Queued offline':''}`,
+   {student:stu,undoScanId:scanId}
+  );
   qrSessionScans.unshift({
+   scanId,
    studentId:stu.id,
+   classId:stu.class_id,
+   className:stuClassName,
+   studentCode:stu.student_code||'',
+   date,
+   time:timeStr,
+   source,
+   status:targetStatus,
    name:stu.full_name,
-   meta:(stu.student_code?stu.student_code+' · ':'')+timeStr+(source==='photo'?' · Photo':source==='manual'?' · Manual':''),
+   meta:`${stuClassName}${stu.student_code?' · '+stu.student_code:''} · ${timeStr}${source==='photo'?' · Photo':source==='manual'?' · Manual':''}`,
    badge:targetLabel,
    tone:targetStatus==='late'?'late':'present',
+   undone:false,
   });
-  if(qrSessionScans.length>60)qrSessionScans.length=60;
+  if(qrSessionScans.length>150)qrSessionScans.length=150;
   updateQrProgressUi();
-  await saveSingleAttendanceMark(stu.id,targetStatus);
+  try{
+   await saveGateAttendanceMark(stu,targetStatus,date);
+  }catch(err){
+   flashQrViewport('error');
+   if(qrSoundEnabled)playScanTone('error');
+   setQrLastScanBanner('error',`Could not save ${stu.full_name}`,err?.message||'Attendance save failed.',{student:stu});
+   showToast(err?.message||'Could not save gate check-in.',{type:'error',title:'Check-in save failed',key:'qr-scan'});
+  }
   updateQrProgressUi();
   return;
  }
@@ -11680,29 +11937,30 @@ async function handleDecodedQrValue(rawValue,{source='camera',bypassCooldown=fal
   const otherCls=classes.find(c=>c.id===stu.class_id)?.name||'another class';
   flashQrViewport('error');
   if(qrSoundEnabled)playScanTone('error');
-  setQrLastScanBanner('error',stu.full_name+' belongs to '+otherCls,'Currently scanning '+className+' ('+date+'). Switch class to mark this student.');
-  showToast(stu.full_name+' is in '+otherCls+', not '+className+'.',{type:'warning',title:'Wrong class badge',key:'qr-scan'});
+  setQrLastScanBanner('error',`${stu.full_name} belongs to ${otherCls}`,`Switch to "School Gate (All classes)" above to check in students from any class.`,{student:stu});
+  showToast(`${stu.full_name} is in ${otherCls}, not ${className}. Switch to School Gate mode to scan all classes.`,{type:'warning',title:'Wrong class badge',key:'qr-scan'});
   return;
  }
 
  flashQrViewport('error');
  if(qrSoundEnabled)playScanTone('error');
- setQrLastScanBanner('error','Unrecognized student badge','No active student in '+className+' matched "'+cleaned.slice(0,36)+'".');
- showToast('No active student in '+className+' matched that badge code.',{type:'error',title:'Badge not found',key:'qr-scan'});
+ setQrLastScanBanner('error','Unrecognized student badge',`No active student matched "${cleaned.slice(0,36)}".`);
+ showToast('No active student matched that badge code.',{type:'error',title:'Badge not found',key:'qr-scan'});
 }
 
 function ensureQrScannerController(){
  if(qrScannerController)return qrScannerController;
  qrScannerController=createCameraQrScanner({
   videoEl:$('qrVideo'),
+  overlayCanvasEl:$('qrOverlayCanvas'),
   onDecode:(value)=>{
    if(!qrScannerOpen)return;
    handleDecodedQrValue(value,{source:'camera'}).catch(err=>{
     showToast(err?.message||'Could not process scanned QR code.',{type:'error',title:'Scan error',key:'qr-scan'});
    });
   },
-  onStateChange:({state,message,facingMode})=>{
-   updateQrCameraOverlay(state,message,facingMode);
+  onStateChange:({state,message,facingMode,torchSupported,torchEnabled})=>{
+   updateQrCameraOverlay(state,message,facingMode,{torchSupported,torchEnabled});
   },
  });
  return qrScannerController;
@@ -11718,25 +11976,38 @@ function closeQrScannerModal(){
  }
 }
 
-async function openQrScannerModal(){
- const {classId,classStudents}=getQrSelectedClassInfo();
- if(!classId){
-  showToast('Choose a class in the Attendance register before opening the QR scanner.',{type:'warning',title:'Select a class',key:'qr-open'});
+async function openQrScannerModal({scope=null}={}){
+ const hasClass=Boolean($('registerClass')?.value);
+ const requestedScope=scope==='class'&&hasClass?'class':scope==='gate'?'gate':(hasClass&&activeTab==='attendance'?'class':'gate');
+ qrScanScope=requestedScope;
+ qrGateCutoffTime=loadSavedGateCutoff();
+
+ const {classStudents,gateStudents}=getQrSelectedClassInfo();
+ if(qrScanScope==='class'&&!classStudents.length){
+  if(gateStudents.length){
+   qrScanScope='gate';
+  }else{
+   showToast('No active admitted students found yet. Add students first to use the QR gate check-in scanner.',{type:'warning',title:'No students yet',key:'qr-open'});
+   return;
+  }
+ }
+ if(qrScanScope==='gate'&&!gateStudents.length){
+  showToast('No active admitted students found yet. Add students first to use the QR gate check-in scanner.',{type:'warning',title:'No students yet',key:'qr-open'});
   return;
  }
- if(!classStudents.length){
-  showToast('This class has no active admitted students yet. Add students first to scan badges.',{type:'warning',title:'No students in class',key:'qr-open'});
-  return;
- }
+
  closeQrBadgesModal();
  if(typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();
  qrScannerOpen=true;
  qrSessionScans=[];
+ qrGateCheckedIn.clear();
  qrScanCooldowns.clear();
  const banner=$('qrLastScanBanner');
  if(banner)banner.classList.add('hidden');
  const manualInput=$('qrManualCodeInput');
  if(manualInput)manualInput.value='';
+
+ syncQrScopeAndStatusButtons();
  updateQrProgressUi();
 
  const bd=$('qrScannerBackdrop');
@@ -11965,17 +12236,61 @@ $('qrBadgesGrid')?.addEventListener('click',e=>{
  if(Number.isInteger(idx))downloadRenderedSingleQrBadgePng(idx).catch(()=>{});
 });
 
+document.querySelectorAll('[data-qr-scope]').forEach(btn=>{
+ btn.addEventListener('click',()=>{
+  const nextScope=btn.dataset.qrScope==='class'?'class':'gate';
+  if(nextScope==='class'&&!$('registerClass')?.value){
+   showToast('Select a class in the Attendance tab to use single-class mode.',{type:'info',title:'No class selected',key:'qr-mode'});
+   return;
+  }
+  qrScanScope=nextScope;
+  syncQrScopeAndStatusButtons();
+  updateQrProgressUi();
+  showToast(
+   nextScope==='gate'
+    ?'School Gate mode active — scan students from any class.'
+    :'Single-class mode active — scanning only the selected class.',
+   {type:'info',title:'Scanner scope updated',key:'qr-mode'}
+  );
+ });
+});
+
 document.querySelectorAll('[data-qr-status]').forEach(btn=>{
  btn.addEventListener('click',()=>{
-  const nextStatus=btn.dataset.qrStatus==='late'?'late':'present';
+  const raw=btn.dataset.qrStatus;
+  const nextStatus=raw==='late'?'late':raw==='present'?'present':'auto';
   qrScanStatus=nextStatus;
-  document.querySelectorAll('[data-qr-status]').forEach(b=>{
-   const active=b.dataset.qrStatus===nextStatus;
-   b.classList.toggle('is-active',active);
-   b.setAttribute('aria-pressed',active?'true':'false');
-  });
-  showToast('Scanned badges will now mark students as '+formatAttStatusLabel(nextStatus)+'.',{type:'info',title:'Scan mode updated',key:'qr-mode'});
+  syncQrScopeAndStatusButtons();
+  const label=nextStatus==='auto'?`Auto (Late after ${qrGateCutoffTime})`:formatAttStatusLabel(nextStatus);
+  showToast('Scanned badges will now mark students as '+label+'.',{type:'info',title:'Check-in rule updated',key:'qr-mode'});
  });
+});
+
+$('qrGateCutoffInput')?.addEventListener('change',e=>{
+ const next=saveGateCutoff(e.currentTarget.value);
+ syncQrCutoffHud();
+ showToast(`Gate late cutoff updated to ${next}.`,{type:'info',title:'Cutoff saved',key:'qr-mode'});
+});
+
+$('qrLastScanBanner')?.addEventListener('click',e=>{
+ const btn=e.target.closest('button[data-qr-undo-id]');
+ if(!btn)return;
+ undoGateScan(btn.dataset.qrUndoId);
+});
+
+$('qrExportGateCsvBtn')?.addEventListener('click',()=>{
+ const {schoolName,date}=getQrSelectedClassInfo();
+ const csv=buildGateCheckinCsv(qrSessionScans,{schoolName,date});
+ const blob=new Blob([csv],{type:'text/csv;charset=utf-8'});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;
+ a.download=`schoolflow-gate-checkins-${date||today()}.csv`;
+ document.body.appendChild(a);
+ a.click();
+ a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1500);
+ showToast('Downloaded gate check-in CSV log.',{type:'success',title:'CSV exported',key:'qr-export'});
 });
 
 $('qrToggleCamBtn')?.addEventListener('click',async()=>{
@@ -11995,6 +12310,11 @@ $('qrSwitchCamBtn')?.addEventListener('click',async()=>{
 $('qrFlipCamBtn')?.addEventListener('click',async()=>{
  const scanner=ensureQrScannerController();
  await scanner.toggleCamera();
+});
+
+$('qrTorchBtn')?.addEventListener('click',async()=>{
+ const scanner=ensureQrScannerController();
+ await scanner.toggleTorch();
 });
 
 $('qrSoundToggleBtn')?.addEventListener('click',()=>{

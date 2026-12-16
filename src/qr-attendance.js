@@ -1,5 +1,8 @@
-// SchoolFlow QR Code Attendance Scanner & Printable Student QR Badges
+// SchoolFlow Camera-Based QR Code Attendance & Instant Gate Check-In Engine
 // 100% client-side, zero-cost, cross-browser (Chrome, Safari iOS, Firefox, Edge).
+// Supports both school-wide Instant Gate Check-In (all classes) and single-class
+// roll call, automatic late-cutoff classification, live QR bounding-box overlay,
+// hardware BarcodeDetector fast-path with jsQR fallback, and torch/flashlight control.
 
 import jsQR from "jsqr";
 import QRCode from "qrcode";
@@ -10,6 +13,99 @@ import {
 } from "./id-card-scanner.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export const DEFAULT_GATE_LATE_CUTOFF = "08:00";
+
+export function normalizeGateCutoffTime(value, fallback = DEFAULT_GATE_LATE_CUTOFF) {
+  const cleaned = String(value || "").trim();
+  if (HHMM_RE.test(cleaned)) return cleaned;
+  return HHMM_RE.test(fallback) ? fallback : DEFAULT_GATE_LATE_CUTOFF;
+}
+
+/**
+ * Resolves attendance status ("present" | "late") for a gate or classroom QR scan.
+ * In "auto" mode, arrivals before the school cutoff (HH:MM) are marked "present"
+ * and arrivals at/after the cutoff are marked "late".
+ */
+export function resolveGateCheckinStatus({
+  mode = "auto",
+  lateCutoffTime = DEFAULT_GATE_LATE_CUTOFF,
+  now = new Date(),
+} = {}) {
+  const normalizedMode = String(mode || "auto").trim().toLowerCase();
+  if (normalizedMode === "present") {
+    return { status: "present", reason: "manual_present", cutoff: normalizeGateCutoffTime(lateCutoffTime) };
+  }
+  if (normalizedMode === "late") {
+    return { status: "late", reason: "manual_late", cutoff: normalizeGateCutoffTime(lateCutoffTime) };
+  }
+  const cutoff = normalizeGateCutoffTime(lateCutoffTime);
+  const [cutH, cutM] = cutoff.split(":").map(Number);
+  const dt = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const currentMins = dt.getHours() * 60 + dt.getMinutes();
+  const cutoffMins = cutH * 60 + cutM;
+  const isLate = currentMins >= cutoffMins;
+  return {
+    status: isLate ? "late" : "present",
+    reason: isLate ? "after_cutoff" : "on_time",
+    cutoff,
+  };
+}
+
+/**
+ * Computes summary counts for an active gate or classroom QR check-in session.
+ */
+export function computeGateSessionStats(scans = []) {
+  const list = Array.isArray(scans) ? scans : [];
+  let presentCount = 0;
+  let lateCount = 0;
+  const classNames = new Set();
+  for (const item of list) {
+    if (!item || item.undone) continue;
+    if (item.tone === "late" || item.status === "late") lateCount += 1;
+    else presentCount += 1;
+    if (item.className) classNames.add(String(item.className));
+  }
+  return {
+    total: presentCount + lateCount,
+    presentCount,
+    lateCount,
+    uniqueClassesCount: classNames.size,
+  };
+}
+
+/**
+ * Formats gate check-in session rows into RFC-4180 CSV with formula-injection protection.
+ */
+export function buildGateCheckinCsv(scans = [], { schoolName = "SchoolFlow", date = "" } = {}) {
+  const safeCell = (val) => {
+    let s = String(val ?? "").replace(/\r?\n/g, " ").trim();
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    if (/[",]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+    return s;
+  };
+  const header = ["School", "Date", "Time", "Student Name", "Admission ID", "Class", "Status", "Source"];
+  const rows = [header.map(safeCell).join(",")];
+  for (const item of Array.isArray(scans) ? scans : []) {
+    if (!item || item.undone) continue;
+    rows.push(
+      [
+        schoolName,
+        item.date || date,
+        item.time || "",
+        item.name || "",
+        item.studentCode || "",
+        item.className || "",
+        item.badge || item.status || "Present",
+        item.source || "camera",
+      ]
+        .map(safeCell)
+        .join(",")
+    );
+  }
+  return rows.join("\r\n");
+}
 
 export function buildStudentQrPayload(student) {
   if (!student?.id) return "";
@@ -59,7 +155,7 @@ export function decodeStudentQrPayload(rawValue) {
   return { studentId: "", studentCode: raw, raw };
 }
 
-export function matchStudentFromQr(rawValue, classStudents, allStudents) {
+export function matchStudentFromQr(rawValue, classStudents, allStudents, { scope = "class" } = {}) {
   const decoded = decodeStudentQrPayload(rawValue);
   if (!decoded) return { status: "invalid", decoded: null, student: null };
 
@@ -78,6 +174,14 @@ export function matchStudentFromQr(rawValue, classStudents, allStudents) {
     }
     return null;
   };
+
+  if (scope === "gate") {
+    const inSchool = findIn(allStudents) || findIn(classStudents);
+    if (inSchool) {
+      return { status: "matched", decoded, student: inSchool };
+    }
+    return { status: "not_found", decoded, student: null };
+  }
 
   const inClass = findIn(classStudents);
   if (inClass) {
@@ -186,7 +290,56 @@ export async function decodeQrFromImageFile(file) {
   });
 }
 
-export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
+function drawQrDetectionOverlay(overlayCanvas, corners, srcWidth, srcHeight, isMirrored = false) {
+  if (!overlayCanvas || !corners || corners.length < 4 || !srcWidth || !srcHeight) return;
+  const rect = overlayCanvas.getBoundingClientRect();
+  const cw = Math.max(1, Math.round(rect.width || overlayCanvas.clientWidth || 320));
+  const ch = Math.max(1, Math.round(rect.height || overlayCanvas.clientHeight || 240));
+  if (overlayCanvas.width !== cw || overlayCanvas.height !== ch) {
+    overlayCanvas.width = cw;
+    overlayCanvas.height = ch;
+  }
+  const octx = overlayCanvas.getContext("2d");
+  if (!octx) return;
+  octx.clearRect(0, 0, cw, ch);
+
+  // Compute object-fit: cover mapping from source frame to viewport box
+  const scale = Math.max(cw / srcWidth, ch / srcHeight);
+  const drawW = srcWidth * scale;
+  const drawH = srcHeight * scale;
+  const offsetX = (cw - drawW) / 2;
+  const offsetY = (ch - drawH) / 2;
+
+  const mapPt = (pt) => {
+    const px = offsetX + pt.x * scale;
+    const py = offsetY + pt.y * scale;
+    return { x: isMirrored ? cw - px : px, y: py };
+  };
+  const pts = corners.map(mapPt);
+
+  octx.save();
+  octx.beginPath();
+  octx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i += 1) {
+    octx.lineTo(pts[i].x, pts[i].y);
+  }
+  octx.closePath();
+  octx.fillStyle = "rgba(22, 163, 74, 0.18)";
+  octx.fill();
+  octx.lineWidth = 3;
+  octx.strokeStyle = "#22c55e";
+  octx.lineJoin = "round";
+  octx.stroke();
+  octx.restore();
+}
+
+function clearQrDetectionOverlay(overlayCanvas) {
+  if (!overlayCanvas) return;
+  const octx = overlayCanvas.getContext("2d");
+  if (octx) octx.clearRect(0, 0, overlayCanvas.width || 1, overlayCanvas.height || 1);
+}
+
+export function createCameraQrScanner({ videoEl, overlayCanvasEl = null, onDecode, onStateChange }) {
   let stream = null;
   let rafId = null;
   let running = false;
@@ -194,19 +347,63 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
   let facingMode = "environment";
   let activeDeviceId = "";
   let cameraCount = 0;
+  let torchSupported = false;
+  let torchEnabled = false;
   let lastTick = 0;
   let frameCount = 0;
+  let nativeDetectInFlight = false;
+  let overlayClearTimer = null;
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
+  let nativeDetector = null;
+  if (typeof window !== "undefined" && typeof window.BarcodeDetector === "function") {
+    try {
+      nativeDetector = new window.BarcodeDetector({ formats: ["qr_code"] });
+    } catch {
+      nativeDetector = null;
+    }
+  }
+
   function emitState(state, message = "") {
     if (typeof onStateChange === "function") {
-      onStateChange({ state, message, facingMode, activeDeviceId, cameraCount, running, switching });
+      onStateChange({
+        state,
+        message,
+        facingMode,
+        activeDeviceId,
+        cameraCount,
+        running,
+        switching,
+        torchSupported,
+        torchEnabled,
+      });
     }
+  }
+
+  function clearOverlayNow() {
+    if (overlayClearTimer) {
+      clearTimeout(overlayClearTimer);
+      overlayClearTimer = null;
+    }
+    clearQrDetectionOverlay(overlayCanvasEl);
+  }
+
+  function flashDetectionPolygon(corners, srcW, srcH) {
+    if (!overlayCanvasEl || !corners || corners.length < 4) return;
+    drawQrDetectionOverlay(overlayCanvasEl, corners, srcW, srcH, facingMode === "user");
+    if (overlayClearTimer) clearTimeout(overlayClearTimer);
+    overlayClearTimer = setTimeout(() => {
+      clearQrDetectionOverlay(overlayCanvasEl);
+      overlayClearTimer = null;
+    }, 620);
   }
 
   function stopTracksOnly() {
     running = false;
+    torchEnabled = false;
+    torchSupported = false;
+    clearOverlayNow();
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = null;
@@ -248,7 +445,30 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
     const vh = videoEl.videoHeight;
     if (!vw || !vh) return;
 
-    // Downscale wide feeds for crisp, low-latency jsQR decoding
+    // Hardware-accelerated BarcodeDetector fast-path when available
+    if (nativeDetector && !nativeDetectInFlight && frameCount % 2 === 0) {
+      nativeDetectInFlight = true;
+      frameCount += 1;
+      nativeDetector
+        .detect(videoEl)
+        .then((codes) => {
+          nativeDetectInFlight = false;
+          if (!running || !Array.isArray(codes) || !codes.length) return;
+          const first = codes.find((c) => c && c.rawValue);
+          if (!first) return;
+          if (Array.isArray(first.cornerPoints) && first.cornerPoints.length >= 4) {
+            flashDetectionPolygon(first.cornerPoints, vw, vh);
+          }
+          if (typeof onDecode === "function") onDecode(first.rawValue);
+        })
+        .catch(() => {
+          nativeDetectInFlight = false;
+          nativeDetector = null; // Seamlessly fall back to jsQR if runtime rejects native detect
+        });
+      return;
+    }
+
+    // Cross-browser jsQR frame decode (Safari iOS, Firefox, Edge, Chrome)
     const maxDim = 640;
     const scale = Math.min(1, maxDim / Math.max(vw, vh));
     const w = Math.max(1, Math.round(vw * scale));
@@ -263,8 +483,16 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
     const result = jsQR(imgData.data, w, h, {
       inversionAttempts: frameCount % 4 === 0 ? "attemptBoth" : "dontInvert",
     });
-    if (result?.data && typeof onDecode === "function") {
-      onDecode(result.data);
+    if (result?.data) {
+      if (result.location) {
+        const loc = result.location;
+        flashDetectionPolygon(
+          [loc.topLeftCorner, loc.topRightCorner, loc.bottomRightCorner, loc.bottomLeftCorner],
+          w,
+          h
+        );
+      }
+      if (typeof onDecode === "function") onDecode(result.data);
     }
   }
 
@@ -300,6 +528,11 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
       activeDeviceId = acquired.activeDeviceId;
       cameraCount = acquired.cameraCount;
 
+      const videoTrack = stream?.getVideoTracks?.()?.[0] || null;
+      const caps = typeof videoTrack?.getCapabilities === "function" ? videoTrack.getCapabilities() : null;
+      torchSupported = Boolean(caps && caps.torch);
+      torchEnabled = false;
+
       if (!videoEl) {
         stop();
         return false;
@@ -310,7 +543,7 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
       await videoEl.play();
       switching = false;
       running = true;
-      emitState("scanning", "Camera live — point at a student's SchoolFlow QR badge.");
+      emitState("scanning", "Camera live — hold a student QR badge steady inside the frame.");
       rafId = requestAnimationFrame(scanLoop);
       return true;
     } catch (err) {
@@ -337,13 +570,34 @@ export function createCameraQrScanner({ videoEl, onDecode, onStateChange }) {
     return start(next, { preferSwitch: true });
   }
 
+  async function toggleTorch() {
+    if (!running || !stream || !torchSupported) return false;
+    const videoTrack = stream.getVideoTracks?.()?.[0];
+    if (!videoTrack || typeof videoTrack.applyConstraints !== "function") return false;
+    const nextTorch = !torchEnabled;
+    try {
+      await videoTrack.applyConstraints({ advanced: [{ torch: nextTorch }] });
+      torchEnabled = nextTorch;
+      emitState("scanning", nextTorch ? "Flashlight on — scanning student badges." : "Camera live — hold a student QR badge steady inside the frame.");
+      return torchEnabled;
+    } catch {
+      torchSupported = false;
+      torchEnabled = false;
+      emitState("scanning", "Camera live — hold a student QR badge steady inside the frame.");
+      return false;
+    }
+  }
+
   return {
     start,
     stop,
     toggleCamera,
+    toggleTorch,
     isRunning: () => running,
     getFacingMode: () => facingMode,
     getCameraCount: () => cameraCount,
+    isTorchSupported: () => torchSupported,
+    isTorchEnabled: () => torchEnabled,
   };
 }
 

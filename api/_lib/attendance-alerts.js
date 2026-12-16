@@ -1,14 +1,14 @@
-// SchoolFlow Automated Absent-Student Parent Notifications API (SMS & Push)
+// SchoolFlow Automated Absent-Student Parent Push Notifications API
 // - GET  /api/attendance/absent-alerts:
-//     * Staff: returns school auto-notify settings, configured SMS/Push provider status, and delivery logs.
+//     * Staff: returns school auto-notify settings, Push provider status, and delivery logs.
 //     * Parent (?feed=parent): returns recent absence push alerts for their linked children & push opt-in status.
 // - POST /api/attendance/absent-alerts:
-//     * action = "save_settings": Staff updates auto-notify toggle, SMS/Push channels, trigger mode, & message template.
-//     * action = "dispatch": Staff dispatches SMS and/or Push notifications for absent students in a daily register.
+//     * action = "save_settings": Staff updates auto-notify toggle, Push channel, trigger mode, & message template.
+//     * action = "dispatch": Staff dispatches Push notifications for absent students in a daily register.
 //     * action = "register_push" | "unregister_push": Parent or staff registers/removes browser push subscription.
 //     * action = "ack_parent_alert": Parent acknowledges a delivered push alert.
 // - Enforces Supabase Bearer JWT auth, strict school_id scoping, rate limits, SSRF-safe endpoint validation,
-//   server-side-only SMS/VAPID secrets, and same-day per-student deduplication.
+//   server-side-only VAPID secrets, and same-day per-student deduplication.
 
 import crypto from "node:crypto";
 import {
@@ -62,23 +62,6 @@ function buildSupabaseHeaders(req, { useServiceRole = false } = {}) {
       "Content-Type": "application/json",
     },
   };
-}
-
-export function normalizeAlertPhoneToE164(raw, defaultCountryCode = "234") {
-  const cleaned = String(raw || "").trim();
-  if (!cleaned) return "";
-  const hasPlus = cleaned.startsWith("+");
-  const digits = cleaned.replace(/\D+/g, "");
-  if (!digits || digits.length < 7 || digits.length > 15) return "";
-  if (hasPlus) return `+${digits}`;
-  if (digits.startsWith("00") && digits.length >= 10) return `+${digits.slice(2)}`;
-  if (digits.length === 11 && digits.startsWith("0")) {
-    return `+${defaultCountryCode}${digits.slice(1)}`;
-  }
-  if (digits.length === 10 && /^[789]/.test(digits)) {
-    return `+${defaultCountryCode}${digits}`;
-  }
-  return `+${digits}`;
 }
 
 export function isSafePushEndpointUrl(rawUrl) {
@@ -139,12 +122,10 @@ export function renderAbsentMessage(template, { guardianName, studentName, class
 
 export function normalizeSchoolAlertSettings(raw = {}) {
   const triggerMode = raw?.triggerMode === "on_mark" ? "on_mark" : "on_submit";
-  const smsEnabled = raw?.smsEnabled !== undefined ? Boolean(raw.smsEnabled) : true;
   const pushEnabled = raw?.pushEnabled !== undefined ? Boolean(raw.pushEnabled) : true;
   const rawTemplate = String(raw?.messageTemplate || "").trim().slice(0, 320);
   return {
     enabled: Boolean(raw?.enabled),
-    smsEnabled,
     pushEnabled,
     triggerMode,
     messageTemplate: rawTemplate || DEFAULT_TEMPLATE,
@@ -154,22 +135,9 @@ export function normalizeSchoolAlertSettings(raw = {}) {
 }
 
 export function getProviderCapabilities() {
-  const termiiKey = String(process.env.TERMII_API_KEY || "").trim();
-  const twilioSid = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
-  const twilioToken = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
-  const twilioFrom = String(process.env.TWILIO_FROM_NUMBER || "").trim();
-  const atKey = String(process.env.AFRICASTALKING_API_KEY || "").trim();
-  const atUser = String(process.env.AFRICASTALKING_USERNAME || "").trim();
   const vapidPublicKey = String(process.env.VAPID_PUBLIC_KEY || "").trim();
 
-  let smsProvider = "none";
-  if (termiiKey) smsProvider = "termii";
-  else if (twilioSid && twilioToken && twilioFrom) smsProvider = "twilio";
-  else if (atKey && atUser) smsProvider = "africastalking";
-
   return {
-    smsConfigured: smsProvider !== "none",
-    smsProvider,
     pushConfigured: true,
     vapidConfigured: Boolean(vapidPublicKey),
     vapidPublicKey: vapidPublicKey || "",
@@ -207,126 +175,13 @@ function pushParentFeedAlert(schoolId, item) {
   if (list.length > MAX_FEED_PER_SCHOOL) list.length = MAX_FEED_PER_SCHOOL;
 }
 
-async function sendSmsViaConfiguredProvider({ toE164, message }) {
-  const termiiKey = String(process.env.TERMII_API_KEY || "").trim();
-  if (termiiKey) {
-    const senderId = String(process.env.TERMII_SENDER_ID || "SchoolFlow").trim().slice(0, 11) || "SchoolFlow";
-    const channel = String(process.env.TERMII_CHANNEL || "generic").trim() || "generic";
-    const resp = await fetch("https://api.ng.termii.com/api/sms/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({
-        to: toE164.replace(/^\+/, ""),
-        from: senderId,
-        sms: message,
-        type: "plain",
-        channel,
-        api_key: termiiKey,
-      }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || data?.code === "error") {
-      return {
-        status: "failed",
-        provider: "termii",
-        detail: String(data?.message || `Termii HTTP ${resp.status}`).slice(0, 160),
-      };
-    }
-    return {
-      status: "sent",
-      provider: "termii",
-      providerMessageId: String(data?.message_id || data?.message_id_str || ""),
-      detail: "SMS delivered to Termii gateway",
-    };
-  }
-
-  const twilioSid = String(process.env.TWILIO_ACCOUNT_SID || "").trim();
-  const twilioToken = String(process.env.TWILIO_AUTH_TOKEN || "").trim();
-  const twilioFrom = String(process.env.TWILIO_FROM_NUMBER || "").trim();
-  if (twilioSid && twilioToken && twilioFrom) {
-    if (!/^AC[a-zA-Z0-9]{20,40}$/.test(twilioSid)) {
-      return { status: "failed", provider: "twilio", detail: "Invalid TWILIO_ACCOUNT_SID format" };
-    }
-    const form = new URLSearchParams();
-    form.set("To", toE164);
-    form.set("From", twilioFrom);
-    form.set("Body", message);
-    const basicAuth = Buffer.from(`${twilioSid}:${twilioToken}`).toString("base64");
-    const resp = await fetch(
-      `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(twilioSid)}/Messages.json`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Basic ${basicAuth}`,
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-        },
-        body: form.toString(),
-      }
-    );
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      return {
-        status: "failed",
-        provider: "twilio",
-        detail: String(data?.message || `Twilio HTTP ${resp.status}`).slice(0, 160),
-      };
-    }
-    return {
-      status: "sent",
-      provider: "twilio",
-      providerMessageId: String(data?.sid || ""),
-      detail: "SMS dispatched via Twilio",
-    };
-  }
-
-  const atKey = String(process.env.AFRICASTALKING_API_KEY || "").trim();
-  const atUser = String(process.env.AFRICASTALKING_USERNAME || "").trim();
-  if (atKey && atUser) {
-    const form = new URLSearchParams();
-    form.set("username", atUser);
-    form.set("to", toE164);
-    form.set("message", message);
-    const atSender = String(process.env.AFRICASTALKING_SENDER_ID || "").trim();
-    if (atSender) form.set("from", atSender);
-    const resp = await fetch("https://api.africastalking.com/version1/messaging", {
-      method: "POST",
-      headers: {
-        apiKey: atKey,
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json",
-      },
-      body: form.toString(),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      return {
-        status: "failed",
-        provider: "africastalking",
-        detail: String(data?.SMSMessageData?.Message || `Africa's Talking HTTP ${resp.status}`).slice(0, 160),
-      };
-    }
-    return {
-      status: "sent",
-      provider: "africastalking",
-      detail: "SMS dispatched via Africa's Talking",
-    };
-  }
-
-  return {
-    status: "queued_gateway",
-    provider: "none",
-    detail: "SMS logged & queued — configure TERMII_API_KEY, TWILIO_*, or AFRICASTALKING_* in server settings to transmit live SMS.",
-  };
-}
-
 async function fetchSchoolGuardiansForStudents(req, schoolId, studentIds) {
   const map = new Map();
   if (!studentIds.length) return map;
   try {
     const { url, headers } = buildSupabaseHeaders(req, { useServiceRole: true });
     const inList = studentIds.map((id) => encodeURIComponent(id)).join(",");
-    const endpoint = `${url}/rest/v1/student_guardians?select=student_id,guardian_name,guardian_phone,guardian_email,guardian_user_id&school_id=eq.${encodeURIComponent(
+    const endpoint = `${url}/rest/v1/student_guardians?select=student_id,guardian_name,guardian_email,guardian_user_id&school_id=eq.${encodeURIComponent(
       schoolId
     )}&student_id=in.(${inList})`;
     const res = await fetch(endpoint, { headers });
@@ -577,13 +432,11 @@ export async function handleAttendanceAlertsRequest(req, res) {
     }
 
     const schoolSettings = getSchoolSettings(auth.schoolId);
-    const sendSms =
-      body?.channels?.sms !== undefined ? Boolean(body.channels.sms) : schoolSettings.smsEnabled;
     const sendPush =
       body?.channels?.push !== undefined ? Boolean(body.channels.push) : schoolSettings.pushEnabled;
 
-    if (!sendSms && !sendPush) {
-      return sendJson(res, 400, { error: "Enable at least one channel (SMS or Push notification)." });
+    if (!sendPush) {
+      return sendJson(res, 400, { error: "Enable Push notifications to dispatch parent absence alerts." });
     }
 
     const forceResend = Boolean(body?.forceResend);
@@ -604,16 +457,12 @@ export async function handleAttendanceAlertsRequest(req, res) {
     const pushMap = getSchoolPushMap(auth.schoolId);
     const alreadySentKeys = new Set(
       existingLogs
-        .filter((l) => l.attendanceDate === attendanceDate && ["sent", "delivered", "queued_gateway"].includes(l.status))
+        .filter((l) => l.attendanceDate === attendanceDate && l.status === "delivered")
         .map((l) => `${l.studentId}:${l.channel}`)
     );
 
     const results = [];
     const summary = {
-      smsSent: 0,
-      smsQueued: 0,
-      smsSkippedNoPhone: 0,
-      smsFailed: 0,
       pushDelivered: 0,
       pushInAppOnly: 0,
       pushSkippedNoAccount: 0,
@@ -623,7 +472,7 @@ export async function handleAttendanceAlertsRequest(req, res) {
     for (const stu of studentsList) {
       const stuGuardians = guardianMap.get(stu.studentId) || [];
       const primaryGuardian =
-        stuGuardians.find((g) => g.guardian_phone || g.guardian_user_id) || stuGuardians[0] || null;
+        stuGuardians.find((g) => g.guardian_user_id) || stuGuardians[0] || null;
       const guardianName = String(primaryGuardian?.guardian_name || "").trim();
       const messageText = renderAbsentMessage(template, {
         guardianName,
@@ -632,81 +481,6 @@ export async function handleAttendanceAlertsRequest(req, res) {
         date: attendanceDate,
         schoolName,
       });
-
-      if (sendSms) {
-        const dedupKey = `${stu.studentId}:sms`;
-        if (!forceResend && alreadySentKeys.has(dedupKey)) {
-          summary.deduplicated += 1;
-        } else {
-          const phones = [
-            ...new Set(
-              stuGuardians
-                .map((g) => normalizeAlertPhoneToE164(g.guardian_phone))
-                .filter(Boolean)
-            ),
-          ];
-          if (!phones.length) {
-            summary.smsSkippedNoPhone += 1;
-            const entry = {
-              id: crypto.randomUUID(),
-              schoolId: auth.schoolId,
-              attendanceDate,
-              classId,
-              className,
-              studentId: stu.studentId,
-              studentName: stu.studentName,
-              guardianName: guardianName || "No guardian phone",
-              recipient: "",
-              channel: "sms",
-              status: "no_phone",
-              detail: "No guardian phone number recorded on student profile.",
-              message: messageText,
-              sentBy: auth.fullName || auth.email || "School Staff",
-              createdAt: new Date().toISOString(),
-            };
-            pushSchoolLog(auth.schoolId, entry);
-            results.push(entry);
-          } else {
-            for (const phone of phones.slice(0, 2)) {
-              let smsOutcome;
-              try {
-                smsOutcome = await sendSmsViaConfiguredProvider({ toE164: phone, message: messageText });
-              } catch (err) {
-                smsOutcome = {
-                  status: "failed",
-                  provider: "error",
-                  detail: String(err?.message || "SMS gateway network error").slice(0, 140),
-                };
-              }
-              if (smsOutcome.status === "sent") summary.smsSent += 1;
-              else if (smsOutcome.status === "queued_gateway") summary.smsQueued += 1;
-              else summary.smsFailed += 1;
-
-              const entry = {
-                id: crypto.randomUUID(),
-                schoolId: auth.schoolId,
-                attendanceDate,
-                classId,
-                className,
-                studentId: stu.studentId,
-                studentName: stu.studentName,
-                guardianName: guardianName || "Parent/Guardian",
-                recipient: phone,
-                channel: "sms",
-                status: smsOutcome.status,
-                provider: smsOutcome.provider || "none",
-                detail: smsOutcome.detail || "",
-                message: messageText,
-                sentBy: auth.fullName || auth.email || "School Staff",
-                createdAt: new Date().toISOString(),
-              };
-              pushSchoolLog(auth.schoolId, entry);
-              results.push(entry);
-            }
-            alreadySentKeys.add(dedupKey);
-          }
-        }
-      }
 
       if (sendPush) {
         const dedupKey = `${stu.studentId}:push`;

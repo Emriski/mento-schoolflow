@@ -531,7 +531,13 @@
             </div>
             <div id="overviewActions" class="quick-actions-grid"></div>
             <div class="sf-qa-weekly-wrap">
-              <div id="weeklyTrendFilterBar" class="sf-weekly-filter-bar" role="region" aria-label="Weekly attendance date range filter">
+              <div id="weeklyTrendFilterBar" class="sf-weekly-filter-bar" role="region" aria-label="Weekly attendance class and date range filter">
+                <div class="sf-weekly-filter-group">
+                  <label class="sf-weekly-filter-label" for="weeklyTrendClassFilter">Class</label>
+                  <select id="weeklyTrendClassFilter" class="sf-weekly-filter-select sf-weekly-class-select" aria-label="Filter weekly attendance trend by class or grade">
+                    <option value="">All classes</option>
+                  </select>
+                </div>
                 <div class="sf-weekly-filter-group">
                   <label class="sf-weekly-filter-label" for="weeklyTrendPreset">Range</label>
                   <select id="weeklyTrendPreset" class="sf-weekly-filter-select" aria-label="Attendance trend preset">
@@ -1292,9 +1298,9 @@
               <select id="registerSavedDateJump" aria-label="Jump to a previously saved attendance date" style="flex:1;min-width:190px">
                 <option value="">Jump to a saved register date…</option>
               </select>
-              <button type="button" class="btn-sm sf-qr-launch-btn" id="openQrScannerBtn" title="Scan student QR badges with camera or barcode scanner">
+              <button type="button" class="btn-sm sf-qr-launch-btn" id="openQrScannerBtn" title="Instant Gate & Class QR Check-In (Alt+Shift+G)">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-3"/><path d="M14 20h6"/></svg>
-                <span>Scan QR badge</span>
+                <span>Gate QR check-in</span>
               </button>
               <button type="button" class="secondary btn-sm" id="openQrBadgesBtn" title="Generate and print unique QR ID badges for this class">Print QR badges</button>
               <button type="button" class="secondary btn-sm" id="allPresent">Mark all present</button>
@@ -1342,29 +1348,25 @@
         <div id="attendanceLastSessionBanner" class="message hidden" role="status" style="margin-bottom:12px"></div>
         <div id="registerList" class="sf-att-table-host"></div>
 
-        <section id="attendanceAutoNotifyPanel" class="sf-att-notify-card" aria-label="Automatic SMS and push notifications for absent students">
+        <section id="attendanceAutoNotifyPanel" class="sf-att-notify-card" aria-label="Automatic push notifications for absent students">
           <div class="sf-att-notify-head">
             <label class="sf-att-notify-switch" for="attAutoNotifyToggle">
               <input id="attAutoNotifyToggle" type="checkbox">
               <span class="sf-att-notify-slider" aria-hidden="true"></span>
               <span class="sf-att-notify-title-wrap">
                 <strong>Auto-notify parents when students are marked absent</strong>
-                <span id="attAutoNotifyMeta" class="sf-att-notify-sub">Off · Turn on to automatically send SMS or push alerts from the daily register.</span>
+                <span id="attAutoNotifyMeta" class="sf-att-notify-sub">Off · Turn on to automatically send push alerts from the daily register.</span>
               </span>
             </label>
             <div class="sf-att-notify-actions">
-              <button type="button" id="attAutoNotifySendNowBtn" class="secondary btn-sm" title="Send SMS and/or push alerts right now for all students currently marked absent">Send absent alerts now</button>
+              <button type="button" id="attAutoNotifySendNowBtn" class="secondary btn-sm" title="Send push notifications right now for all students currently marked absent">Send absent alerts now</button>
               <button type="button" id="attAutoNotifyAdvancedToggle" class="secondary btn-sm" aria-expanded="false" aria-controls="attAutoNotifyDrawer">Message &amp; log</button>
             </div>
           </div>
 
           <div class="sf-att-notify-controls">
-            <div class="sf-att-notify-group" role="group" aria-label="Notification delivery channels">
-              <span class="sf-att-notify-label">Channels</span>
-              <label class="sf-att-notify-check" for="attAutoNotifySms">
-                <input id="attAutoNotifySms" type="checkbox" checked>
-                <span>SMS to guardian phone</span>
-              </label>
+            <div class="sf-att-notify-group" role="group" aria-label="Notification delivery channel">
+              <span class="sf-att-notify-label">Channel</span>
               <label class="sf-att-notify-check" for="attAutoNotifyPush">
                 <input id="attAutoNotifyPush" type="checkbox" checked>
                 <span>Push notification to Parent Portal</span>
@@ -1399,7 +1401,7 @@
                 <span id="attAutoNotifyProviderInfo" class="sf-att-notify-sub"></span>
               </div>
               <div id="attAutoNotifyLogList" class="sf-att-notify-log-list">
-                <p class="muted" style="margin:0;font-size:13px">No SMS or push absence alerts dispatched for this date yet.</p>
+                <p class="muted" style="margin:0;font-size:13px">No push absence alerts dispatched for this date yet.</p>
               </div>
             </div>
           </div>
@@ -3455,13 +3457,13 @@
     </div>
   </div>
 
-  <!-- QR Code Attendance Scanner Modal -->
+  <!-- Instant Gate Check-In & QR Code Attendance Scanner Modal -->
   <div id="qrScannerBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
     <div id="qrScannerModal" class="sf-modal sf-qr-modal" role="dialog" aria-modal="true" aria-labelledby="qrScannerTitle">
       <div class="sf-modal-head">
         <div>
-          <h2 id="qrScannerTitle">QR badge attendance scanner</h2>
-          <p class="muted" id="qrScannerSub">Point your camera at a student's unique QR badge to mark them immediately.</p>
+          <h2 id="qrScannerTitle">Instant gate check-in scanner</h2>
+          <p class="muted" id="qrScannerSub">Scan any student's SchoolFlow QR badge with your camera to record arrival immediately.</p>
         </div>
         <button id="closeQrScannerBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close QR scanner">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -3470,10 +3472,23 @@
 
       <div class="sf-qr-modal-body">
         <div class="sf-qr-top-meta">
-          <div id="qrScannerContext" class="sf-qr-context">Class · Date</div>
-          <div class="sf-seg-control sf-qr-mode-seg" role="group" aria-label="Mark scanned students as">
-            <button type="button" class="sf-seg-btn is-active" data-qr-status="present" aria-pressed="true">Mark Present</button>
-            <button type="button" class="sf-seg-btn" data-qr-status="late" aria-pressed="false">Mark Late</button>
+          <div class="sf-qr-meta-left">
+            <div class="sf-seg-control sf-qr-scope-seg" role="group" aria-label="Check-in scope">
+              <button type="button" class="sf-seg-btn is-active" data-qr-scope="gate" aria-pressed="true">School Gate (All classes)</button>
+              <button type="button" class="sf-seg-btn" data-qr-scope="class" aria-pressed="false">Current Class</button>
+            </div>
+            <div id="qrScannerContext" class="sf-qr-context">School Gate · Today</div>
+          </div>
+          <div class="sf-qr-meta-right">
+            <div class="sf-seg-control sf-qr-mode-seg" role="group" aria-label="Mark scanned students as">
+              <button type="button" class="sf-seg-btn is-active" data-qr-status="auto" aria-pressed="true">Auto</button>
+              <button type="button" class="sf-seg-btn" data-qr-status="present" aria-pressed="false">Present</button>
+              <button type="button" class="sf-seg-btn" data-qr-status="late" aria-pressed="false">Late</button>
+            </div>
+            <label id="qrGateCutoffWrap" class="sf-qr-cutoff-field" for="qrGateCutoffInput">
+              <span>Late after</span>
+              <input id="qrGateCutoffInput" type="time" value="08:00" aria-label="Gate late arrival cutoff time">
+            </label>
           </div>
         </div>
 
@@ -3481,6 +3496,10 @@
           <div class="sf-qr-camera-col">
             <div id="qrViewport" class="sf-qr-viewport">
               <video id="qrVideo" playsinline muted></video>
+              <canvas id="qrOverlayCanvas" class="sf-qr-overlay-canvas" aria-hidden="true"></canvas>
+              <div id="qrViewportHud" class="sf-qr-viewport-hud" aria-live="polite">
+                <span id="qrGateCutoffHint">Auto · Late after 08:00</span>
+              </div>
               <button type="button" id="qrFlipCamBtn" class="sf-cam-flip-btn" aria-label="Toggle front and rear camera" aria-pressed="false" title="Toggle between rear and front camera">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 19H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/><path d="M13 5h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-5"/><circle cx="12" cy="12" r="3"/><path d="m18 22-3-3 3-3"/><path d="m6 2 3 3-3 3"/></svg>
                 <span id="qrFlipCamLabel">Rear · Flip to Front</span>
@@ -3500,6 +3519,7 @@
             <div class="sf-qr-controls-row">
               <button type="button" id="qrToggleCamBtn" class="secondary btn-sm">Pause camera</button>
               <button type="button" id="qrSwitchCamBtn" class="secondary btn-sm" aria-pressed="false">Camera: Rear</button>
+              <button type="button" id="qrTorchBtn" class="secondary btn-sm hidden" aria-pressed="false" title="Toggle camera flashlight for dim gate lighting">Flash: Off</button>
               <label class="secondary btn-sm sf-qr-file-btn" for="qrPhotoFileInput">
                 <span>Scan from photo</span>
                 <input id="qrPhotoFileInput" type="file" accept="image/*" capture="environment" class="sr-only">
@@ -3510,29 +3530,49 @@
             <form id="qrManualCodeForm" class="sf-qr-manual-form">
               <label for="qrManualCodeInput" class="sr-only">Scan with USB scanner or enter student badge code / admission number</label>
               <input id="qrManualCodeInput" type="text" autocomplete="off" placeholder="USB barcode scanner or type Admission ID / SF1 badge code…">
-              <button type="submit" class="btn-sm">Mark</button>
+              <button type="submit" class="btn-sm">Check in</button>
             </form>
           </div>
 
           <div class="sf-qr-feed-col">
-            <div class="sf-qr-progress-row">
-              <strong id="qrMarkedProgress">0 / 0 marked</strong>
-              <button type="button" id="qrOpenBadgesFromScannerBtn" class="link-action">View &amp; print class badges →</button>
+            <div class="sf-qr-metrics-strip" aria-label="Gate check-in session totals">
+              <div class="sf-qr-metric">
+                <span class="sf-qr-metric-label">Checked in</span>
+                <strong id="qrGateTotalCount" class="sf-qr-metric-val">0</strong>
+              </div>
+              <div class="sf-qr-metric">
+                <span class="sf-qr-metric-label">On time</span>
+                <strong id="qrGatePresentCount" class="sf-qr-metric-val is-present">0</strong>
+              </div>
+              <div class="sf-qr-metric">
+                <span class="sf-qr-metric-label">Late</span>
+                <strong id="qrGateLateCount" class="sf-qr-metric-val is-late">0</strong>
+              </div>
             </div>
+
+            <div class="sf-qr-progress-row">
+              <strong id="qrMarkedProgress">0 students checked in</strong>
+              <button type="button" id="qrOpenBadgesFromScannerBtn" class="link-action">Print QR badges →</button>
+            </div>
+
             <div id="qrLastScanBanner" class="sf-qr-last-scan hidden" role="status" aria-live="polite"></div>
+
             <div class="sf-qr-log-head">
-              <span>Scanned this session</span>
-              <span id="qrSessionCount" class="muted">0 scanned</span>
+              <span>Live gate check-in log</span>
+              <div class="sf-qr-log-actions">
+                <span id="qrSessionCount" class="muted">0 scanned</span>
+                <button type="button" id="qrExportGateCsvBtn" class="link-action hidden" title="Download this gate check-in session as CSV">Export CSV</button>
+              </div>
             </div>
             <div id="qrScanLog" class="sf-qr-log-list">
-              <p class="muted" style="margin:0;font-size:13px">No badges scanned yet. Hold a student's SchoolFlow QR badge in front of the camera or enter their admission ID.</p>
+              <p class="muted" style="margin:0;font-size:13px">Ready at the gate. Hold any student's SchoolFlow QR badge in front of the camera or enter their admission ID.</p>
             </div>
           </div>
         </div>
       </div>
 
       <div class="sf-modal-foot sf-debug-foot">
-        <span class="muted" style="font-size:12.5px;margin-right:auto">Works offline too — scanned marks queue locally when connection drops.</span>
+        <span class="muted" style="font-size:12.5px;margin-right:auto">Works across all classes &amp; offline — check-ins sync automatically to each class register.</span>
         <button type="button" id="qrDoneBtn">Done scanning</button>
       </div>
     </div>
@@ -3988,9 +4028,9 @@
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
         <span>Register</span>
       </button>
-      <button id="fqScanQrBtn" type="button" class="sf-dock-btn sf-dock-btn--ghost" title="Scan student QR attendance badge">
+      <button id="fqScanQrBtn" type="button" class="sf-dock-btn sf-dock-btn--ghost" title="Instant Gate Check-In QR Scanner (Alt+Shift+G)">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-3"/><path d="M14 20h6"/></svg>
-        <span>Scan QR</span>
+        <span>Gate QR</span>
       </button>
       <button id="fqVerifyIdBtn" type="button" class="sf-dock-btn sf-dock-btn--ghost" title="Verify student ID card barcode using camera">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="8" x2="7" y2="16"/><line x1="11" y1="8" x2="11" y2="16"/><line x1="16" y1="8" x2="16" y2="16"/></svg>

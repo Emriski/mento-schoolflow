@@ -99,6 +99,14 @@ import {
   createHardwareScannerBuffer,
 } from "../src/id-card-scanner.js";
 import {
+  DEFAULT_GATE_LATE_CUTOFF,
+  normalizeGateCutoffTime,
+  resolveGateCheckinStatus,
+  computeGateSessionStats,
+  buildGateCheckinCsv,
+  matchStudentFromQr,
+} from "../src/qr-attendance.js";
+import {
   buildStudentQrBadgeModels,
   buildQrBadgesPrintSheetHtml,
   getQrBadgesPrintCss,
@@ -117,12 +125,10 @@ import {
 } from "../src/photo-showcase.js";
 import {
   normalizeAbsentAlertSettings,
-  normalizePhoneToE164,
   renderAbsentAlertMessage,
   buildAbsentAlertDispatchSummary,
 } from "../src/attendance-alerts.js";
 import {
-  normalizeAlertPhoneToE164,
   isSafePushEndpointUrl,
   renderAbsentMessage,
 } from "../api/_lib/attendance-alerts.js";
@@ -134,6 +140,7 @@ import {
 import {
   buildWeeklyAttendanceTrend,
   renderWeeklyAttendanceTrendHtml,
+  renderWeeklyAttendancePopoverHtml,
 } from "../src/dashboard-widgets.js";
 import {
   DEFAULT_ADMISSION_NUMBER_CONFIG,
@@ -3527,13 +3534,16 @@ test("30. Balanced photo showcases resolve hero vs calm modes, reference existin
   });
   assert.equal(landingHero.mode, "hero");
   assert.equal(landingHero.autoplay, true);
+  assert.equal(landingHero.carouselControls, "hero-carousel");
   assert.equal(landingHero.deckKey, "landing-hero");
+  assert.ok(landingHero.slides.length >= 4, "landing-hero should cycle through multiple campus & classroom slides");
 
   const landingCap = resolveShowcaseConfig({
     className: "sf-cap-media",
     primarySrc: "/assets/school/school-report-cards.jpg",
   });
   assert.equal(landingCap.autoplay, true);
+  assert.equal(landingCap.carouselControls, "compact");
   assert.equal(landingCap.deckKey, "results");
 
   assert.ok(PHOTO_SHOWCASE_SELECTORS.includes(".sf-hero-media"));
@@ -3557,9 +3567,11 @@ test("30. Balanced photo showcases resolve hero vs calm modes, reference existin
   assert.ok(landingJs.includes("initPhotoShowcases()"), "landing.js must initialize photo showcases");
   assert.ok(indexHtml.includes('/assets/landing.js'), "index.html must load landing.js for animated images");
   assert.ok(css.includes(".sf-photo-showcase--hero") && css.includes(".sf-photo-showcase--calm"), "schoolflow.css must style hero and calm photo showcases");
-  assert.ok(css.includes(".is-entering-right") && css.includes(".is-exiting-left"), "schoolflow.css must include passing-through directional glide transitions");
+  assert.ok(css.includes(".sf-showcase-slide.is-entering-right") && css.includes(".sf-showcase-slide.is-exiting-left"), "schoolflow.css must decouple outer carousel slide transitions from inner image drift");
+  assert.ok(css.includes(".sf-showcase-edge-btn") && css.includes(".sf-showcase-segments"), "schoolflow.css must include hero carousel edge arrows and segmented timeline");
   assert.ok(css.includes("@keyframes sfShowcaseProgress") && css.includes("@keyframes sfShowcaseDrift") && css.includes("prefers-reduced-motion"), "schoolflow.css must include glide drift, progress bar, and reduced-motion safeguards");
-  assert.ok(landingCss.includes(".sf-showcase-img.is-active") && landingCss.includes(".is-exiting-left"), "landing.css must style animated passing-through hero and capability images");
+  assert.ok(landingCss.includes(".sf-showcase-slide.is-active") && landingCss.includes(".sf-showcase-img.is-active") && landingCss.includes(".is-exiting-left"), "landing.css must style decoupled dual-layer hero carousel transitions");
+  assert.ok(landingCss.includes(".sf-showcase-edge-btn") && landingCss.includes(".sf-showcase-segments"), "landing.css must include hero carousel edge arrows and segmented timeline");
 });
 
 // ---------------------------------------------------------------------------
@@ -4363,33 +4375,25 @@ test("37. Weekly attendance trend interactive popover cards display exact daily 
 });
 
 // ---------------------------------------------------------------------------
-// 38. Automated Absent-Student Parent SMS & Push Notifications
+// 38. Automated Absent-Student Parent Push Notifications (No SMS/Twilio)
 // ---------------------------------------------------------------------------
-test("38. Automated absent-student SMS & push alerts normalize numbers, render templates, validate push URLs, and wire portal/parent/SW/server", () => {
-  // 1. E.164 phone normalization (Nigerian local + international)
-  assert.equal(normalizePhoneToE164("0803 123 4567"), "+2348031234567");
-  assert.equal(normalizePhoneToE164("8031234567"), "+2348031234567");
-  assert.equal(normalizePhoneToE164("+44 7700 900123"), "+447700900123");
-  assert.equal(normalizePhoneToE164("123"), "");
-  assert.equal(normalizeAlertPhoneToE164("0809-555-0199"), "+2348095550199");
-
-  // 2. Settings normalization
+test("38. Automated absent-student push alerts render templates, validate push URLs, omit SMS/Twilio, and wire portal/parent/SW/server", () => {
+  // 1. Settings normalization (Push-only)
   const norm = normalizeAbsentAlertSettings({
     enabled: true,
-    smsEnabled: true,
     pushEnabled: false,
     triggerMode: "on_mark",
     messageTemplate: "Notice: {student} in {class} absent on {date} ({school})",
   });
   assert.equal(norm.enabled, true);
-  assert.equal(norm.smsEnabled, true);
   assert.equal(norm.pushEnabled, false);
   assert.equal(norm.triggerMode, "on_mark");
+  assert.equal("smsEnabled" in norm, false);
 
   const fallbackTrigger = normalizeAbsentAlertSettings({ triggerMode: "invalid" });
   assert.equal(fallbackTrigger.triggerMode, "on_submit");
 
-  // 3. Template rendering
+  // 2. Template rendering
   const rendered = renderAbsentAlertMessage(norm.messageTemplate, {
     guardianName: "Mrs. Adeyemi",
     studentName: "Tunde Adeyemi",
@@ -4407,15 +4411,14 @@ test("38. Automated absent-student SMS & push alerts normalize numbers, render t
   });
   assert.ok(serverRendered.includes("Mr. Okafor") && serverRendered.includes("Chidi Okafor") && serverRendered.includes("ABSENT"));
 
-  // 4. Dispatch summary text
+  // 3. Dispatch summary text (Push-only)
   const summaryTxt = buildAbsentAlertDispatchSummary({
-    smsSent: 2,
     pushDelivered: 3,
-    smsSkippedNoPhone: 1,
+    pushSkippedNoAccount: 1,
   });
-  assert.ok(summaryTxt.includes("2 SMS sent") && summaryTxt.includes("3 push alerts delivered") && summaryTxt.includes("1 missing phone"));
+  assert.ok(summaryTxt.includes("3 push alerts delivered") && summaryTxt.includes("1 unlinked parent"));
 
-  // 5. SSRF-safe push endpoint validation
+  // 4. SSRF-safe push endpoint validation
   assert.equal(isSafePushEndpointUrl("https://fcm.googleapis.com/fcm/send/abc123"), true);
   assert.equal(isSafePushEndpointUrl("http://fcm.googleapis.com/fcm/send/abc"), false);
   assert.equal(isSafePushEndpointUrl("https://127.0.0.1/push"), false);
@@ -4423,7 +4426,7 @@ test("38. Automated absent-student SMS & push alerts normalize numbers, render t
   assert.equal(isSafePushEndpointUrl("https://10.0.0.5/push"), false);
   assert.equal(isSafePushEndpointUrl("https://localhost/push"), false);
 
-  // 6. Wiring checks across portal.html, portal.js, parent.js, sw.js, server.mjs, roadmap.js, vercel.json, and .env.example
+  // 5. Wiring checks across portal.html, portal.js, parent.js, sw.js, server.mjs, roadmap.js, vercel.json, and .env.example
   const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
   const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
   const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
@@ -4432,16 +4435,212 @@ test("38. Automated absent-student SMS & push alerts normalize numbers, render t
   const roadmapJs = fs.readFileSync(path.resolve("api/roadmap.js"), "utf8");
   const vercelJson = fs.readFileSync(path.resolve("vercel.json"), "utf8");
   const envExample = fs.readFileSync(path.resolve(".env.example"), "utf8");
+  const alertApiJs = fs.readFileSync(path.resolve("api/_lib/attendance-alerts.js"), "utf8");
 
   assert.ok(portalHtml.includes('id="attendanceAutoNotifyPanel"') && portalHtml.includes('id="attAutoNotifyToggle"'));
-  assert.ok(portalHtml.includes('id="attAutoNotifySms"') && portalHtml.includes('id="attAutoNotifyPush"'));
+  assert.ok(!portalHtml.includes('id="attAutoNotifySms"') && portalHtml.includes('id="attAutoNotifyPush"'));
   assert.ok(portalHtml.includes('id="attAutoNotifyTrigger"') && portalHtml.includes('id="attAutoNotifySendNowBtn"'));
   assert.ok(portalJs.includes("maybeAutoDispatchAbsentAlerts") && portalJs.includes("/api/attendance/absent-alerts"));
   assert.ok(parentJs.includes("toggleParentPushAlerts") && parentJs.includes("showParentPushNotification"));
   assert.ok(swJs.includes('addEventListener("push"') && swJs.includes('addEventListener("notificationclick"'));
   assert.ok(serverJs.includes("/api/attendance/absent-alerts") && roadmapJs.includes("attendance-absent-alerts"));
   assert.ok(vercelJson.includes("/api/attendance/absent-alerts"));
-  assert.ok(envExample.includes("TERMII_API_KEY=") && envExample.includes("VAPID_PUBLIC_KEY="));
+  assert.ok(envExample.includes("VAPID_PUBLIC_KEY="));
+  assert.ok(!/TWILIO|TERMII|AFRICASTALKING/i.test(envExample), ".env.example must not include SMS/Twilio keys");
+  assert.ok(!/twilio|termii|africastalking|sendSmsViaConfiguredProvider/i.test(alertApiJs), "attendance-alerts API must not include SMS/Twilio code");
+});
+
+// ---------------------------------------------------------------------------
+// 39. Camera-Based QR Code Scanner Modal for Instant Gate Check-Ins
+// ---------------------------------------------------------------------------
+test("39. Instant gate QR check-in engine resolves cutoffs, matches across classes, tracks stats, sanitizes CSV, and wires scanner modal", () => {
+  // 1. Cutoff time normalization
+  assert.equal(DEFAULT_GATE_LATE_CUTOFF, "08:00");
+  assert.equal(normalizeGateCutoffTime("07:45"), "07:45");
+  assert.equal(normalizeGateCutoffTime("23:59"), "23:59");
+  assert.equal(normalizeGateCutoffTime("25:00"), "08:00");
+  assert.equal(normalizeGateCutoffTime("invalid", "08:15"), "08:15");
+
+  // 2. Auto vs manual arrival status resolution
+  const earlyTime = new Date(2026, 11, 16, 7, 42, 0);
+  const lateTime = new Date(2026, 11, 16, 8, 12, 0);
+  const exactCutoff = new Date(2026, 11, 16, 8, 0, 0);
+
+  const autoEarly = resolveGateCheckinStatus({ mode: "auto", lateCutoffTime: "08:00", now: earlyTime });
+  assert.equal(autoEarly.status, "present");
+  assert.equal(autoEarly.reason, "on_time");
+
+  const autoLate = resolveGateCheckinStatus({ mode: "auto", lateCutoffTime: "08:00", now: lateTime });
+  assert.equal(autoLate.status, "late");
+  assert.equal(autoLate.reason, "after_cutoff");
+
+  const autoExact = resolveGateCheckinStatus({ mode: "auto", lateCutoffTime: "08:00", now: exactCutoff });
+  assert.equal(autoExact.status, "late");
+
+  const manualPresent = resolveGateCheckinStatus({ mode: "present", lateCutoffTime: "08:00", now: lateTime });
+  assert.equal(manualPresent.status, "present");
+  assert.equal(manualPresent.reason, "manual_present");
+
+  const manualLate = resolveGateCheckinStatus({ mode: "late", lateCutoffTime: "08:00", now: earlyTime });
+  assert.equal(manualLate.status, "late");
+  assert.equal(manualLate.reason, "manual_late");
+
+  // 3. Cross-class gate matching vs single-class matching
+  const s1 = { id: "11111111-1111-4111-8111-111111111111", full_name: "Ada Obi", student_code: "ADM-101", class_id: "cls-1" };
+  const s2 = { id: "22222222-2222-4222-8222-222222222222", full_name: "Bola Musa", student_code: "ADM-202", class_id: "cls-2" };
+
+  const gateMatch = matchStudentFromQr(`SF1:${s2.id}`, [s1], [s1, s2], { scope: "gate" });
+  assert.equal(gateMatch.status, "matched");
+  assert.equal(gateMatch.student.id, s2.id);
+
+  const gateCodeMatch = matchStudentFromQr("ADM-202", [], [s1, s2], { scope: "gate" });
+  assert.equal(gateCodeMatch.status, "matched");
+  assert.equal(gateCodeMatch.student.full_name, "Bola Musa");
+
+  const classMismatch = matchStudentFromQr(`SF1:${s2.id}`, [s1], [s1, s2], { scope: "class" });
+  assert.equal(classMismatch.status, "wrong_class");
+
+  const missingMatch = matchStudentFromQr("ADM-999", [s1], [s1, s2], { scope: "gate" });
+  assert.equal(missingMatch.status, "not_found");
+
+  // 4. Session stats (ignores undone scans and counts unique classes)
+  const scans = [
+    { id: "a", name: "Ada Obi", studentCode: "ADM-101", className: "JSS 1A", status: "present", tone: "present", time: "07:45", date: "2026-12-16", source: "camera", undone: false },
+    { id: "b", name: "Bola Musa", studentCode: "ADM-202", className: "SS 2B", status: "late", tone: "late", time: "08:15", date: "2026-12-16", source: "camera", undone: false },
+    { id: "c", name: "=CMD|'/C calc'!A0", studentCode: "ADM-303", className: "JSS 1A", status: "present", tone: "present", time: "07:50", date: "2026-12-16", source: "manual", undone: false },
+    { id: "d", name: "Undone Student", studentCode: "ADM-404", className: "Primary 4", status: "late", tone: "late", time: "08:20", date: "2026-12-16", source: "camera", undone: true },
+  ];
+  const stats = computeGateSessionStats(scans);
+  assert.equal(stats.total, 3);
+  assert.equal(stats.presentCount, 2);
+  assert.equal(stats.lateCount, 1);
+  assert.equal(stats.uniqueClassesCount, 2);
+
+  // 5. CSV export skips undone entries and neutralizes spreadsheet formula injection
+  const csv = buildGateCheckinCsv(scans, { schoolName: "Greenfield Academy", date: "2026-12-16" });
+  assert.ok(csv.startsWith("School,Date,Time,Student Name,Admission ID,Class,Status,Source\r\n"));
+  assert.ok(csv.includes("Ada Obi") && csv.includes("Bola Musa"));
+  assert.ok(!csv.includes("Undone Student"), "Undone gate scans must be excluded from exported CSV");
+  assert.ok(csv.includes("'=CMD|'/C calc'!A0"), "Leading formula characters must be neutralized with a single quote");
+
+  // 6. Modal UI, Portal logic, and CSS wiring checks
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const qrJs = fs.readFileSync(path.resolve("src/qr-attendance.js"), "utf8");
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+
+  assert.ok(portalHtml.includes('id="qrOverlayCanvas"') && portalHtml.includes('id="qrTorchBtn"'));
+  assert.ok(portalHtml.includes('id="qrGateCutoffInput"') && portalHtml.includes('id="qrExportGateCsvBtn"'));
+  assert.ok(portalHtml.includes('data-qr-scope="gate"') && portalHtml.includes('data-qr-status="auto"'));
+  assert.ok(portalHtml.includes('id="qrGateTotalCount"') && portalHtml.includes('id="qrGateLateCount"'));
+  assert.ok(portalJs.includes("saveGateAttendanceMark") && portalJs.includes("undoGateScan"));
+  assert.ok(portalJs.includes('data-open-action="gate_qr"') && portalJs.includes("overlayCanvasEl"));
+  assert.ok(qrJs.includes("BarcodeDetector") && qrJs.includes("toggleTorch"));
+  assert.ok(css.includes(".sf-qr-overlay-canvas") && css.includes(".sf-qr-metrics-strip"));
+});
+
+// ---------------------------------------------------------------------------
+// 40. Weekly Attendance Trend Class/Grade Filter Dropdown
+// ---------------------------------------------------------------------------
+test("40. Weekly attendance trend class filter scopes rates, prior-period delta, absent lists, empty state, and portal dropdown wiring", () => {
+  const refDate = new Date(2026, 11, 16); // 2026-12-16
+  const classesList = [
+    { id: "cls-jss1", name: "JSS 1A" },
+    { id: "cls-ss2", name: "SS 2B" },
+    { id: "cls-p4", name: "Primary 4" },
+  ];
+  const studentsList = [
+    { id: "st-1", full_name: "Ada Obi", student_code: "ADM-01", class_id: "cls-jss1" },
+    { id: "st-2", full_name: "Chinedu Eze", student_code: "ADM-02", class_id: "cls-jss1" },
+    { id: "st-3", full_name: "Bola Musa", student_code: "ADM-03", class_id: "cls-ss2" },
+    { id: "st-4", full_name: "Kemi Ade", student_code: "ADM-04", class_id: "cls-ss2" },
+  ];
+  const sessionsList = [
+    // Current 7-day window (2026-12-10 .. 2026-12-16)
+    { id: "sess-jss1-cur", attendance_date: "2026-12-16", class_id: "cls-jss1", classes: { name: "JSS 1A" } },
+    { id: "sess-ss2-cur", attendance_date: "2026-12-16", class_id: "cls-ss2", classes: { name: "SS 2B" } },
+    // Prior 7-day window (2026-12-03 .. 2026-12-09)
+    { id: "sess-jss1-prev", attendance_date: "2026-12-09", class_id: "cls-jss1", classes: { name: "JSS 1A" } },
+    { id: "sess-ss2-prev", attendance_date: "2026-12-09", class_id: "cls-ss2", classes: { name: "SS 2B" } },
+  ];
+  const recordsList = [
+    // JSS 1A current: 100% (2/2 present)
+    { session_id: "sess-jss1-cur", student_id: "st-1", status: "present" },
+    { session_id: "sess-jss1-cur", student_id: "st-2", status: "present" },
+    // SS 2B current: 50% (1 present, 1 absent: Kemi Ade)
+    { session_id: "sess-ss2-cur", student_id: "st-3", status: "present" },
+    { session_id: "sess-ss2-cur", student_id: "st-4", status: "absent" },
+    // JSS 1A prior: 50% (1 present, 1 absent) -> +50% delta for JSS 1A
+    { session_id: "sess-jss1-prev", student_id: "st-1", status: "present" },
+    { session_id: "sess-jss1-prev", student_id: "st-2", status: "absent" },
+    // SS 2B prior: 100% (2/2 present) -> -50% delta for SS 2B
+    { session_id: "sess-ss2-prev", student_id: "st-3", status: "present" },
+    { session_id: "sess-ss2-prev", student_id: "st-4", status: "present" },
+  ];
+
+  // 1. School-wide (unfiltered): 3/4 = 75% current, 3/4 = 75% prior -> 0% delta
+  const allTrend = buildWeeklyAttendanceTrend(sessionsList, recordsList, {
+    referenceDate: refDate,
+    students: studentsList,
+    classes: classesList,
+  });
+  assert.equal(allTrend.classId, "");
+  assert.equal(allTrend.avgRate, 75);
+  assert.equal(allTrend.deltaPct, 0);
+
+  // 2. Filtered to JSS 1A: 100% current, 50% prior -> +50% delta, 0 absent students
+  const jssTrend = buildWeeklyAttendanceTrend(sessionsList, recordsList, {
+    referenceDate: refDate,
+    classId: "cls-jss1",
+    students: studentsList,
+    classes: classesList,
+  });
+  assert.equal(jssTrend.classId, "cls-jss1");
+  assert.equal(jssTrend.className, "JSS 1A");
+  assert.equal(jssTrend.avgRate, 100);
+  assert.equal(jssTrend.prevAvgRate, 50);
+  assert.equal(jssTrend.deltaPct, 50);
+  const jssDec16 = jssTrend.days.find((d) => d.date === "2026-12-16");
+  assert.equal(jssDec16.absent, 0);
+  assert.equal(jssDec16.absentStudents.length, 0);
+
+  // 3. Filtered to SS 2B: 50% current, 100% prior -> -50% delta, only Kemi Ade absent
+  const ssTrend = buildWeeklyAttendanceTrend(sessionsList, recordsList, {
+    referenceDate: refDate,
+    classId: "cls-ss2",
+    students: studentsList,
+    classes: classesList,
+  });
+  assert.equal(ssTrend.className, "SS 2B");
+  assert.equal(ssTrend.avgRate, 50);
+  assert.equal(ssTrend.deltaPct, -50);
+  const ssDec16 = ssTrend.days.find((d) => d.date === "2026-12-16");
+  assert.equal(ssDec16.absentStudents.length, 1);
+  assert.equal(ssDec16.absentStudents[0].fullName, "Kemi Ade");
+
+  const ssHtml = renderWeeklyAttendanceTrendHtml(ssTrend);
+  assert.ok(ssHtml.includes("SS 2B Presence"), "Filtered chart title must include the selected class name");
+  const popHtml = renderWeeklyAttendancePopoverHtml(ssDec16, { className: ssTrend.className });
+  assert.ok(popHtml.includes("sf-wk-pop-class-tag") && popHtml.includes("SS 2B") && popHtml.includes("Kemi Ade"));
+
+  // 4. Filtered to Primary 4 (no sessions recorded) shows class-aware empty state with reset to all classes
+  const emptyClassTrend = buildWeeklyAttendanceTrend(sessionsList, recordsList, {
+    referenceDate: refDate,
+    classId: "cls-p4",
+    students: studentsList,
+    classes: classesList,
+  });
+  assert.equal(emptyClassTrend.recordedDays, 0);
+  const emptyHtml = renderWeeklyAttendanceTrendHtml(emptyClassTrend);
+  assert.ok(emptyHtml.includes("Primary 4") && emptyHtml.includes('data-weekly-clear-class="1"'));
+
+  // 5. Portal HTML, JS, and CSS wiring checks
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.ok(portalHtml.includes('id="weeklyTrendClassFilter"') && portalHtml.includes("All classes"));
+  assert.ok(portalJs.includes("syncWeeklyTrendClassFilterOptions") && portalJs.includes("overviewState.weeklyClassId"));
+  assert.ok(css.includes(".sf-weekly-class-select") && css.includes(".sf-wk-pop-class-tag"));
 });
 
 

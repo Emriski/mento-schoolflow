@@ -1,11 +1,10 @@
-// Pure client helpers for automated absent-student SMS & Push notifications
+// Pure client helpers for automated absent-student Push notifications
 
 export const DEFAULT_ABSENT_ALERT_TEMPLATE =
   "Dear {guardian}, {student} ({class}) was marked ABSENT on {date}. Please contact {school} if this is unexpected.";
 
 export const DEFAULT_ABSENT_ALERT_SETTINGS = Object.freeze({
   enabled: false,
-  smsEnabled: true,
   pushEnabled: true,
   triggerMode: "on_submit", // "on_submit" | "on_mark"
   messageTemplate: DEFAULT_ABSENT_ALERT_TEMPLATE,
@@ -13,33 +12,14 @@ export const DEFAULT_ABSENT_ALERT_SETTINGS = Object.freeze({
 
 export function normalizeAbsentAlertSettings(raw = {}) {
   const triggerMode = raw?.triggerMode === "on_mark" ? "on_mark" : "on_submit";
-  const smsEnabled = raw?.smsEnabled !== undefined ? Boolean(raw.smsEnabled) : true;
   const pushEnabled = raw?.pushEnabled !== undefined ? Boolean(raw.pushEnabled) : true;
   const tpl = String(raw?.messageTemplate || "").trim().slice(0, 320);
   return {
     enabled: Boolean(raw?.enabled),
-    smsEnabled,
     pushEnabled,
     triggerMode,
     messageTemplate: tpl || DEFAULT_ABSENT_ALERT_TEMPLATE,
   };
-}
-
-export function normalizePhoneToE164(raw, defaultCountryCode = "234") {
-  const cleaned = String(raw || "").trim();
-  if (!cleaned) return "";
-  const hasPlus = cleaned.startsWith("+");
-  const digits = cleaned.replace(/\D+/g, "");
-  if (!digits || digits.length < 7 || digits.length > 15) return "";
-  if (hasPlus) return `+${digits}`;
-  if (digits.startsWith("00") && digits.length >= 10) return `+${digits.slice(2)}`;
-  if (digits.length === 11 && digits.startsWith("0")) {
-    return `+${defaultCountryCode}${digits.slice(1)}`;
-  }
-  if (digits.length === 10 && /^[789]/.test(digits)) {
-    return `+${defaultCountryCode}${digits}`;
-  }
-  return `+${digits}`;
 }
 
 export function renderAbsentAlertMessage(
@@ -90,13 +70,9 @@ export function saveLocalAbsentAlertSettings(schoolId, settings) {
 
 export function buildAbsentAlertDispatchSummary(summary = {}) {
   const parts = [];
-  if (summary.smsSent > 0) parts.push(`${summary.smsSent} SMS sent`);
-  if (summary.smsQueued > 0) parts.push(`${summary.smsQueued} SMS queued`);
   const pushTotal = (summary.pushDelivered || 0) + (summary.pushInAppOnly || 0);
   if (pushTotal > 0) parts.push(`${pushTotal} push alert${pushTotal === 1 ? "" : "s"} delivered`);
-  if (summary.smsSkippedNoPhone > 0) parts.push(`${summary.smsSkippedNoPhone} missing phone`);
   if (summary.pushSkippedNoAccount > 0) parts.push(`${summary.pushSkippedNoAccount} unlinked parent`);
-  if (summary.smsFailed > 0) parts.push(`${summary.smsFailed} SMS failed`);
   if (!parts.length && summary.deduplicated > 0) {
     return "Parents were already notified for these absences today.";
   }

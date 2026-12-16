@@ -1709,6 +1709,8 @@ export function buildWeeklyAttendanceTrend(
     endDate = "",
     rangeLabel = "",
     preset = "last_7d",
+    classId = "",
+    className = "",
     students = [],
     classes = [],
   } = {}
@@ -1718,6 +1720,22 @@ export function buildWeeklyAttendanceTrend(
       ? new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate())
       : new Date();
   const todayIso = isoDate(ref);
+
+  const selectedClassId = String(classId || "").trim();
+  const classNameById = new Map((Array.isArray(classes) ? classes : []).filter((c) => c?.id).map((c) => [c.id, c.name]));
+  const scopedSessions = selectedClassId
+    ? (Array.isArray(sessions) ? sessions : []).filter((s) => String(s?.class_id || "") === selectedClassId)
+    : Array.isArray(sessions)
+      ? sessions
+      : [];
+  let selectedClassName = String(className || "").trim();
+  if (selectedClassId && !selectedClassName) {
+    selectedClassName = String(classNameById.get(selectedClassId) || "").trim();
+    if (!selectedClassName) {
+      const sampleSess = scopedSessions.find((s) => s?.classes && typeof s.classes === "object" && s.classes.name);
+      if (sampleSess) selectedClassName = String(sampleSess.classes.name || "").trim();
+    }
+  }
 
   let startDt;
   let endDt;
@@ -1733,6 +1751,8 @@ export function buildWeeklyAttendanceTrend(
         prevStartIso: "",
         prevEndIso: "",
         preset,
+        classId: selectedClassId,
+        className: selectedClassName,
         rangeLabel: rangeLabel || "Invalid date range",
         compareLabel: "vs prior period",
         granularity: "day",
@@ -1777,15 +1797,14 @@ export function buildWeeklyAttendanceTrend(
   const prevStartIso = isoDate(prevStart);
   const prevEndIso = isoDate(prevEnd);
 
-  const currAgg = aggregateAttendanceWindow(sessions, records, startIso, endIso);
-  const prevAgg = aggregateAttendanceWindow(sessions, records, prevStartIso, prevEndIso);
+  const currAgg = aggregateAttendanceWindow(scopedSessions, records, startIso, endIso);
+  const prevAgg = aggregateAttendanceWindow(scopedSessions, records, prevStartIso, prevEndIso);
   const currByDate = new Map((currAgg.points || []).map((p) => [p.date, p]));
 
   // Map students, classes, and sessions in range so each day/week carries real absent student lists
   const studentById = new Map((Array.isArray(students) ? students : []).filter((s) => s?.id).map((s) => [s.id, s]));
-  const classNameById = new Map((Array.isArray(classes) ? classes : []).filter((c) => c?.id).map((c) => [c.id, c.name]));
   const sessionMetaById = new Map();
-  for (const s of sessions || []) {
+  for (const s of scopedSessions) {
     if (!s?.id || !s?.attendance_date) continue;
     const dt = String(s.attendance_date).slice(0, 10);
     if (dt < startIso || dt > endIso) continue;
@@ -1992,6 +2011,8 @@ export function buildWeeklyAttendanceTrend(
     prevStartIso,
     prevEndIso,
     preset: isDefault7 ? "last_7d" : preset,
+    classId: selectedClassId,
+    className: selectedClassName,
     rangeLabel: resolvedLabel,
     compareLabel,
     granularity,
@@ -2026,6 +2047,10 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
   const compareLabel = String(trend?.compareLabel || "vs prior week");
   const isWeeklyBuckets = trend?.granularity === "week";
   const isCustomRange = Boolean(trend?.isCustomRange);
+  const classId = String(trend?.classId || "").trim();
+  const className = String(trend?.className || "").trim();
+  const isClassFiltered = Boolean(classId);
+  const displayClassScope = className || "Selected class";
 
   const avgText = trend?.avgRate !== null && trend?.avgRate !== undefined ? `${trend.avgRate}% avg` : "No marks yet";
   let deltaHtml = "";
@@ -2048,11 +2073,19 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
       "</span>";
   }
 
+  const chartTitle = isClassFiltered
+    ? isWeeklyBuckets
+      ? `${displayClassScope} Presence (Weekly)`
+      : `${displayClassScope} Presence`
+    : isWeeklyBuckets
+      ? "School Presence Trend (Weekly)"
+      : "Weekly School Presence";
+
   const headerHtml =
     '<div class="sf-weekly-trend-head">' +
     '<div class="sf-weekly-trend-title-wrap">' +
     '<h3 class="sf-weekly-trend-title">' +
-    (isWeeklyBuckets ? "School Presence Trend (Weekly)" : "Weekly School Presence") +
+    esc(chartTitle) +
     "</h3>" +
     '<div class="sf-weekly-trend-meta">' +
     "<span>" +
@@ -2094,13 +2127,25 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
   }
 
   if (!recordedDays) {
+    const emptyCopy = isClassFiltered
+      ? "No attendance registers were saved for <strong>" +
+        esc(displayClassScope) +
+        "</strong> during <strong>" +
+        esc(rangeLabel) +
+        "</strong>. Switch back to all classes, pick another range above, or record a register in the Attendance module."
+      : "No attendance registers were saved for <strong>" +
+        esc(rangeLabel) +
+        "</strong>. Pick another week or term above, or record a register in the Attendance module.";
     return (
       headerHtml +
       '<div class="sf-weekly-empty">' +
-      "<p>No attendance registers were saved for <strong>" +
-      esc(rangeLabel) +
-      "</strong>. Pick another week or term above, or record a register in the Attendance module.</p>" +
-      '<div class="row-tight" style="gap:8px">' +
+      "<p>" +
+      emptyCopy +
+      "</p>" +
+      '<div class="row-tight" style="gap:8px;flex-wrap:wrap">' +
+      (isClassFiltered
+        ? '<button type="button" class="secondary btn-sm" data-weekly-clear-class="1">All classes</button>'
+        : "") +
       (isCustomRange
         ? '<button type="button" class="secondary btn-sm" data-weekly-reset="1">Last 7 days</button>'
         : "") +
@@ -2258,7 +2303,11 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
   return (
     headerHtml +
     '<div class="sf-tooltip-host sf-weekly-chart-host">' +
-    `<svg class="sf-weekly-svg sf-anim-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="School attendance presence percentages for ${esc(rangeLabel)}">` +
+    `<svg class="sf-weekly-svg sf-anim-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(
+      isClassFiltered
+        ? `${displayClassScope} attendance presence percentages for ${rangeLabel}`
+        : `School attendance presence percentages for ${rangeLabel}`
+    )}">` +
     gridLines +
     benchmarkLine +
     columnsHtml +
@@ -2279,7 +2328,7 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
  */
 export function renderWeeklyAttendancePopoverHtml(
   day,
-  { benchmarkPct = 90, isWeeklyBuckets = false, isPinned = false } = {}
+  { benchmarkPct = 90, isWeeklyBuckets = false, isPinned = false, className = "" } = {}
 ) {
   if (!day) return "";
   const checkedIn = Number(day.checkedIn ?? (Number(day.present) || 0) + (Number(day.late) || 0));
@@ -2290,6 +2339,7 @@ export function renderWeeklyAttendancePopoverHtml(
   const sessions = Number(day.sessions) || 0;
   const hasData = total > 0 && day.ratePct !== null && day.ratePct !== undefined;
   const exactRate = hasData ? `${Number(day.ratePct).toFixed(1)}%` : "Not recorded";
+  const scopeClassName = String(className || "").trim();
 
   let targetBadgeHtml = "";
   if (hasData) {
@@ -2312,6 +2362,7 @@ export function renderWeeklyAttendancePopoverHtml(
     '<div class="sf-wk-pop-title-block">' +
     '<div class="sf-wk-pop-date">' +
     esc(day.fullLabel || day.date || "") +
+    (scopeClassName ? ' <span class="sf-wk-pop-class-tag">' + esc(scopeClassName) + "</span>" : "") +
     "</div>" +
     '<div class="sf-wk-pop-rate-row">' +
     '<strong class="sf-wk-pop-rate ' +
@@ -2549,6 +2600,7 @@ export function bindWeeklyAttendancePopovers(containerEl, trend, { onOpenRegiste
       benchmarkPct: Number(curTrend.benchmarkPct) || 90,
       isWeeklyBuckets: curTrend.granularity === "week",
       isPinned,
+      className: curTrend.className || "",
     });
     pop.classList.remove("hidden");
     pop.classList.toggle("is-pinned", isPinned);

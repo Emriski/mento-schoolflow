@@ -1709,6 +1709,8 @@ export function buildWeeklyAttendanceTrend(
     endDate = "",
     rangeLabel = "",
     preset = "last_7d",
+    students = [],
+    classes = [],
   } = {}
 ) {
   const ref =
@@ -1779,6 +1781,53 @@ export function buildWeeklyAttendanceTrend(
   const prevAgg = aggregateAttendanceWindow(sessions, records, prevStartIso, prevEndIso);
   const currByDate = new Map((currAgg.points || []).map((p) => [p.date, p]));
 
+  // Map students, classes, and sessions in range so each day/week carries real absent student lists
+  const studentById = new Map((Array.isArray(students) ? students : []).filter((s) => s?.id).map((s) => [s.id, s]));
+  const classNameById = new Map((Array.isArray(classes) ? classes : []).filter((c) => c?.id).map((c) => [c.id, c.name]));
+  const sessionMetaById = new Map();
+  for (const s of sessions || []) {
+    if (!s?.id || !s?.attendance_date) continue;
+    const dt = String(s.attendance_date).slice(0, 10);
+    if (dt < startIso || dt > endIso) continue;
+    const clsName =
+      (s.classes && typeof s.classes === "object" ? s.classes.name : "") ||
+      classNameById.get(s.class_id) ||
+      "";
+    sessionMetaById.set(s.id, { date: dt, classId: s.class_id || "", className: clsName });
+  }
+
+  const absentByDate = new Map();
+  for (const r of records || []) {
+    if (r?.status !== "absent") continue;
+    const meta = sessionMetaById.get(r.session_id);
+    if (!meta) continue;
+    const st = r.student_id ? studentById.get(r.student_id) : null;
+    const fullName = String(st?.full_name || r.student_name || "").trim();
+    const studentCode = String(st?.student_code || r.student_code || "").trim();
+    const className = String(classNameById.get(st?.class_id) || meta.className || "").trim();
+    if (!fullName && !r.student_id) continue;
+    if (!absentByDate.has(meta.date)) absentByDate.set(meta.date, new Map());
+    const dayMap = absentByDate.get(meta.date);
+    const key = String(r.student_id || `${fullName}::${className}`);
+    if (!dayMap.has(key)) {
+      dayMap.set(key, {
+        studentId: r.student_id || "",
+        fullName: fullName || "Student",
+        studentCode,
+        className,
+        absentDays: 1,
+      });
+    }
+  }
+
+  const sortAbsentList = (list) =>
+    list.sort(
+      (a, b) =>
+        (b.absentDays || 1) - (a.absentDays || 1) ||
+        String(a.className || "").localeCompare(String(b.className || "")) ||
+        String(a.fullName || "").localeCompare(String(b.fullName || ""))
+    );
+
   const granularity = spanDays > 14 ? "week" : "day";
   const days = [];
   let totalPresent = 0;
@@ -1798,10 +1847,12 @@ export function buildWeeklyAttendanceTrend(
       const present = agg ? agg.present : 0;
       const late = agg ? agg.late : 0;
       const absent = agg ? agg.absent : 0;
+      const checkedIn = present + late;
       const total = agg ? agg.total : 0;
       const sessionCount = agg ? agg.sessions : 0;
-      const ratePct = total > 0 ? Math.round(((present + late) / total) * 1000) / 10 : null;
+      const ratePct = total > 0 ? Math.round((checkedIn / total) * 1000) / 10 : null;
       const statusTone = classifyPresenceTone(ratePct, total);
+      const absentStudents = absentByDate.has(iso) ? sortAbsentList([...absentByDate.get(iso).values()]) : [];
 
       const dayRow = {
         date: iso,
@@ -1810,6 +1861,7 @@ export function buildWeeklyAttendanceTrend(
         shortLabel: shortDateLabel(iso),
         fullLabel: fullDateLabel(iso),
         isToday: iso === todayIso,
+        checkedIn,
         present,
         late,
         absent,
@@ -1818,6 +1870,7 @@ export function buildWeeklyAttendanceTrend(
         recordedDaysInBucket: total > 0 ? 1 : 0,
         ratePct,
         statusTone,
+        absentStudents,
       };
       days.push(dayRow);
 
@@ -1848,6 +1901,7 @@ export function buildWeeklyAttendanceTrend(
       let sessionCount = 0;
       let recordedInWeek = 0;
       let includesToday = false;
+      const weekAbsentMap = new Map();
 
       const dayCursor = new Date(bucketStart);
       while (dayCursor <= bucketEnd) {
@@ -1863,14 +1917,27 @@ export function buildWeeklyAttendanceTrend(
           recordedInWeek += 1;
           recordedDays += 1;
         }
+        const dayAbsMap = absentByDate.get(dIso);
+        if (dayAbsMap) {
+          for (const [k, item] of dayAbsMap.entries()) {
+            const existing = weekAbsentMap.get(k);
+            if (existing) {
+              existing.absentDays += 1;
+            } else {
+              weekAbsentMap.set(k, { ...item, absentDays: 1 });
+            }
+          }
+        }
         dayCursor.setDate(dayCursor.getDate() + 1);
       }
 
       const bStartIso = isoDate(bucketStart);
       const bEndIso = isoDate(bucketEnd);
-      const ratePct = total > 0 ? Math.round(((present + late) / total) * 1000) / 10 : null;
+      const checkedIn = present + late;
+      const ratePct = total > 0 ? Math.round((checkedIn / total) * 1000) / 10 : null;
       const statusTone = classifyPresenceTone(ratePct, total);
       const spanText = formatRangeSpanLabel(bStartIso, bEndIso);
+      const absentStudents = sortAbsentList([...weekAbsentMap.values()]);
 
       const weekRow = {
         date: bStartIso,
@@ -1879,6 +1946,7 @@ export function buildWeeklyAttendanceTrend(
         shortLabel: shortDateLabel(bStartIso),
         fullLabel: `Week ${weekIndex} (${spanText})`,
         isToday: includesToday,
+        checkedIn,
         present,
         late,
         absent,
@@ -1887,6 +1955,7 @@ export function buildWeeklyAttendanceTrend(
         recordedDaysInBucket: recordedInWeek,
         ratePct,
         statusTone,
+        absentStudents,
       };
       days.push(weekRow);
 
@@ -2107,7 +2176,7 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
           ? "No attendance registers saved during this week"
           : "No attendance register saved for this day";
         return (
-          `<g class="sf-wk-col is-empty" style="--wk-bar-delay:${barDelayMs}ms">` +
+          `<g class="sf-wk-col is-empty" data-wk-col-idx="${idx}" style="--wk-bar-delay:${barDelayMs}ms">` +
           `<rect class="sf-wk-hover-band" x="${(cx - slotW / 2 + 2).toFixed(1)}" y="${padTop}" width="${Math.max(4, slotW - 4).toFixed(1)}" height="${plotH.toFixed(1)}" rx="6"/>` +
           `<rect x="${bx.toFixed(1)}" y="${(baseY - 10).toFixed(1)}" width="${barW.toFixed(1)}" height="10" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-dasharray="3 2" stroke-width="1"/>` +
           (!compactMode
@@ -2119,7 +2188,7 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
           (showSubDate
             ? `<text x="${cx.toFixed(1)}" y="${(baseY + 28).toFixed(1)}" text-anchor="middle" class="sf-wk-date-label">${esc(day.shortLabel)}</text>`
             : "") +
-          `<rect class="sf-chart-hit" tabindex="0" role="img" aria-label="${esc(day.fullLabel)}: No register recorded" x="${(cx - slotW / 2).toFixed(1)}" y="${padTop}" width="${slotW.toFixed(1)}" height="${(plotH + 30).toFixed(1)}" fill="transparent" data-tip-title="${esc(day.fullLabel)}" data-tip-value="Not recorded" data-tip-meta="${esc(tipMeta)}" data-tip-tone="blue"/>` +
+          `<rect class="sf-chart-hit" tabindex="0" role="button" aria-haspopup="dialog" aria-expanded="false" data-wk-hit-idx="${idx}" aria-label="${esc(day.fullLabel)}: No register recorded" x="${(cx - slotW / 2).toFixed(1)}" y="${padTop}" width="${slotW.toFixed(1)}" height="${(plotH + 30).toFixed(1)}" fill="transparent" data-tip-title="${esc(day.fullLabel)}" data-tip-value="Not recorded" data-tip-meta="${esc(tipMeta)}" data-tip-tone="blue"/>` +
           `</g>`
         );
       }
@@ -2128,7 +2197,7 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
       const barH = Math.max(4, baseY - topY);
       const fill = toneColor[day.statusTone] || toneColor.green;
       const bgTrack = toneSoft[day.statusTone] || toneSoft.green;
-      recordedCoords.push({ x: cx, y: topY, fill, delayMs: Math.min(200 + idx * 38, 640) });
+      recordedCoords.push({ x: cx, y: topY, fill, colIdx: idx, delayMs: Math.min(200 + idx * 38, 640) });
 
       const exactRate = formatExactPct(day.ratePct);
       const tipValue = `${exactRate} presence`;
@@ -2151,7 +2220,7 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
       const valFontAttr = compactMode ? ' style="font-size:9px"' : "";
 
       return (
-        `<g class="sf-wk-col" style="--wk-bar-delay:${barDelayMs}ms">` +
+        `<g class="sf-wk-col" data-wk-col-idx="${idx}" style="--wk-bar-delay:${barDelayMs}ms">` +
         `<rect class="sf-wk-hover-band" x="${(cx - slotW / 2 + 2).toFixed(1)}" y="${padTop}" width="${Math.max(4, slotW - 4).toFixed(1)}" height="${plotH.toFixed(1)}" rx="6"/>` +
         `<line class="sf-wk-guide" x1="${cx.toFixed(1)}" y1="${padTop}" x2="${cx.toFixed(1)}" y2="${baseY.toFixed(1)}" stroke="${fill}" stroke-width="1.2" stroke-dasharray="3 3"/>` +
         `<rect x="${bx.toFixed(1)}" y="${padTop}" width="${barW.toFixed(1)}" height="${plotH.toFixed(1)}" rx="${compactMode ? 4 : 6}" fill="${bgTrack}" opacity="0.55"/>` +
@@ -2165,7 +2234,7 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
         (showSubDate
           ? `<text x="${cx.toFixed(1)}" y="${(baseY + 28).toFixed(1)}" text-anchor="middle" class="sf-wk-date-label">${esc(day.shortLabel)}</text>`
           : "") +
-        `<rect class="sf-chart-hit" tabindex="0" role="img" aria-label="${esc(day.fullLabel)}: ${esc(tipValue)} (${esc(tipBadge)}). ${esc(tipMeta)}" x="${(cx - slotW / 2).toFixed(1)}" y="${padTop}" width="${slotW.toFixed(1)}" height="${(plotH + 30).toFixed(1)}" fill="transparent" data-tip-title="${esc(day.fullLabel)}" data-tip-value="${esc(tipValue)}" data-tip-badge="${esc(tipBadge)}" data-tip-badge-tone="${esc(tipBadgeTone)}" data-tip-meta="${esc(tipMeta)}" data-tip-tone="${esc(day.statusTone)}"/>` +
+        `<rect class="sf-chart-hit" tabindex="0" role="button" aria-haspopup="dialog" aria-expanded="false" data-wk-hit-idx="${idx}" aria-label="${esc(day.fullLabel)}: ${esc(tipValue)} (${esc(tipBadge)}). ${esc(tipMeta)}" x="${(cx - slotW / 2).toFixed(1)}" y="${padTop}" width="${slotW.toFixed(1)}" height="${(plotH + 30).toFixed(1)}" fill="transparent" data-tip-title="${esc(day.fullLabel)}" data-tip-value="${esc(tipValue)}" data-tip-badge="${esc(tipBadge)}" data-tip-badge-tone="${esc(tipBadgeTone)}" data-tip-meta="${esc(tipMeta)}" data-tip-tone="${esc(day.statusTone)}"/>` +
         `</g>`
       );
     })
@@ -2179,7 +2248,10 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
   const trendDots = recordedCoords
     .map(
       (pt) =>
-        `<circle class="sf-wk-dot" style="--wk-dot-delay:${pt.delayMs}ms" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${compactMode ? "3" : "3.6"}" fill="#ffffff" stroke="#0f2a5c" stroke-width="2" pointer-events="none"/>`
+        `<g class="sf-wk-dot-group" data-wk-dot-idx="${pt.colIdx}" pointer-events="none">` +
+        `<circle class="sf-wk-dot-ring" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${compactMode ? "7.5" : "9"}" fill="${pt.fill}" fill-opacity="0.22"/>` +
+        `<circle class="sf-wk-dot" style="--wk-dot-delay:${pt.delayMs}ms" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${compactMode ? "3" : "3.6"}" fill="#ffffff" stroke="#0f2a5c" stroke-width="2"/>` +
+        `</g>`
     )
     .join("");
 
@@ -2193,8 +2265,393 @@ export function renderWeeklyAttendanceTrendHtml(trend) {
     trendLinePath +
     trendDots +
     "</svg>" +
+    '<div class="sf-wk-popover hidden" role="dialog" aria-label="Daily attendance check-in details" aria-hidden="true"></div>' +
     '<div class="sf-chart-tooltip hidden" role="tooltip" aria-hidden="true"></div>' +
-    "</div>"
+    "</div>" +
+    '<div class="sf-weekly-chart-hint">Hover or click any bar to inspect exact check-in counts and absent students.</div>'
   );
+}
+
+/**
+ * Renders the interactive popover card HTML for a selected day/week column in
+ * the weekly attendance trend chart, showing exact check-in counts and the
+ * scrollable list of absent students.
+ */
+export function renderWeeklyAttendancePopoverHtml(
+  day,
+  { benchmarkPct = 90, isWeeklyBuckets = false, isPinned = false } = {}
+) {
+  if (!day) return "";
+  const checkedIn = Number(day.checkedIn ?? (Number(day.present) || 0) + (Number(day.late) || 0));
+  const present = Number(day.present) || 0;
+  const late = Number(day.late) || 0;
+  const absent = Number(day.absent) || 0;
+  const total = Number(day.total) || 0;
+  const sessions = Number(day.sessions) || 0;
+  const hasData = total > 0 && day.ratePct !== null && day.ratePct !== undefined;
+  const exactRate = hasData ? `${Number(day.ratePct).toFixed(1)}%` : "Not recorded";
+
+  let targetBadgeHtml = "";
+  if (hasData) {
+    const diff = Math.round((Number(day.ratePct) - benchmarkPct) * 10) / 10;
+    const badgeTone = diff >= 0 ? "is-good" : "is-low";
+    targetBadgeHtml =
+      '<span class="sf-wk-pop-delta ' +
+      badgeTone +
+      '">' +
+      (diff >= 0 ? "+" : "") +
+      esc(diff.toFixed(1)) +
+      "% vs " +
+      esc(benchmarkPct) +
+      "% target</span>";
+  }
+
+  const toneClass = hasData ? `is-${day.statusTone || "green"}` : "is-muted";
+  const headHtml =
+    '<div class="sf-wk-pop-head">' +
+    '<div class="sf-wk-pop-title-block">' +
+    '<div class="sf-wk-pop-date">' +
+    esc(day.fullLabel || day.date || "") +
+    "</div>" +
+    '<div class="sf-wk-pop-rate-row">' +
+    '<strong class="sf-wk-pop-rate ' +
+    toneClass +
+    '">' +
+    esc(exactRate) +
+    "</strong>" +
+    targetBadgeHtml +
+    "</div>" +
+    "</div>" +
+    '<button type="button" class="sf-wk-pop-close" data-wk-pop-close="1" aria-label="Close attendance breakdown">' +
+    (isPinned ? "×" : "×") +
+    "</button>" +
+    "</div>";
+
+  if (!hasData) {
+    return (
+      headHtml +
+      '<div class="sf-wk-pop-empty">' +
+      "<p>No attendance register was submitted for this " +
+      (isWeeklyBuckets ? "week" : "day") +
+      ".</p>" +
+      '<button type="button" class="secondary btn-sm" data-wk-open-date="' +
+      esc(day.date || "") +
+      '">Take attendance →</button>' +
+      "</div>"
+    );
+  }
+
+  const metricsHtml =
+    '<div class="sf-wk-pop-metrics">' +
+    '<div class="sf-wk-pop-metric is-checkin">' +
+    '<span class="sf-wk-pop-metric-label">Checked in</span>' +
+    '<strong class="sf-wk-pop-metric-val">' +
+    esc(checkedIn) +
+    '<small>/' +
+    esc(total) +
+    "</small></strong>" +
+    "</div>" +
+    '<div class="sf-wk-pop-metric">' +
+    '<span class="sf-wk-pop-metric-label">On time</span>' +
+    '<strong class="sf-wk-pop-metric-val is-green">' +
+    esc(present) +
+    "</strong>" +
+    "</div>" +
+    '<div class="sf-wk-pop-metric">' +
+    '<span class="sf-wk-pop-metric-label">Late</span>' +
+    '<strong class="sf-wk-pop-metric-val is-amber">' +
+    esc(late) +
+    "</strong>" +
+    "</div>" +
+    '<div class="sf-wk-pop-metric">' +
+    '<span class="sf-wk-pop-metric-label">Absent</span>' +
+    '<strong class="sf-wk-pop-metric-val ' +
+    (absent > 0 ? "is-red" : "is-muted") +
+    '">' +
+    esc(absent) +
+    "</strong>" +
+    "</div>" +
+    "</div>";
+
+  const absentList = Array.isArray(day.absentStudents) ? day.absentStudents : [];
+  let absentSectionHtml = "";
+  if (absent === 0) {
+    absentSectionHtml =
+      '<div class="sf-wk-pop-all-present">' +
+      '<span class="sf-wk-pop-check" aria-hidden="true">✓</span>' +
+      "<span>All " +
+      esc(total) +
+      " marked students checked in — 0 absences.</span>" +
+      "</div>";
+  } else if (absentList.length > 0) {
+    const maxVisible = 20;
+    const shown = absentList.slice(0, maxVisible);
+    const remaining = absentList.length - shown.length;
+    absentSectionHtml =
+      '<div class="sf-wk-pop-absent-wrap">' +
+      '<div class="sf-wk-pop-absent-head">' +
+      "<span>Absent students</span>" +
+      '<strong class="sf-wk-pop-absent-count">' +
+      esc(absentList.length) +
+      (isWeeklyBuckets && absent > absentList.length ? " students (" + esc(absent) + " marks)" : "") +
+      "</strong>" +
+      "</div>" +
+      '<ul class="sf-wk-pop-absent-list">' +
+      shown
+        .map((st) => {
+          const subMeta = [st.className, st.studentCode].filter(Boolean).join(" · ");
+          const multiDayBadge =
+            isWeeklyBuckets && Number(st.absentDays) > 1
+              ? '<span class="sf-wk-pop-days-tag">' + esc(st.absentDays) + "d</span>"
+              : "";
+          return (
+            '<li class="sf-wk-pop-absent-item">' +
+            '<div class="sf-wk-pop-student-main">' +
+            '<span class="sf-wk-pop-student-name">' +
+            esc(st.fullName || "Student") +
+            "</span>" +
+            (subMeta ? '<span class="sf-wk-pop-student-meta">' + esc(subMeta) + "</span>" : "") +
+            "</div>" +
+            multiDayBadge +
+            "</li>"
+          );
+        })
+        .join("") +
+      "</ul>" +
+      (remaining > 0
+        ? '<div class="sf-wk-pop-more">+' + esc(remaining) + " more absent — open register for full list</div>"
+        : "") +
+      "</div>";
+  } else {
+    absentSectionHtml =
+      '<div class="sf-wk-pop-absent-wrap">' +
+      '<div class="sf-wk-pop-absent-head">' +
+      "<span>Absent students</span>" +
+      '<strong class="sf-wk-pop-absent-count">' +
+      esc(absent) +
+      "</strong>" +
+      "</div>" +
+      '<p class="sf-wk-pop-absent-note">' +
+      esc(absent) +
+      " " +
+      (absent === 1 ? "student" : "students") +
+      " marked absent across " +
+      esc(sessions) +
+      " " +
+      (sessions === 1 ? "register" : "registers") +
+      ".</p>" +
+      "</div>";
+  }
+
+  const footerHtml =
+    '<div class="sf-wk-pop-foot">' +
+    '<span class="sf-wk-pop-foot-meta">' +
+    esc(sessions) +
+    " " +
+    (sessions === 1 ? "register" : "registers") +
+    (isPinned ? " · Pinned" : " · Click bar to pin") +
+    "</span>" +
+    '<button type="button" class="link-action sf-wk-pop-action" data-wk-open-date="' +
+    esc(day.date || "") +
+    '">Open register →</button>' +
+    "</div>";
+
+  return headHtml + metricsHtml + absentSectionHtml + footerHtml;
+}
+
+/**
+ * Binds smooth hover states and interactive popover cards (hover to preview,
+ * glide into card to inspect absent students, click/Enter to pin, Escape or
+ * outside click to close) for the weekly attendance trend chart.
+ */
+export function bindWeeklyAttendancePopovers(containerEl, trend, { onOpenRegister } = {}) {
+  if (!containerEl || !trend) return;
+
+  // Store latest trend & callback on container so re-renders reuse one clean listener set
+  containerEl._sfWeeklyTrend = trend;
+  containerEl._sfWeeklyOnOpen = onOpenRegister || null;
+
+  if (containerEl.dataset.sfWeeklyPopBound === "1") return;
+  containerEl.dataset.sfWeeklyPopBound = "1";
+
+  let activeIdx = null;
+  let isPinned = false;
+  let closeTimer = null;
+
+  const clearCloseTimer = () => {
+    if (closeTimer) {
+      clearTimeout(closeTimer);
+      closeTimer = null;
+    }
+  };
+
+  const setHighlightedIdx = (idx) => {
+    containerEl.querySelectorAll(".sf-wk-col.is-active").forEach((el) => el.classList.remove("is-active"));
+    containerEl.querySelectorAll(".sf-wk-dot-group.is-active").forEach((el) => el.classList.remove("is-active"));
+    containerEl.querySelectorAll("[data-wk-hit-idx]").forEach((el) => el.setAttribute("aria-expanded", "false"));
+    if (idx === null || idx === undefined) return;
+    const col = containerEl.querySelector(`.sf-wk-col[data-wk-col-idx="${idx}"]`);
+    const dot = containerEl.querySelector(`.sf-wk-dot-group[data-wk-dot-idx="${idx}"]`);
+    const hit = containerEl.querySelector(`[data-wk-hit-idx="${idx}"]`);
+    col?.classList.add("is-active");
+    dot?.classList.add("is-active");
+    hit?.setAttribute("aria-expanded", "true");
+  };
+
+  const closePopover = () => {
+    clearCloseTimer();
+    activeIdx = null;
+    isPinned = false;
+    setHighlightedIdx(null);
+    const pop = containerEl.querySelector(".sf-wk-popover");
+    if (pop) {
+      pop.classList.remove("is-open", "is-pinned");
+      pop.classList.add("hidden");
+      pop.setAttribute("aria-hidden", "true");
+    }
+  };
+
+  const positionPopover = (host, pop, hitEl) => {
+    const hostRect = host.getBoundingClientRect();
+    const targetRect = hitEl.getBoundingClientRect();
+    const popW = pop.offsetWidth || 284;
+    const popH = pop.offsetHeight || 200;
+    const centerX = targetRect.left - hostRect.left + targetRect.width / 2;
+    const left = Math.max(4, Math.min(Math.max(4, hostRect.width - popW - 4), centerX - popW / 2));
+
+    // Prefer floating cleanly above the column; if not enough room above host, position below top edge
+    const spaceAbove = targetRect.top - hostRect.top;
+    let top;
+    if (spaceAbove >= popH + 10) {
+      top = spaceAbove - popH - 10;
+    } else if (hostRect.top > popH + 24) {
+      top = -popH - 8;
+    } else {
+      top = Math.min(hostRect.height + 6, Math.max(4, targetRect.bottom - hostRect.top + 6));
+    }
+    pop.style.left = left.toFixed(0) + "px";
+    pop.style.top = top.toFixed(0) + "px";
+  };
+
+  const openPopoverFor = (idx, hitEl, { pin = false } = {}) => {
+    const curTrend = containerEl._sfWeeklyTrend;
+    const host = containerEl.querySelector(".sf-weekly-chart-host");
+    const pop = host?.querySelector(".sf-wk-popover");
+    const day = curTrend?.days?.[idx];
+    if (!host || !pop || !day) return;
+
+    clearCloseTimer();
+    activeIdx = idx;
+    if (pin) isPinned = true;
+    setHighlightedIdx(idx);
+
+    pop.innerHTML = renderWeeklyAttendancePopoverHtml(day, {
+      benchmarkPct: Number(curTrend.benchmarkPct) || 90,
+      isWeeklyBuckets: curTrend.granularity === "week",
+      isPinned,
+    });
+    pop.classList.remove("hidden");
+    pop.classList.toggle("is-pinned", isPinned);
+    pop.setAttribute("aria-hidden", "false");
+    positionPopover(host, pop, hitEl);
+    requestAnimationFrame(() => pop.classList.add("is-open"));
+  };
+
+  const scheduleClose = () => {
+    if (isPinned) return;
+    clearCloseTimer();
+    closeTimer = setTimeout(() => {
+      if (!isPinned) closePopover();
+    }, 170);
+  };
+
+  containerEl.addEventListener("pointerover", (e) => {
+    if (e.pointerType === "touch") return;
+    if (e.target?.closest?.(".sf-wk-popover")) {
+      clearCloseTimer();
+      return;
+    }
+    const hit = e.target?.closest?.("[data-wk-hit-idx]");
+    if (!hit) return;
+    if (isPinned) return;
+    const idx = Number(hit.dataset.wkHitIdx);
+    if (!Number.isFinite(idx)) return;
+    if (activeIdx !== idx) {
+      openPopoverFor(idx, hit, { pin: false });
+    } else {
+      clearCloseTimer();
+    }
+  });
+
+  containerEl.addEventListener("pointerout", (e) => {
+    if (e.pointerType === "touch" || isPinned) return;
+    const related = e.relatedTarget;
+    if (related && (related.closest?.(".sf-wk-popover") || related.closest?.("[data-wk-hit-idx]"))) {
+      return;
+    }
+    scheduleClose();
+  });
+
+  containerEl.addEventListener("click", (e) => {
+    const closeBtn = e.target?.closest?.("[data-wk-pop-close]");
+    if (closeBtn) {
+      e.preventDefault();
+      closePopover();
+      return;
+    }
+    const openDateBtn = e.target?.closest?.("[data-wk-open-date]");
+    if (openDateBtn) {
+      const dateStr = openDateBtn.dataset.wkOpenDate || "";
+      closePopover();
+      if (typeof containerEl._sfWeeklyOnOpen === "function") {
+        containerEl._sfWeeklyOnOpen(dateStr);
+      }
+      return;
+    }
+    const hit = e.target?.closest?.("[data-wk-hit-idx]");
+    if (hit) {
+      const idx = Number(hit.dataset.wkHitIdx);
+      if (!Number.isFinite(idx)) return;
+      if (isPinned && activeIdx === idx) {
+        closePopover();
+      } else {
+        openPopoverFor(idx, hit, { pin: true });
+      }
+    }
+  });
+
+  containerEl.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closePopover();
+      return;
+    }
+    if (e.key === "Enter" || e.key === " ") {
+      const hit = e.target?.closest?.("[data-wk-hit-idx]");
+      if (hit) {
+        e.preventDefault();
+        const idx = Number(hit.dataset.wkHitIdx);
+        if (Number.isFinite(idx)) {
+          openPopoverFor(idx, hit, { pin: true });
+        }
+      }
+    }
+  });
+
+  containerEl.addEventListener("focusin", (e) => {
+    if (isPinned) return;
+    const hit = e.target?.closest?.("[data-wk-hit-idx]");
+    if (!hit) return;
+    const idx = Number(hit.dataset.wkHitIdx);
+    if (Number.isFinite(idx)) {
+      openPopoverFor(idx, hit, { pin: false });
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (activeIdx === null) return;
+    if (!containerEl.contains(e.target)) {
+      closePopover();
+    }
+  });
 }
 

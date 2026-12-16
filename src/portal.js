@@ -167,6 +167,14 @@ import {
 import { mountAnnouncementTicker } from "./announcement-ticker.js";
 import { initPhotoShowcases } from "./photo-showcase.js";
 import {
+ DEFAULT_ABSENT_ALERT_SETTINGS,
+ normalizeAbsentAlertSettings,
+ renderAbsentAlertMessage,
+ loadLocalAbsentAlertSettings,
+ saveLocalAbsentAlertSettings,
+ buildAbsentAlertDispatchSummary,
+} from "./attendance-alerts.js";
+import {
  getDashboardShortcutsForRole,
  matchDashboardShortcutHotkey,
  renderDashboardShortcutBarHtml,
@@ -178,6 +186,7 @@ import {
  shiftWeeklyTrendDateRange,
  buildWeeklyAttendanceTrend,
  renderWeeklyAttendanceTrendHtml,
+ bindWeeklyAttendancePopovers,
  buildPerformanceBarSeries,
  renderPerformanceBarChartHtml,
  buildFeesDonutSummary,
@@ -582,7 +591,7 @@ function show(view){
   applyStaffFeatureFlags().catch(()=>{});
 }
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','academics','classes','staff','parents','reports','messages','meetings','finance','billing','settings'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='meetings'){prepareStaffMeetingForm();loadStaffMeetings().catch(e=>msg(e.message||'Unable to load meetings.','error'));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'&&['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'));if(tab==='settings')loadAdmissionNumberConfig().catch(e=>admCfgStatusMsg(e.message||'Unable to load admission number configuration.','error'))}
+function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','academics','classes','staff','parents','reports','messages','meetings','finance','billing','settings'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));if(typeof loadAbsentAlertState==='function')loadAbsentAlertState().catch(()=>{});}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='meetings'){prepareStaffMeetingForm();loadStaffMeetings().catch(e=>msg(e.message||'Unable to load meetings.','error'));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'&&['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'));if(tab==='settings')loadAdmissionNumberConfig().catch(e=>admCfgStatusMsg(e.message||'Unable to load admission number configuration.','error'))}
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
 
 let staffActiveConversation=null,staffActiveConversationMeta=null,staffChatChannel=null,staffPendingMessageId=null,staffChatComposeMode='staff';
@@ -1162,14 +1171,21 @@ function renderOverviewChartAndCalendar(){
    preset:activeRange.preset,
    startDate:activeRange.startDate,
    endDate:activeRange.endDate,
-   rangeLabel:activeRange.rangeLabel
+   rangeLabel:activeRange.rangeLabel,
+   students,
+   classes
   });
   weeklyTrendEl.innerHTML=renderWeeklyAttendanceTrendHtml(weeklyTrend);
   weeklyTrendEl.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
   weeklyTrendEl.querySelectorAll('[data-weekly-reset]').forEach(b=>b.addEventListener('click',()=>{
    applyWeeklyTrendRange(resolveWeeklyTrendDateRange('last_7d'));
   }));
-  bindDashboardChartTooltips(weeklyTrendEl);
+  bindWeeklyAttendancePopovers(weeklyTrendEl,weeklyTrend,{
+   onOpenRegister:(dateStr)=>{
+    if(dateStr&&$('registerDate'))$('registerDate').value=dateStr;
+    setTab('attendance');
+   }
+  });
   if(!weeklyTrend.invalidRange){
    ensureWeeklyTrendHistoricalData(weeklyTrend.startIso,weeklyTrend.endIso,weeklyTrend.prevStartIso);
   }
@@ -5337,6 +5353,7 @@ function renderRegister(){
  renderAttendanceLastSessionBanner();
  if(typeof renderSavedDateJumpOptions==='function')renderSavedDateJumpOptions();
  if(typeof renderAttendanceAutomationBar==='function')renderAttendanceAutomationBar(classId,list);
+ if(typeof renderAbsentAlertPanelUi==='function')renderAbsentAlertPanelUi(classId,list);
  if(typeof renderAttendanceAlertsPanel==='function')renderAttendanceAlertsPanel();
  const sessionTag=currentRegisterSession?.status?' · Register '+currentRegisterSession.status:'';
  const filterTag=regQuery?(' · Showing '+visibleList.length+' matching'):'';
@@ -5988,6 +6005,10 @@ async function saveSingleAttendanceMark(studentId,status){
    loadStudentProfileAttendance(studentId).catch(()=>{});
   }
   showToast(stuName+' marked '+formatAttStatusLabel(status)+' ('+date+').',{type:'success',title:'Attendance saved',key:'att-mark'});
+  if(status==='absent'&&typeof maybeAutoDispatchAbsentAlerts==='function'){
+   const stuObj=students.find(s=>s.id===studentId)||{id:studentId,full_name:stuName};
+   maybeAutoDispatchAbsentAlerts([stuObj],{classId,date,trigger:'on_mark'}).catch(()=>{});
+  }
  }catch(err){
   if(isLikelyNetworkError(err)){
    enqueueOfflineAttMarks(classId,date,[[studentId,status]],false);
@@ -6103,6 +6124,7 @@ async function openRegisterForClassAndDate(classId,dateStr){
   await loadRegister({refreshHistory:false});
   renderRegister();
   renderAttendanceHistory();
+  if(typeof loadAbsentAlertState==='function')loadAbsentAlertState().catch(()=>{});
  }catch(e){msg(e.message||'Unable to load register.','error')}
 }
 
@@ -6661,7 +6683,13 @@ $('submitRegister').addEventListener('click',async()=>{
   const updates={};list.forEach(s=>{updates[s.id]=marks[s.id]});
   await saveBulkAttendanceMarks(updates,{submit:true});
   await loadAttendanceHistory();
-  msg('Attendance submitted for '+date+'. School leadership can view the shared register.','success');
+  const absentOnSubmit=list.filter(s=>marks[s.id]==='absent');
+  let autoNote='';
+  if(absentOnSubmit.length&&typeof maybeAutoDispatchAbsentAlerts==='function'){
+   const alertRes=await maybeAutoDispatchAbsentAlerts(absentOnSubmit,{classId,date,trigger:'on_submit'}).catch(()=>null);
+   if(alertRes?.summaryText)autoNote=' '+alertRes.summaryText;
+  }
+  msg('Attendance submitted for '+date+'. School leadership can view the shared register.'+autoNote,'success');
  }catch(e){msg(e.message||'Unable to submit attendance.','error')}
  finally{b.disabled=false}
 });
@@ -9497,6 +9525,339 @@ $('attendanceAutomationBar')?.addEventListener('click',async e=>{
    notifyBtn.disabled=false;
    notifyBtn.textContent=origText;
   }
+ }
+});
+
+/* --- Automated SMS & Push Notifications for Absent Students --- */
+let absentAlertSettings={...DEFAULT_ABSENT_ALERT_SETTINGS};
+let absentAlertProviders={smsConfigured:false,smsProvider:'none',pushConfigured:true};
+let absentAlertLogs=[];
+let absentAlertLoadedSchoolId='';
+
+function renderAbsentAlertLogHtml(logs){
+ if(!logs||!logs.length){
+  return '<p class="muted" style="margin:0;font-size:13px">No SMS or push absence alerts dispatched for this date yet.</p>';
+ }
+ return logs.slice(0,24).map(item=>{
+  const chLabel=item.channel==='sms'?'SMS':'Push';
+  const statusMap={
+   sent:{label:'SMS sent',cls:'is-ok'},
+   delivered:{label:'Push delivered',cls:'is-ok'},
+   queued_gateway:{label:'SMS queued',cls:'is-warn'},
+   no_phone:{label:'No phone',cls:'is-muted'},
+   no_account:{label:'No parent app',cls:'is-muted'},
+   failed:{label:'Failed',cls:'is-err'},
+  };
+  const stInfo=statusMap[item.status]||{label:item.status||'Logged',cls:'is-muted'};
+  const timeTxt=item.createdAt?new Date(item.createdAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
+  const recipientLine=[item.guardianName,item.recipient].filter(Boolean).join(' · ');
+  return '<div class="sf-att-notify-log-row">'
+   +'<div class="sf-att-notify-log-main">'
+   +'<div class="sf-att-notify-log-top"><strong>'+esc(item.studentName||'Student')+'</strong><span class="sf-att-notify-log-ch">'+esc(chLabel)+'</span>'
+   +(recipientLine?'<span class="sf-att-notify-log-recip">'+esc(recipientLine)+'</span>':'')+'</div>'
+   +'<div class="sf-att-notify-log-detail">'+esc(item.detail||'')+'</div>'
+   +'</div>'
+   +'<div class="sf-att-notify-log-end">'
+   +'<span class="sf-att-notify-status '+stInfo.cls+'">'+esc(stInfo.label)+'</span>'
+   +(timeTxt?'<span class="sf-att-notify-time">'+esc(timeTxt)+'</span>':'')
+   +'</div>'
+   +'</div>';
+ }).join('');
+}
+
+function updateAbsentAlertPreview(){
+ const previewEl=$('attAutoNotifyPreview');
+ if(!previewEl)return;
+ const tpl=$('attAutoNotifyTemplate')?.value||absentAlertSettings.messageTemplate;
+ const clsName=classes.find(c=>c.id===$('registerClass')?.value)?.name||'JSS 2A';
+ const dateStr=$('registerDate')?.value||today();
+ const sample=renderAbsentAlertMessage(tpl,{
+  guardianName:'Mrs. Adeyemi',
+  studentName:'Tunde Adeyemi',
+  className:clsName,
+  date:dateStr,
+  schoolName:schoolDisplayName||'SchoolFlow',
+ });
+ previewEl.textContent='Preview: "'+sample+'"';
+}
+
+function renderAbsentAlertPanelUi(classId,list){
+ const panel=$('attendanceAutoNotifyPanel');
+ if(!panel)return;
+ const activeClassId=classId||$('registerClass')?.value||'';
+ const studentsList=Array.isArray(list)?list:getRegisterStudents(activeClassId);
+ const absentCount=studentsList.filter(s=>marks[s.id]==='absent').length;
+
+ const toggleEl=$('attAutoNotifyToggle');
+ const smsEl=$('attAutoNotifySms');
+ const pushEl=$('attAutoNotifyPush');
+ const triggerEl=$('attAutoNotifyTrigger');
+ const tplEl=$('attAutoNotifyTemplate');
+ const metaEl=$('attAutoNotifyMeta');
+ const sendNowBtn=$('attAutoNotifySendNowBtn');
+ const provEl=$('attAutoNotifyProviderInfo');
+ const logListEl=$('attAutoNotifyLogList');
+
+ if(toggleEl)toggleEl.checked=Boolean(absentAlertSettings.enabled);
+ if(smsEl)smsEl.checked=Boolean(absentAlertSettings.smsEnabled);
+ if(pushEl)pushEl.checked=Boolean(absentAlertSettings.pushEnabled);
+ if(triggerEl)triggerEl.value=absentAlertSettings.triggerMode||'on_submit';
+ if(tplEl&&document.activeElement!==tplEl){
+  tplEl.value=absentAlertSettings.messageTemplate||DEFAULT_ABSENT_ALERT_SETTINGS.messageTemplate;
+ }
+
+ panel.classList.toggle('is-active',Boolean(absentAlertSettings.enabled));
+
+ if(metaEl){
+  const activeChannels=[
+   absentAlertSettings.smsEnabled?'SMS':null,
+   absentAlertSettings.pushEnabled?'Push':null,
+  ].filter(Boolean);
+  if(absentAlertSettings.enabled){
+   const timing=absentAlertSettings.triggerMode==='on_mark'?'immediately when marked Absent':'when register is submitted';
+   metaEl.textContent='Active · Sends '+(activeChannels.length?activeChannels.join(' + '):'no channels selected')+' '+timing+'.';
+  }else{
+   metaEl.textContent='Off · Turn on to automatically send SMS or push alerts for absent students.';
+  }
+ }
+
+ if(sendNowBtn){
+  sendNowBtn.disabled=!activeClassId||absentCount===0||(!absentAlertSettings.smsEnabled&&!absentAlertSettings.pushEnabled);
+  sendNowBtn.textContent=absentCount>0
+   ?('Send absent alerts now ('+absentCount+')')
+   :'Send absent alerts now';
+ }
+
+ if(provEl){
+  const smsNote=absentAlertProviders.smsConfigured
+   ?('Live SMS gateway: '+String(absentAlertProviders.smsProvider||'configured').toUpperCase())
+   :'Push ready · Configure TERMII_API_KEY or TWILIO_* in server env for live SMS';
+  provEl.textContent=smsNote;
+ }
+
+ if(logListEl){
+  const curDate=$('registerDate')?.value||today();
+  const dateLogs=absentAlertLogs.filter(l=>l.attendanceDate===curDate);
+  logListEl.innerHTML=renderAbsentAlertLogHtml(dateLogs);
+ }
+
+ updateAbsentAlertPreview();
+}
+
+async function loadAbsentAlertState(){
+ if(!profile?.school_id)return;
+ if(absentAlertLoadedSchoolId!==profile.school_id){
+  absentAlertSettings=loadLocalAbsentAlertSettings(profile.school_id);
+  absentAlertLoadedSchoolId=profile.school_id;
+  renderAbsentAlertPanelUi();
+ }
+ const token=await getStaffAccessToken().catch(()=>null);
+ if(!token)return;
+ const dateStr=$('registerDate')?.value||today();
+ try{
+  const res=await fetch('/api/attendance/absent-alerts?date='+encodeURIComponent(dateStr),{
+   headers:{Authorization:'Bearer '+token,'x-schoolflow-school-id':profile.school_id}
+  });
+  const json=await res.json().catch(()=>({}));
+  if(res.ok&&json?.ok){
+   if(json.settings&&json.settings.updatedAt){
+    absentAlertSettings=saveLocalAbsentAlertSettings(profile.school_id,json.settings);
+   }
+   if(json.providers)absentAlertProviders=json.providers;
+   if(Array.isArray(json.logs))absentAlertLogs=json.logs;
+   renderAbsentAlertPanelUi();
+  }
+ }catch(_err){
+  // Keep local settings cleanly when offline
+ }
+}
+
+async function persistAbsentAlertSettings(partial){
+ const merged=saveLocalAbsentAlertSettings(profile?.school_id,{...absentAlertSettings,...partial});
+ absentAlertSettings=merged;
+ renderAbsentAlertPanelUi();
+ const token=await getStaffAccessToken().catch(()=>null);
+ if(!token||!profile?.school_id)return merged;
+ try{
+  const res=await fetch('/api/attendance/absent-alerts',{
+   method:'POST',
+   headers:{
+    'Content-Type':'application/json',
+    Authorization:'Bearer '+token,
+    'x-schoolflow-school-id':profile.school_id,
+   },
+   body:JSON.stringify({action:'save_settings',...merged})
+  });
+  const json=await res.json().catch(()=>({}));
+  if(res.ok&&json?.settings){
+   absentAlertSettings=saveLocalAbsentAlertSettings(profile.school_id,json.settings);
+   if(json.providers)absentAlertProviders=json.providers;
+   renderAbsentAlertPanelUi();
+  }
+ }catch(_err){
+  // Local preference already saved
+ }
+ return absentAlertSettings;
+}
+
+async function dispatchAbsentAlertsForStudents(absentList,{classId,date,forceResend=false,silentEmpty=false}={}){
+ const targets=(Array.isArray(absentList)?absentList:[]).filter(s=>s&&s.id);
+ if(!targets.length){
+  if(!silentEmpty)showToast('No students are marked Absent in this class yet.',{type:'info',title:'No absent students',key:'att-absent-alert'});
+  return null;
+ }
+ if(!absentAlertSettings.smsEnabled&&!absentAlertSettings.pushEnabled){
+  if(!silentEmpty)showToast('Select SMS or Push notification channel first.',{type:'warning',title:'Choose a channel',key:'att-absent-alert'});
+  return null;
+ }
+ const token=await getStaffAccessToken().catch(()=>null);
+ if(!token||!profile?.school_id)return null;
+ const clsName=classes.find(c=>c.id===classId)?.name||'Class';
+ const dateStr=date||$('registerDate')?.value||today();
+ const res=await fetch('/api/attendance/absent-alerts',{
+  method:'POST',
+  headers:{
+   'Content-Type':'application/json',
+   Authorization:'Bearer '+token,
+   'x-schoolflow-school-id':profile.school_id,
+  },
+  body:JSON.stringify({
+   action:'dispatch',
+   attendanceDate:dateStr,
+   classId:classId||'',
+   className:clsName,
+   students:targets.map(s=>({studentId:s.id,studentName:s.full_name||'Student'})),
+   channels:{
+    sms:Boolean(absentAlertSettings.smsEnabled),
+    push:Boolean(absentAlertSettings.pushEnabled),
+   },
+   messageTemplate:absentAlertSettings.messageTemplate,
+   forceResend:Boolean(forceResend),
+  })
+ });
+ const json=await res.json().catch(()=>({}));
+ if(!res.ok)throw new Error(json?.error||'Could not dispatch absence alerts.');
+ if(json.providers)absentAlertProviders=json.providers;
+ if(Array.isArray(json.logs))absentAlertLogs=json.logs;
+
+ // Mirror push alerts into Parent Portal inbox threads when parent accounts are linked
+ if(absentAlertSettings.pushEnabled){
+  const sentStudentIds=new Set((json.results||[]).filter(r=>r.channel==='push'&&r.status==='delivered').map(r=>r.studentId));
+  for(const stu of targets){
+   if(!sentStudentIds.has(stu.id))continue;
+   const linkedG=guardians.find(g=>g.student_id===stu.id&&g.guardian_user_id);
+   if(!linkedG?.guardian_user_id)continue;
+   const msgBody=renderAbsentAlertMessage(absentAlertSettings.messageTemplate,{
+    guardianName:linkedG.guardian_name||'',
+    studentName:stu.full_name||'Student',
+    className:clsName,
+    date:dateStr,
+    schoolName:schoolDisplayName||'SchoolFlow',
+   });
+   sendPortalNoticeToParent({
+    studentId:stu.id,
+    guardianUserId:linkedG.guardian_user_id,
+    subject:'Absence Alert · '+stu.full_name+' ('+dateStr+')',
+    body:msgBody,
+   }).catch(()=>{});
+  }
+ }
+
+ renderAbsentAlertPanelUi(classId);
+ const summaryText=buildAbsentAlertDispatchSummary(json.summary||{});
+ showToast(summaryText,{type:'success',title:'Parent absence alerts',key:'att-absent-alert'});
+ return {...json,summaryText};
+}
+
+async function maybeAutoDispatchAbsentAlerts(absentList,{classId,date,trigger='on_submit'}={}){
+ if(!absentAlertSettings.enabled)return null;
+ if(!absentAlertSettings.smsEnabled&&!absentAlertSettings.pushEnabled)return null;
+ if(trigger==='on_mark'&&absentAlertSettings.triggerMode!=='on_mark')return null;
+ return await dispatchAbsentAlertsForStudents(absentList,{classId,date,forceResend:false,silentEmpty:true});
+}
+
+$('attAutoNotifyToggle')?.addEventListener('change',async e=>{
+ const enabled=Boolean(e.target.checked);
+ if(enabled&&!absentAlertSettings.smsEnabled&&!absentAlertSettings.pushEnabled){
+  await persistAbsentAlertSettings({enabled:true,smsEnabled:true,pushEnabled:true});
+ }else{
+  await persistAbsentAlertSettings({enabled});
+ }
+ showToast(
+  enabled?'Auto-notify for absent students is now ON.':'Auto-notify for absent students is now OFF.',
+  {type:'info',title:'Absence alerts',key:'att-absent-toggle'}
+ );
+});
+
+$('attAutoNotifySms')?.addEventListener('change',e=>{
+ persistAbsentAlertSettings({smsEnabled:Boolean(e.target.checked)}).catch(()=>{});
+});
+
+$('attAutoNotifyPush')?.addEventListener('change',e=>{
+ persistAbsentAlertSettings({pushEnabled:Boolean(e.target.checked)}).catch(()=>{});
+});
+
+$('attAutoNotifyTrigger')?.addEventListener('change',e=>{
+ persistAbsentAlertSettings({triggerMode:e.target.value==='on_mark'?'on_mark':'on_submit'}).catch(()=>{});
+});
+
+$('attAutoNotifyAdvancedToggle')?.addEventListener('click',()=>{
+ const drawer=$('attAutoNotifyDrawer');
+ const btn=$('attAutoNotifyAdvancedToggle');
+ if(!drawer||!btn)return;
+ const nextOpen=drawer.classList.contains('hidden');
+ drawer.classList.toggle('hidden',!nextOpen);
+ btn.setAttribute('aria-expanded',nextOpen?'true':'false');
+ if(nextOpen){
+  updateAbsentAlertPreview();
+  loadAbsentAlertState().catch(()=>{});
+ }
+});
+
+$('attAutoNotifyTemplate')?.addEventListener('input',updateAbsentAlertPreview);
+
+$('attAutoNotifySaveTplBtn')?.addEventListener('click',async()=>{
+ const tpl=String($('attAutoNotifyTemplate')?.value||'').trim();
+ await persistAbsentAlertSettings({messageTemplate:tpl});
+ showToast('Absence notification template saved.',{type:'success',title:'Template saved',key:'att-absent-tpl'});
+});
+
+$('attAutoNotifySendNowBtn')?.addEventListener('click',async()=>{
+ const btn=$('attAutoNotifySendNowBtn');
+ const classId=$('registerClass')?.value||'';
+ const date=$('registerDate')?.value||today();
+ const absentList=getRegisterStudents(classId).filter(s=>marks[s.id]==='absent');
+ if(!absentList.length){
+  showToast('Mark at least one student Absent before sending alerts.',{type:'info',title:'No absent students',key:'att-absent-alert'});
+  return;
+ }
+ const channelsLabel=[
+  absentAlertSettings.smsEnabled?'SMS':null,
+  absentAlertSettings.pushEnabled?'Push notification':null,
+ ].filter(Boolean).join(' & ');
+ const confirmed=await openConfirmModal({
+  title:'Send absent-student parent alerts?',
+  message:'Send '+channelsLabel+' alerts to parents of '+absentList.length+' absent student'+(absentList.length===1?'':'s')+' on '+date+'?',
+  confirmLabel:'Send alerts'
+ });
+ if(!confirmed)return;
+ btn.disabled=true;
+ const origText=btn.textContent;
+ btn.textContent='Sending…';
+ try{
+  await dispatchAbsentAlertsForStudents(absentList,{classId,date,forceResend:true});
+  const drawer=$('attAutoNotifyDrawer');
+  const advBtn=$('attAutoNotifyAdvancedToggle');
+  if(drawer?.classList.contains('hidden')){
+   drawer.classList.remove('hidden');
+   advBtn?.setAttribute('aria-expanded','true');
+  }
+ }catch(err){
+  showToast(err?.message||'Could not send absent student alerts.',{type:'error',title:'Alert dispatch failed',key:'att-absent-alert'});
+ }finally{
+  btn.disabled=false;
+  btn.textContent=origText;
+  renderAbsentAlertPanelUi(classId);
  }
 });
 

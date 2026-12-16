@@ -1,11 +1,38 @@
-// SchoolFlow Balanced Photo Showcase Controller
-// - Hero & welcome banners: gentle auto-cycling crossfade + subtle Ken Burns drift,
-//   pause-on-hover/focus, off-screen/hidden-tab suspension, and compact interactive controls
-// - Working module strips: calm fade-in on reveal, subtle hover zoom, and manual
-//   click/dot photo switcher without distracting continuous auto-motion while working
-// - Full prefers-reduced-motion compliance and GPU-only opacity/transform animations
+// SchoolFlow Interactive Passing-Through Photo Showcase Controller
+// - Animates ALL image areas across the landing page, staff portal, parent portal,
+//   and online admissions page so curated school photos smoothly glide / pass through
+//   continuously while in view.
+// - Features directional slide-glide transitions, gentle continuous drift, staggered
+//   wave timing across adjacent cards, touch swipe, click-to-advance, pause-on-hover/focus,
+//   off-screen & hidden-tab suspension, and full prefers-reduced-motion compliance.
 
 export const SCHOOL_PHOTO_DECKS = Object.freeze({
+  "landing-hero": Object.freeze([
+    {
+      src: "/assets/school/school-campus-hero.jpg",
+      alt: "Students in neat school uniforms walking across a sunlit Nigerian school campus courtyard",
+      title: "Designed for real school days",
+      subtitle: "Mark roll calls offline, print branded report cards, and track fee balances in real time.",
+    },
+    {
+      src: "/assets/school/school-morning-attendance.jpg",
+      alt: "Teacher with a tablet welcoming students in uniform along a sunlit corridor for morning attendance",
+      title: "Instant roll call & parent alerts",
+      subtitle: "Automatically notify parents by SMS or push notification whenever a student is marked absent.",
+    },
+    {
+      src: "/assets/school/teacher-classroom-lesson.jpg",
+      alt: "Teacher guiding smiling students at wooden desks inside a sunlit school classroom",
+      title: "Effortless CA/Exam broadsheets",
+      subtitle: "Enter subject scores once and generate crest-branded term report cards in seconds.",
+    },
+    {
+      src: "/assets/school/parent-family-welcome.jpg",
+      alt: "Smiling parents helping their cheerful children in crisp school uniforms get ready for school",
+      title: "100% free Parent Portal",
+      subtitle: "Parents follow attendance, grades, homework, and fee receipts for every child at zero cost.",
+    },
+  ]),
   "staff-auth": Object.freeze([
     {
       src: "/assets/school/school-campus-hero.jpg",
@@ -238,7 +265,7 @@ export const SCHOOL_PHOTO_DECKS = Object.freeze({
   ]),
 });
 
-const SOURCE_TO_CALM_DECK = Object.freeze({
+const SOURCE_TO_DECK = Object.freeze({
   "school-morning-attendance.jpg": "attendance",
   "african-classroom-community.jpg": "classes",
   "school-report-cards.jpg": "results",
@@ -254,6 +281,8 @@ const SOURCE_TO_CALM_DECK = Object.freeze({
 });
 
 export const PHOTO_SHOWCASE_SELECTORS = [
+  ".sf-hero-media",
+  ".sf-cap-media",
   ".sf-auth-photo-frame",
   ".sf-portal-banner-media",
   ".sf-parent-hero-media",
@@ -277,8 +306,8 @@ export function stepSlideIndex(currentIndex, delta, total) {
 }
 
 /**
- * Resolves balanced showcase mode ("hero" auto-cycling vs "calm" interactive working strip)
- * and curated slide list based on container role & primary image path.
+ * Resolves showcase mode ("hero" vs "calm" strip), continuous passing-through
+ * autoplay configuration, and curated slide list based on container role & image path.
  */
 export function resolveShowcaseConfig({ className = "", explicitDeck = "", explicitMode = "", primarySrc = "" } = {}) {
   const cls = String(className || "");
@@ -288,7 +317,8 @@ export function resolveShowcaseConfig({ className = "", explicitDeck = "", expli
   let mode = explicitMode === "hero" || explicitMode === "calm" ? explicitMode : "";
 
   if (!deckKey) {
-    if (cls.includes("sf-auth-photo-frame--parent")) deckKey = "parent-auth";
+    if (cls.includes("sf-hero-media")) deckKey = "landing-hero";
+    else if (cls.includes("sf-auth-photo-frame--parent")) deckKey = "parent-auth";
     else if (cls.includes("sf-auth-photo-frame")) deckKey = "staff-auth";
     else if (cls.includes("sf-portal-banner-media")) deckKey = "staff-banner";
     else if (cls.includes("sf-parent-hero-media")) deckKey = "parent-hero";
@@ -296,11 +326,12 @@ export function resolveShowcaseConfig({ className = "", explicitDeck = "", expli
     else if (cls.includes("sf-apply-hero-photo")) deckKey = "apply-hero";
     else if (cls.includes("sf-fees-hero-photo") || cls.includes("sf-staff-fees-intro-media")) deckKey = "fees";
     else if (cls.includes("sf-public-link-thumb")) deckKey = "admissions";
-    else deckKey = SOURCE_TO_CALM_DECK[fileName] || "classes";
+    else deckKey = SOURCE_TO_DECK[fileName] || "classes";
   }
 
   if (!mode) {
     const isHero =
+      cls.includes("sf-hero-media") ||
       cls.includes("sf-auth-photo-frame") ||
       cls.includes("sf-portal-banner-media") ||
       cls.includes("sf-parent-hero-media") ||
@@ -320,8 +351,9 @@ export function resolveShowcaseConfig({ className = "", explicitDeck = "", expli
   return {
     deckKey,
     mode,
-    autoplay: mode === "hero",
-    intervalMs: mode === "hero" ? 6400 : 0,
+    autoplay: true,
+    transitionStyle: "glide",
+    intervalMs: mode === "hero" ? 4800 : 4200,
     slides,
   };
 }
@@ -340,9 +372,10 @@ function isContainerVisible(el) {
 
 const activeControllers = new WeakMap();
 const observedRootSet = new WeakSet();
+let globalShowcaseMountSeq = 0;
 
 /**
- * Mounts balanced photo showcase behavior onto a single photo container.
+ * Mounts continuous passing-through photo glide showcase onto a photo container.
  */
 export function mountPhotoShowcase(container) {
   if (!container || activeControllers.has(container)) return activeControllers.get(container) || null;
@@ -360,15 +393,21 @@ export function mountPhotoShowcase(container) {
 
   if (config.slides.length < 2) return null;
 
-  container.dataset.sfShowcaseInit = "1";
-  container.classList.add("sf-photo-showcase", `sf-photo-showcase--${config.mode}`);
-  if (config.mode === "hero") {
-    container.style.setProperty("--sf-showcase-duration", `${config.intervalMs}ms`);
-  }
+  const seqIndex = globalShowcaseMountSeq++;
+  const initialStaggerMs = (seqIndex % 4) * 900;
 
-  // Create stacked GPU-friendly stage right where primaryImg sits
+  container.dataset.sfShowcaseInit = "1";
+  container.classList.add(
+    "sf-photo-showcase",
+    `sf-photo-showcase--${config.mode}`,
+    "sf-photo-showcase--glide"
+  );
+  container.style.setProperty("--sf-showcase-duration", `${config.intervalMs}ms`);
+
+  // Create GPU-accelerated stage right where primaryImg sits
   const stage = document.createElement("div");
   stage.className = "sf-showcase-stage";
+  stage.title = "Click or swipe to cycle school photos";
   primaryImg.parentNode.insertBefore(stage, primaryImg);
 
   const slideEls = config.slides.map((slide, idx) => {
@@ -389,12 +428,12 @@ export function mountPhotoShowcase(container) {
     return img;
   });
 
-  // Caption sync for auth frames and campus banners that include <figcaption>
+  // Caption sync for hero, auth frames, and campus banners that include <figcaption>
   const figcaption = container.querySelector(":scope > figcaption");
   const capStrong = figcaption?.querySelector("strong") || null;
   const capSpan = figcaption?.querySelector("span") || null;
 
-  // Compact translucent interactive controls (dots + next/pause)
+  // Compact translucent interactive controls (prev, dots, next, pause/resume)
   const controls = document.createElement("div");
   controls.className = "sf-showcase-controls";
   controls.setAttribute("role", "group");
@@ -418,7 +457,8 @@ export function mountPhotoShowcase(container) {
     dot.setAttribute("aria-pressed", idx === 0 ? "true" : "false");
     dot.addEventListener("click", (e) => {
       e.stopPropagation();
-      goTo(idx, { userInitiated: true });
+      const dir = idx < activeIdx ? -1 : 1;
+      goTo(idx, { userInitiated: true, direction: dir });
     });
     dotsWrap.appendChild(dot);
     return dot;
@@ -432,32 +472,26 @@ export function mountPhotoShowcase(container) {
   nextBtn.innerHTML =
     '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>';
 
+  const pauseBtn = document.createElement("button");
+  pauseBtn.type = "button";
+  pauseBtn.className = "sf-showcase-icon-btn sf-showcase-pause-btn";
+  pauseBtn.setAttribute("aria-label", "Pause slideshow");
+  pauseBtn.setAttribute("aria-pressed", "false");
+  pauseBtn.title = "Pause slideshow";
+
   controls.appendChild(prevBtn);
   controls.appendChild(dotsWrap);
   controls.appendChild(nextBtn);
+  controls.appendChild(pauseBtn);
 
-  let pauseBtn = null;
-  let progressTrack = null;
-  let progressFill = null;
+  const progressTrack = document.createElement("div");
+  progressTrack.className = "sf-showcase-progress";
+  progressTrack.setAttribute("aria-hidden", "true");
+  const progressFill = document.createElement("span");
+  progressFill.className = "sf-showcase-progress-fill";
+  progressTrack.appendChild(progressFill);
 
-  if (config.autoplay) {
-    pauseBtn = document.createElement("button");
-    pauseBtn.type = "button";
-    pauseBtn.className = "sf-showcase-icon-btn sf-showcase-pause-btn";
-    pauseBtn.setAttribute("aria-label", "Pause slideshow");
-    pauseBtn.setAttribute("aria-pressed", "false");
-    pauseBtn.title = "Pause slideshow";
-    controls.appendChild(pauseBtn);
-
-    progressTrack = document.createElement("div");
-    progressTrack.className = "sf-showcase-progress";
-    progressTrack.setAttribute("aria-hidden", "true");
-    progressFill = document.createElement("span");
-    progressFill.className = "sf-showcase-progress-fill";
-    progressTrack.appendChild(progressFill);
-    container.appendChild(progressTrack);
-  }
-
+  container.appendChild(progressTrack);
   container.appendChild(controls);
 
   let activeIdx = 0;
@@ -465,9 +499,10 @@ export function mountPhotoShowcase(container) {
   let hoverPaused = false;
   let inViewport = true;
   let timerId = null;
+  let cleanupExitTimer = null;
+  let hasScheduledFirst = false;
 
   const updatePauseUi = () => {
-    if (!pauseBtn) return;
     const isPaused = userPaused || prefersReducedMotion();
     pauseBtn.setAttribute("aria-pressed", isPaused ? "true" : "false");
     pauseBtn.setAttribute("aria-label", isPaused ? "Resume slideshow" : "Pause slideshow");
@@ -478,25 +513,71 @@ export function mountPhotoShowcase(container) {
     container.classList.toggle("is-paused", isPaused || hoverPaused);
   };
 
-  const restartProgressBar = () => {
-    if (!progressFill) return;
+  const restartProgressBar = (durationMs = config.intervalMs) => {
+    container.style.setProperty("--sf-showcase-duration", `${durationMs}ms`);
     progressFill.classList.remove("is-running");
-    // Force reflow only on the tiny 2px progress fill when resetting cycle
     void progressFill.offsetWidth;
     if (config.autoplay && !userPaused && !hoverPaused && !prefersReducedMotion()) {
       progressFill.classList.add("is-running");
     }
   };
 
-  const goTo = (nextIndex, { userInitiated = false } = {}) => {
+  const goTo = (nextIndex, { userInitiated = false, direction = 1 } = {}) => {
     const target = stepSlideIndex(nextIndex, 0, slideEls.length);
     if (target === activeIdx) return;
 
+    const prevIdx = activeIdx;
+    const prevEl = slideEls[prevIdx];
+    const nextEl = slideEls[target];
+    const reduced = prefersReducedMotion();
+
+    if (cleanupExitTimer !== null) {
+      window.clearTimeout(cleanupExitTimer);
+      cleanupExitTimer = null;
+    }
+
+    // Clear stale transition markers on all slides
     slideEls.forEach((img, idx) => {
-      const active = idx === target;
-      img.classList.toggle("is-active", active);
-      img.setAttribute("aria-hidden", active ? "false" : "true");
+      if (idx !== prevIdx && idx !== target) {
+        img.classList.remove(
+          "is-active",
+          "is-entering-right",
+          "is-entering-left",
+          "is-exiting-left",
+          "is-exiting-right"
+        );
+        img.setAttribute("aria-hidden", "true");
+      }
     });
+
+    if (reduced) {
+      prevEl.classList.remove("is-active");
+      prevEl.setAttribute("aria-hidden", "true");
+      nextEl.classList.add("is-active");
+      nextEl.setAttribute("aria-hidden", "false");
+    } else {
+      const enterClass = direction >= 0 ? "is-entering-right" : "is-entering-left";
+      const exitClass = direction >= 0 ? "is-exiting-left" : "is-exiting-right";
+
+      // Stage incoming image off to the side without transition, then glide into viewport
+      nextEl.classList.remove("is-active", "is-exiting-left", "is-exiting-right", "is-entering-right", "is-entering-left");
+      nextEl.classList.add(enterClass);
+      nextEl.setAttribute("aria-hidden", "false");
+      void nextEl.offsetWidth;
+
+      prevEl.classList.remove("is-active", "is-entering-right", "is-entering-left");
+      prevEl.classList.add(exitClass);
+      prevEl.setAttribute("aria-hidden", "true");
+
+      nextEl.classList.remove(enterClass);
+      nextEl.classList.add("is-active");
+
+      cleanupExitTimer = window.setTimeout(() => {
+        prevEl.classList.remove("is-exiting-left", "is-exiting-right");
+        cleanupExitTimer = null;
+      }, 820);
+    }
+
     dotBtns.forEach((dot, idx) => {
       const active = idx === target;
       dot.classList.toggle("is-active", active);
@@ -510,13 +591,13 @@ export function mountPhotoShowcase(container) {
         if (capStrong && slideMeta.title) capStrong.textContent = slideMeta.title;
         if (capSpan && slideMeta.subtitle) capSpan.textContent = slideMeta.subtitle;
         figcaption.classList.remove("is-updating");
-      }, 140);
+      }, 150);
     }
 
     activeIdx = target;
     if (config.autoplay) {
       if (userInitiated) scheduleNext();
-      restartProgressBar();
+      restartProgressBar(config.intervalMs);
     }
   };
 
@@ -527,115 +608,145 @@ export function mountPhotoShowcase(container) {
     }
   };
 
-  const scheduleNext = () => {
+  const scheduleNext = (overrideDelayMs = null) => {
     clearTimer();
     if (!config.autoplay || userPaused || hoverPaused || !inViewport || prefersReducedMotion()) return;
+    const delay =
+      overrideDelayMs !== null
+        ? overrideDelayMs
+        : !hasScheduledFirst
+          ? config.intervalMs + initialStaggerMs
+          : config.intervalMs;
+    hasScheduledFirst = true;
     timerId = window.setTimeout(() => {
       if (!container.isConnected) {
         clearTimer();
         return;
       }
       if (isContainerVisible(container) && !userPaused && !hoverPaused && !prefersReducedMotion()) {
-        goTo(stepSlideIndex(activeIdx, 1, slideEls.length));
+        goTo(stepSlideIndex(activeIdx, 1, slideEls.length), { direction: 1 });
       }
-      scheduleNext();
-    }, config.intervalMs);
+      scheduleNext(config.intervalMs);
+    }, delay);
   };
 
   prevBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    goTo(stepSlideIndex(activeIdx, -1, slideEls.length), { userInitiated: true });
+    goTo(stepSlideIndex(activeIdx, -1, slideEls.length), { userInitiated: true, direction: -1 });
   });
 
   nextBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    goTo(stepSlideIndex(activeIdx, 1, slideEls.length), { userInitiated: true });
+    goTo(stepSlideIndex(activeIdx, 1, slideEls.length), { userInitiated: true, direction: 1 });
   });
 
-  // Calm strips also allow clicking directly on the image to flip cleanly to the next photo
-  if (config.mode === "calm") {
-    stage.title = "Click to preview next school photo";
-    stage.addEventListener("click", () => {
-      goTo(stepSlideIndex(activeIdx, 1, slideEls.length), { userInitiated: true });
-    });
-  }
+  // Click anywhere on the photo stage to smoothly glide to the next photo
+  stage.addEventListener("click", () => {
+    goTo(stepSlideIndex(activeIdx, 1, slideEls.length), { userInitiated: true, direction: 1 });
+  });
 
-  if (pauseBtn) {
-    pauseBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      userPaused = !userPaused;
-      updatePauseUi();
-      if (userPaused) {
-        clearTimer();
-        progressFill?.classList.remove("is-running");
-      } else {
-        scheduleNext();
-        restartProgressBar();
+  // Touch swipe support for mobile users
+  let touchStartX = null;
+  let touchStartY = null;
+  stage.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.touches.length !== 1) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+    },
+    { passive: true }
+  );
+  stage.addEventListener(
+    "touchend",
+    (e) => {
+      if (touchStartX === null || !e.changedTouches.length) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      touchStartX = null;
+      touchStartY = null;
+      if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        if (dx < 0) goTo(stepSlideIndex(activeIdx, 1, slideEls.length), { userInitiated: true, direction: 1 });
+        else goTo(stepSlideIndex(activeIdx, -1, slideEls.length), { userInitiated: true, direction: -1 });
       }
-    });
-  }
+    },
+    { passive: true }
+  );
 
-  if (config.autoplay) {
-    const onEnter = () => {
-      hoverPaused = true;
-      container.classList.add("is-paused");
-      clearTimer();
-    };
-    const onLeave = () => {
-      hoverPaused = false;
-      updatePauseUi();
-      if (!userPaused && !prefersReducedMotion()) {
-        scheduleNext();
-        restartProgressBar();
-      }
-    };
-    container.addEventListener("mouseenter", onEnter);
-    container.addEventListener("mouseleave", onLeave);
-    container.addEventListener("focusin", onEnter);
-    container.addEventListener("focusout", (e) => {
-      if (!container.contains(e.relatedTarget)) onLeave();
-    });
-
-    if (typeof IntersectionObserver !== "undefined") {
-      const io = new IntersectionObserver(
-        (entries) => {
-          const entry = entries[0];
-          inViewport = Boolean(entry?.isIntersecting);
-          if (inViewport) {
-            scheduleNext();
-            restartProgressBar();
-          } else {
-            clearTimer();
-            progressFill?.classList.remove("is-running");
-          }
-        },
-        { threshold: 0.15 }
-      );
-      io.observe(container);
-    }
-
-    document.addEventListener("visibilitychange", () => {
-      if (!container.isConnected) return;
-      if (document.visibilityState === "hidden") {
-        clearTimer();
-        progressFill?.classList.remove("is-running");
-      } else if (!userPaused && !hoverPaused && inViewport) {
-        scheduleNext();
-        restartProgressBar();
-      }
-    });
-
+  pauseBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    userPaused = !userPaused;
     updatePauseUi();
-    if (!prefersReducedMotion()) {
-      scheduleNext();
-      restartProgressBar();
+    if (userPaused) {
+      clearTimer();
+      progressFill.classList.remove("is-running");
+    } else {
+      scheduleNext(config.intervalMs);
+      restartProgressBar(config.intervalMs);
     }
+  });
+
+  const onEnter = () => {
+    hoverPaused = true;
+    container.classList.add("is-paused");
+    clearTimer();
+    progressFill.classList.remove("is-running");
+  };
+  const onLeave = () => {
+    hoverPaused = false;
+    updatePauseUi();
+    if (!userPaused && !prefersReducedMotion()) {
+      scheduleNext(config.intervalMs);
+      restartProgressBar(config.intervalMs);
+    }
+  };
+  container.addEventListener("mouseenter", onEnter);
+  container.addEventListener("mouseleave", onLeave);
+  container.addEventListener("focusin", onEnter);
+  container.addEventListener("focusout", (e) => {
+    if (!container.contains(e.relatedTarget)) onLeave();
+  });
+
+  if (typeof IntersectionObserver !== "undefined") {
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        inViewport = Boolean(entry?.isIntersecting);
+        if (inViewport) {
+          scheduleNext();
+          restartProgressBar(config.intervalMs);
+        } else {
+          clearTimer();
+          progressFill.classList.remove("is-running");
+        }
+      },
+      { threshold: 0.1 }
+    );
+    io.observe(container);
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!container.isConnected) return;
+    if (document.visibilityState === "hidden") {
+      clearTimer();
+      progressFill.classList.remove("is-running");
+    } else if (!userPaused && !hoverPaused && inViewport) {
+      scheduleNext(config.intervalMs);
+      restartProgressBar(config.intervalMs);
+    }
+  });
+
+  updatePauseUi();
+  if (!prefersReducedMotion()) {
+    const firstDelay = config.intervalMs + initialStaggerMs;
+    scheduleNext(firstDelay);
+    restartProgressBar(firstDelay);
   }
 
   const controller = {
     goTo,
-    next: () => goTo(stepSlideIndex(activeIdx, 1, slideEls.length), { userInitiated: true }),
-    prev: () => goTo(stepSlideIndex(activeIdx, -1, slideEls.length), { userInitiated: true }),
+    next: () => goTo(stepSlideIndex(activeIdx, 1, slideEls.length), { userInitiated: true, direction: 1 }),
+    prev: () => goTo(stepSlideIndex(activeIdx, -1, slideEls.length), { userInitiated: true, direction: -1 }),
     getMode: () => config.mode,
     getActiveIndex: () => activeIdx,
   };
@@ -644,8 +755,8 @@ export function mountPhotoShowcase(container) {
 }
 
 /**
- * Scans a root element for any eligible photo frames/banners/strips and mounts
- * balanced photo showcases. Safe to call repeatedly.
+ * Scans a root element for any eligible photo frames/banners/strips/cards and mounts
+ * passing-through animated photo showcases. Safe to call repeatedly.
  */
 export function scanPhotoShowcases(root = document) {
   if (!root || typeof root.querySelectorAll !== "function") return 0;
@@ -659,7 +770,7 @@ export function scanPhotoShowcases(root = document) {
 }
 
 /**
- * Initializes balanced photo showcases across the page and watches for
+ * Initializes passing-through photo showcases across the page and watches for
  * dynamically rendered portal banners (e.g., parent overview & fees heroes).
  */
 export function initPhotoShowcases(root = document) {

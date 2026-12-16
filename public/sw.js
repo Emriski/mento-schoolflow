@@ -1,4 +1,4 @@
-const CACHE_NAME = "schoolflow-shell-v18";
+const CACHE_NAME = "schoolflow-shell-v19";
 const PRECACHE_URLS = [
   "/",
   "/portal.html",
@@ -13,6 +13,7 @@ const PRECACHE_URLS = [
   "/apple-touch-icon.png",
   "/assets/schoolflow.css",
   "/assets/landing.css",
+  "/assets/landing.js",
   "/assets/portal.js",
   "/assets/parent.js",
   "/assets/apply.js"
@@ -45,6 +46,59 @@ self.addEventListener("activate", (event) => {
         )
       )
       .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("push", (event) => {
+  let payload = {
+    title: "SchoolFlow Attendance Alert",
+    body: "A new attendance update has been posted for your child.",
+    url: "/parent.html#attendance",
+    tag: "schoolflow-attendance-alert",
+  };
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === "object") {
+        payload = {
+          title: String(parsed.title || payload.title).slice(0, 120),
+          body: String(parsed.body || payload.body).slice(0, 360),
+          url: String(parsed.url || payload.url),
+          tag: String(parsed.tag || payload.tag),
+        };
+      }
+    } catch {
+      const txt = event.data.text();
+      if (txt) payload.body = String(txt).slice(0, 360);
+    }
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title, {
+      body: payload.body,
+      icon: "/pwa-192x192.png",
+      badge: "/pwa-192x192.png",
+      tag: payload.tag,
+      renotify: true,
+      data: { url: payload.url },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = String(event.notification?.data?.url || "/parent.html");
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.includes("/parent.html") && "focus" in client) {
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
   );
 });
 

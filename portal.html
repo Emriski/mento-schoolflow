@@ -1342,6 +1342,69 @@
         <div id="attendanceLastSessionBanner" class="message hidden" role="status" style="margin-bottom:12px"></div>
         <div id="registerList" class="sf-att-table-host"></div>
 
+        <section id="attendanceAutoNotifyPanel" class="sf-att-notify-card" aria-label="Automatic SMS and push notifications for absent students">
+          <div class="sf-att-notify-head">
+            <label class="sf-att-notify-switch" for="attAutoNotifyToggle">
+              <input id="attAutoNotifyToggle" type="checkbox">
+              <span class="sf-att-notify-slider" aria-hidden="true"></span>
+              <span class="sf-att-notify-title-wrap">
+                <strong>Auto-notify parents when students are marked absent</strong>
+                <span id="attAutoNotifyMeta" class="sf-att-notify-sub">Off · Turn on to automatically send SMS or push alerts from the daily register.</span>
+              </span>
+            </label>
+            <div class="sf-att-notify-actions">
+              <button type="button" id="attAutoNotifySendNowBtn" class="secondary btn-sm" title="Send SMS and/or push alerts right now for all students currently marked absent">Send absent alerts now</button>
+              <button type="button" id="attAutoNotifyAdvancedToggle" class="secondary btn-sm" aria-expanded="false" aria-controls="attAutoNotifyDrawer">Message &amp; log</button>
+            </div>
+          </div>
+
+          <div class="sf-att-notify-controls">
+            <div class="sf-att-notify-group" role="group" aria-label="Notification delivery channels">
+              <span class="sf-att-notify-label">Channels</span>
+              <label class="sf-att-notify-check" for="attAutoNotifySms">
+                <input id="attAutoNotifySms" type="checkbox" checked>
+                <span>SMS to guardian phone</span>
+              </label>
+              <label class="sf-att-notify-check" for="attAutoNotifyPush">
+                <input id="attAutoNotifyPush" type="checkbox" checked>
+                <span>Push notification to Parent Portal</span>
+              </label>
+            </div>
+
+            <label class="sf-att-notify-select-wrap" for="attAutoNotifyTrigger">
+              <span class="sf-att-notify-label">When to send</span>
+              <select id="attAutoNotifyTrigger" aria-label="When to send absent student notifications">
+                <option value="on_submit">When register is submitted (recommended)</option>
+                <option value="on_mark">Immediately when marked Absent</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="attAutoNotifyDrawer" class="sf-att-notify-drawer hidden">
+            <div class="sf-att-notify-tpl-block">
+              <div class="sf-att-notify-tpl-head">
+                <label for="attAutoNotifyTemplate">Absence alert message template</label>
+                <span class="sf-att-notify-tokens">Variables: {guardian} · {student} · {class} · {date} · {school}</span>
+              </div>
+              <textarea id="attAutoNotifyTemplate" rows="2" maxlength="320" placeholder="Dear {guardian}, {student} ({class}) was marked ABSENT on {date}. Please contact {school} if this is unexpected."></textarea>
+              <div class="sf-att-notify-tpl-foot">
+                <div id="attAutoNotifyPreview" class="sf-att-notify-preview"></div>
+                <button type="button" id="attAutoNotifySaveTplBtn" class="secondary btn-sm">Save template</button>
+              </div>
+            </div>
+
+            <div class="sf-att-notify-log-block">
+              <div class="sf-att-notify-log-head">
+                <strong>Delivery log for selected date</strong>
+                <span id="attAutoNotifyProviderInfo" class="sf-att-notify-sub"></span>
+              </div>
+              <div id="attAutoNotifyLogList" class="sf-att-notify-log-list">
+                <p class="muted" style="margin:0;font-size:13px">No SMS or push absence alerts dispatched for this date yet.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <div class="row-tight" style="justify-content:space-between;margin-top:16px;padding-top:14px;border-top:1px solid var(--sf-border)">
           <div id="registerSummary" class="status-meta">Choose a class to begin.</div>
           <button id="submitRegister" type="button">Submit attendance</button>

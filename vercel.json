@@ -15,6 +15,7 @@
     { "source": "/api/finance/discounts", "destination": "/api/roadmap?route=finance-discounts" },
     { "source": "/api/settings/admission-numbers", "destination": "/api/roadmap?route=admission-numbers-config" },
     { "source": "/api/admissions/register-student", "destination": "/api/roadmap?route=admissions-register-student" },
+    { "source": "/api/attendance/absent-alerts", "destination": "/api/roadmap?route=attendance-absent-alerts" },
     { "source": "/api/ai/academic", "destination": "/api/roadmap?route=ai-academic" }
   ],
   "headers": [

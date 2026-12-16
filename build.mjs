@@ -75,6 +75,9 @@ const bundles = [
 if (await fileExists("src/apply.js")) {
   bundles.push(build({ ...commonBuildOptions, entryPoints: ["src/apply.js"], outfile: "dist/assets/apply.js" }));
 }
+if (await fileExists("src/landing.js")) {
+  bundles.push(build({ ...commonBuildOptions, entryPoints: ["src/landing.js"], outfile: "dist/assets/landing.js" }));
+}
 await Promise.all(bundles);
 
 for (const file of ["index.html", "portal.html", "parent.html", "apply.html", "privacy.html", "terms.html"]) {

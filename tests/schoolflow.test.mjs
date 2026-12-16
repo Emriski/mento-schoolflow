@@ -116,6 +116,17 @@ import {
   stepSlideIndex,
 } from "../src/photo-showcase.js";
 import {
+  normalizeAbsentAlertSettings,
+  normalizePhoneToE164,
+  renderAbsentAlertMessage,
+  buildAbsentAlertDispatchSummary,
+} from "../src/attendance-alerts.js";
+import {
+  normalizeAlertPhoneToE164,
+  isSafePushEndpointUrl,
+  renderAbsentMessage,
+} from "../api/_lib/attendance-alerts.js";
+import {
   getDashboardShortcutsForRole,
   matchDashboardShortcutHotkey,
   renderDashboardShortcutBarHtml,
@@ -3491,13 +3502,14 @@ test("30. Balanced photo showcases resolve hero vs calm modes, reference existin
   assert.equal(staffBanner.mode, "hero");
   assert.equal(staffBanner.autoplay, true);
 
-  // Working module strips stay calm (no distracting autoplay while entering marks/fees)
+  // Working module strips & landing cards also glide continuously while in view
   const attStrip = resolveShowcaseConfig({
     className: "sf-section-photo-media",
     primarySrc: "/assets/school/school-morning-attendance.jpg",
   });
   assert.equal(attStrip.mode, "calm");
-  assert.equal(attStrip.autoplay, false);
+  assert.equal(attStrip.autoplay, true);
+  assert.equal(attStrip.transitionStyle, "glide");
   assert.equal(attStrip.deckKey, "attendance");
   assert.equal(attStrip.slides[0].src, "/assets/school/school-morning-attendance.jpg");
 
@@ -3506,24 +3518,48 @@ test("30. Balanced photo showcases resolve hero vs calm modes, reference existin
     primarySrc: "/assets/school/school-finance-office.jpg",
   });
   assert.equal(financeStrip.mode, "calm");
-  assert.equal(financeStrip.autoplay, false);
+  assert.equal(financeStrip.autoplay, true);
   assert.equal(financeStrip.deckKey, "finance");
 
+  const landingHero = resolveShowcaseConfig({
+    className: "sf-hero-media",
+    primarySrc: "/assets/school/school-campus-hero.jpg",
+  });
+  assert.equal(landingHero.mode, "hero");
+  assert.equal(landingHero.autoplay, true);
+  assert.equal(landingHero.deckKey, "landing-hero");
+
+  const landingCap = resolveShowcaseConfig({
+    className: "sf-cap-media",
+    primarySrc: "/assets/school/school-report-cards.jpg",
+  });
+  assert.equal(landingCap.autoplay, true);
+  assert.equal(landingCap.deckKey, "results");
+
+  assert.ok(PHOTO_SHOWCASE_SELECTORS.includes(".sf-hero-media"));
+  assert.ok(PHOTO_SHOWCASE_SELECTORS.includes(".sf-cap-media"));
   assert.ok(PHOTO_SHOWCASE_SELECTORS.includes(".sf-auth-photo-frame"));
   assert.ok(PHOTO_SHOWCASE_SELECTORS.includes(".sf-section-photo-media"));
   assert.ok(PHOTO_SHOWCASE_SELECTORS.includes(".sf-parent-hero-media"));
 
-  // Verify wiring in portal.js, parent.js, apply.js, and schoolflow.css
+  // Verify wiring in landing.js, index.html, portal.js, parent.js, apply.js, schoolflow.css, and landing.css
   const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
   const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
   const applyJs = fs.readFileSync(path.resolve("src/apply.js"), "utf8");
+  const landingJs = fs.readFileSync(path.resolve("src/landing.js"), "utf8");
+  const indexHtml = fs.readFileSync(path.resolve("index.html"), "utf8");
   const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  const landingCss = fs.readFileSync(path.resolve("src/landing.css"), "utf8");
 
   assert.ok(portalJs.includes("initPhotoShowcases()"), "portal.js must initialize photo showcases");
   assert.ok(parentJs.includes("initPhotoShowcases()"), "parent.js must initialize photo showcases");
   assert.ok(applyJs.includes("initPhotoShowcases()"), "apply.js must initialize photo showcases");
+  assert.ok(landingJs.includes("initPhotoShowcases()"), "landing.js must initialize photo showcases");
+  assert.ok(indexHtml.includes('/assets/landing.js'), "index.html must load landing.js for animated images");
   assert.ok(css.includes(".sf-photo-showcase--hero") && css.includes(".sf-photo-showcase--calm"), "schoolflow.css must style hero and calm photo showcases");
-  assert.ok(css.includes("@keyframes sfShowcaseProgress") && css.includes("prefers-reduced-motion"), "schoolflow.css must include hero progress animation and reduced-motion safeguards");
+  assert.ok(css.includes(".is-entering-right") && css.includes(".is-exiting-left"), "schoolflow.css must include passing-through directional glide transitions");
+  assert.ok(css.includes("@keyframes sfShowcaseProgress") && css.includes("@keyframes sfShowcaseDrift") && css.includes("prefers-reduced-motion"), "schoolflow.css must include glide drift, progress bar, and reduced-motion safeguards");
+  assert.ok(landingCss.includes(".sf-showcase-img.is-active") && landingCss.includes(".is-exiting-left"), "landing.css must style animated passing-through hero and capability images");
 });
 
 // ---------------------------------------------------------------------------
@@ -4240,6 +4276,175 @@ test("36. Weekly attendance trend chart includes smooth render animations and ho
   assert.ok(css.includes(".sf-tip-value.sf-tip-red"), "CSS must style red tooltip values for low attendance");
   assert.ok(css.includes(".sf-chart-tooltip.is-visible"), "CSS must animate tooltip visibility smoothly");
 });
+
+test("37. Weekly attendance trend interactive popover cards display exact daily check-in counts and absent student lists", async () => {
+  const {
+    buildWeeklyAttendanceTrend,
+    renderWeeklyAttendanceTrendHtml,
+    renderWeeklyAttendancePopoverHtml,
+  } = await import("../src/dashboard-widgets.js");
+
+  const refDate = new Date(2026, 11, 16);
+  const classes = [
+    { id: "cls_1", name: "JSS 1A" },
+    { id: "cls_2", name: "SS 2B" },
+  ];
+  const students = [
+    { id: "st_1", full_name: "Adaeze Okafor", student_code: "SF-001", class_id: "cls_1" },
+    { id: "st_2", full_name: "Bola <script>alert(1)</script> Adeyemi", student_code: "SF-002", class_id: "cls_1" },
+    { id: "st_3", full_name: "Chidi Nwosu", student_code: "SF-003", class_id: "cls_2" },
+    { id: "st_4", full_name: "Damilola Bello", student_code: "SF-004", class_id: "cls_2" },
+  ];
+  const sessions = [
+    { id: "sess_15", attendance_date: "2026-12-15", class_id: "cls_1" },
+    { id: "sess_16a", attendance_date: "2026-12-16", class_id: "cls_1" },
+    { id: "sess_16b", attendance_date: "2026-12-16", class_id: "cls_2" },
+  ];
+  const records = [
+    // Dec 15: all present (2/2 checked in, 0 absent)
+    { session_id: "sess_15", student_id: "st_1", status: "present" },
+    { session_id: "sess_15", student_id: "st_2", status: "present" },
+    // Dec 16: 1 present + 1 late = 2 checked in, 2 absent (st_2 in JSS 1A, st_4 in SS 2B)
+    { session_id: "sess_16a", student_id: "st_1", status: "present" },
+    { session_id: "sess_16a", student_id: "st_2", status: "absent" },
+    { session_id: "sess_16b", student_id: "st_3", status: "late" },
+    { session_id: "sess_16b", student_id: "st_4", status: "absent" },
+  ];
+
+  const trend = buildWeeklyAttendanceTrend(sessions, records, {
+    referenceDate: refDate,
+    students,
+    classes,
+  });
+
+  const dec15 = trend.days.find((d) => d.date === "2026-12-15");
+  const dec16 = trend.days.find((d) => d.date === "2026-12-16");
+  const dec14 = trend.days.find((d) => d.date === "2026-12-14");
+
+  assert.equal(dec15.checkedIn, 2);
+  assert.equal(dec15.absent, 0);
+  assert.equal(dec15.absentStudents.length, 0);
+
+  assert.equal(dec16.checkedIn, 2);
+  assert.equal(dec16.present, 1);
+  assert.equal(dec16.late, 1);
+  assert.equal(dec16.absent, 2);
+  assert.equal(dec16.absentStudents.length, 2);
+  assert.equal(dec16.absentStudents[0].className, "JSS 1A");
+  assert.equal(dec16.absentStudents[1].fullName, "Damilola Bello");
+  assert.equal(dec16.absentStudents[1].className, "SS 2B");
+
+  // 1. Popover card for day with absences renders exact check-in counts, escaped absent list & register action
+  const popDec16 = renderWeeklyAttendancePopoverHtml(dec16, { benchmarkPct: 90, isPinned: true });
+  assert.ok(popDec16.includes("50.0%"), "Popover must display exact presence percentage");
+  assert.ok(popDec16.includes("Checked in") && popDec16.includes(">2<small>/4</small>"), "Popover must show exact checked-in count (2/4)");
+  assert.ok(popDec16.includes("Damilola Bello") && popDec16.includes("SS 2B · SF-004"), "Popover must list absent students with class and code");
+  assert.ok(!popDec16.includes("<script>"), "Popover must HTML-escape student names to prevent XSS");
+  assert.ok(popDec16.includes('data-wk-open-date="2026-12-16"'), "Popover must link directly to that date's register");
+
+  // 2. Popover card for 100% day displays calm 0-absence confirmation
+  const popDec15 = renderWeeklyAttendancePopoverHtml(dec15, { benchmarkPct: 90 });
+  assert.ok(popDec15.includes("0 absences"), "100% day popover must confirm zero absences");
+
+  // 3. Popover card for unrecorded day displays clean empty state
+  const popDec14 = renderWeeklyAttendancePopoverHtml(dec14, { benchmarkPct: 90 });
+  assert.ok(popDec14.includes("Not recorded") && popDec14.includes('data-wk-open-date="2026-12-14"'));
+
+  // 4. Chart SVG includes indexed hover dots, popover dialog host, and portal wiring
+  const chartHtml = renderWeeklyAttendanceTrendHtml(trend);
+  assert.ok(chartHtml.includes('class="sf-wk-popover hidden"'), "Weekly chart must include interactive popover dialog container");
+  assert.ok(chartHtml.includes("sf-wk-dot-ring") && chartHtml.includes("data-wk-hit-idx="), "Chart must expose smooth hover dot rings and column hit indexes");
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(portalJs.includes("bindWeeklyAttendancePopovers"), "src/portal.js must bind interactive weekly attendance popovers");
+
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.ok(css.includes(".sf-wk-popover.is-open") && css.includes(".sf-wk-pop-absent-list"), "CSS must style interactive popover cards and absent student lists");
+});
+
+// ---------------------------------------------------------------------------
+// 38. Automated Absent-Student Parent SMS & Push Notifications
+// ---------------------------------------------------------------------------
+test("38. Automated absent-student SMS & push alerts normalize numbers, render templates, validate push URLs, and wire portal/parent/SW/server", () => {
+  // 1. E.164 phone normalization (Nigerian local + international)
+  assert.equal(normalizePhoneToE164("0803 123 4567"), "+2348031234567");
+  assert.equal(normalizePhoneToE164("8031234567"), "+2348031234567");
+  assert.equal(normalizePhoneToE164("+44 7700 900123"), "+447700900123");
+  assert.equal(normalizePhoneToE164("123"), "");
+  assert.equal(normalizeAlertPhoneToE164("0809-555-0199"), "+2348095550199");
+
+  // 2. Settings normalization
+  const norm = normalizeAbsentAlertSettings({
+    enabled: true,
+    smsEnabled: true,
+    pushEnabled: false,
+    triggerMode: "on_mark",
+    messageTemplate: "Notice: {student} in {class} absent on {date} ({school})",
+  });
+  assert.equal(norm.enabled, true);
+  assert.equal(norm.smsEnabled, true);
+  assert.equal(norm.pushEnabled, false);
+  assert.equal(norm.triggerMode, "on_mark");
+
+  const fallbackTrigger = normalizeAbsentAlertSettings({ triggerMode: "invalid" });
+  assert.equal(fallbackTrigger.triggerMode, "on_submit");
+
+  // 3. Template rendering
+  const rendered = renderAbsentAlertMessage(norm.messageTemplate, {
+    guardianName: "Mrs. Adeyemi",
+    studentName: "Tunde Adeyemi",
+    className: "JSS 2A",
+    date: "2026-12-16",
+    schoolName: "Greenfield Academy",
+  });
+  assert.equal(rendered, "Notice: Tunde Adeyemi in JSS 2A absent on 2026-12-16 (Greenfield Academy)");
+  const serverRendered = renderAbsentMessage("", {
+    guardianName: "Mr. Okafor",
+    studentName: "Chidi Okafor",
+    className: "SS 1",
+    date: "2026-12-16",
+    schoolName: "Unity College",
+  });
+  assert.ok(serverRendered.includes("Mr. Okafor") && serverRendered.includes("Chidi Okafor") && serverRendered.includes("ABSENT"));
+
+  // 4. Dispatch summary text
+  const summaryTxt = buildAbsentAlertDispatchSummary({
+    smsSent: 2,
+    pushDelivered: 3,
+    smsSkippedNoPhone: 1,
+  });
+  assert.ok(summaryTxt.includes("2 SMS sent") && summaryTxt.includes("3 push alerts delivered") && summaryTxt.includes("1 missing phone"));
+
+  // 5. SSRF-safe push endpoint validation
+  assert.equal(isSafePushEndpointUrl("https://fcm.googleapis.com/fcm/send/abc123"), true);
+  assert.equal(isSafePushEndpointUrl("http://fcm.googleapis.com/fcm/send/abc"), false);
+  assert.equal(isSafePushEndpointUrl("https://127.0.0.1/push"), false);
+  assert.equal(isSafePushEndpointUrl("https://169.254.169.254/latest/meta-data"), false);
+  assert.equal(isSafePushEndpointUrl("https://10.0.0.5/push"), false);
+  assert.equal(isSafePushEndpointUrl("https://localhost/push"), false);
+
+  // 6. Wiring checks across portal.html, portal.js, parent.js, sw.js, server.mjs, roadmap.js, vercel.json, and .env.example
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
+  const swJs = fs.readFileSync(path.resolve("public/sw.js"), "utf8");
+  const serverJs = fs.readFileSync(path.resolve("server.mjs"), "utf8");
+  const roadmapJs = fs.readFileSync(path.resolve("api/roadmap.js"), "utf8");
+  const vercelJson = fs.readFileSync(path.resolve("vercel.json"), "utf8");
+  const envExample = fs.readFileSync(path.resolve(".env.example"), "utf8");
+
+  assert.ok(portalHtml.includes('id="attendanceAutoNotifyPanel"') && portalHtml.includes('id="attAutoNotifyToggle"'));
+  assert.ok(portalHtml.includes('id="attAutoNotifySms"') && portalHtml.includes('id="attAutoNotifyPush"'));
+  assert.ok(portalHtml.includes('id="attAutoNotifyTrigger"') && portalHtml.includes('id="attAutoNotifySendNowBtn"'));
+  assert.ok(portalJs.includes("maybeAutoDispatchAbsentAlerts") && portalJs.includes("/api/attendance/absent-alerts"));
+  assert.ok(parentJs.includes("toggleParentPushAlerts") && parentJs.includes("showParentPushNotification"));
+  assert.ok(swJs.includes('addEventListener("push"') && swJs.includes('addEventListener("notificationclick"'));
+  assert.ok(serverJs.includes("/api/attendance/absent-alerts") && roadmapJs.includes("attendance-absent-alerts"));
+  assert.ok(vercelJson.includes("/api/attendance/absent-alerts"));
+  assert.ok(envExample.includes("TERMII_API_KEY=") && envExample.includes("VAPID_PUBLIC_KEY="));
+});
+
+
 
 
 

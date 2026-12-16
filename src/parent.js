@@ -97,6 +97,8 @@ setMapsAuthTokenProvider(getSessionAccessToken);
 let featureFlags={aiChat:false,aiChatReady:false,aiTranscribe:false,maps:false};
 const $=id=>document.getElementById(id);let user=null,children=[],results=[],affectiveRatings=[],fees=[],feePayments=[],feeProofs=[],attendance=[],timetables=[],homework=[],homeworkSubmissions=[],gradeWeightings=[],parentGradingScale=normalizeGradingScale(DEFAULT_GRADING_SCALE),academicsStorageMode='supabase',parentMeetings=[],parentMeetingsStorage='supabase',parentAnnouncements=[],parentAnnouncementsFilter='active',selectedChildId='all',classNameById=new Map(),schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],parentConversationsCache=[],pendingChatMessageId=null,recoveryMode=false,activeProofFeeId=null,pendingPaymentBreakdown=null;
 let parentSchools=[],preferredParentSchoolId=null,parentSchoolCurrency={code:'NGN',symbol:'₦'};
+let parentPushSubscribed=false,parentPushVapidKey='',parentPushAlertsCache=[],parentPushPollTimer=null;
+const parentShownPushAlertIds=new Set();
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=v=>formatCurrency(v,parentSchoolCurrency);
 function message(t,type='',toastOpts={}){
@@ -253,10 +255,138 @@ function subscribeParentAttendanceRealtime(){
    const oldId=payload.old?.id;
    const matchesChild=(newSid&&linkedIds.has(newSid))||(oldSid&&linkedIds.has(oldSid))||(oldId&&attendance.some(r=>r.id===oldId));
    if(matchesChild||payload.eventType==='DELETE'){
+    if(newSid&&linkedIds.has(newSid)&&payload.new?.status==='absent'){
+     const child=children.find(c=>c.id===newSid);
+     const cls=child?childClassLabel(child):'';
+     const alertKey='rt-'+String(payload.new?.id||newSid)+'-'+String(payload.new?.marked_at||'');
+     showParentPushNotification({
+      id:alertKey,
+      title:'Absence Alert · '+(child?.full_name||'Your child'),
+      body:(child?.full_name||'Your child')+(cls?' ('+cls+')':'')+' was marked ABSENT in today\'s attendance register.',
+     });
+     loadParentPushFeed().catch(()=>{});
+    }
     refreshParentAttendance().catch(()=>{});
    }
   }
  ).subscribe();
+}
+
+function urlBase64ToUint8Array(base64String){
+ const padding='='.repeat((4-(base64String.length%4))%4);
+ const base64=(base64String+padding).replace(/-/g,'+').replace(/_/g,'/');
+ const rawData=window.atob(base64);
+ const outputArray=new Uint8Array(rawData.length);
+ for(let i=0;i<rawData.length;i++)outputArray[i]=rawData.charCodeAt(i);
+ return outputArray;
+}
+
+async function showParentPushNotification({id,title,body}){
+ if(id&&parentShownPushAlertIds.has(id))return;
+ if(id)parentShownPushAlertIds.add(id);
+ showToast(body,{type:'warning',title:title||'Absence Alert',key:'parent-absence-push'});
+ if(!parentPushSubscribed)return;
+ if(typeof window==='undefined'||typeof Notification==='undefined'||Notification.permission!=='granted')return;
+ try{
+  if('serviceWorker' in navigator){
+   const reg=await navigator.serviceWorker.ready;
+   if(reg&&typeof reg.showNotification==='function'){
+    await reg.showNotification(title||'SchoolFlow Absence Alert',{
+     body:body||'A new attendance update has been recorded.',
+     icon:'/pwa-192x192.png',
+     badge:'/pwa-192x192.png',
+     tag:id||'schoolflow-absence-alert',
+     renotify:true,
+     data:{url:'/parent.html#attendance'},
+    });
+    return;
+   }
+  }
+  new Notification(title||'SchoolFlow Absence Alert',{body,icon:'/pwa-192x192.png'});
+ }catch(_err){
+  // In-app toast already shown
+ }
+}
+
+async function loadParentPushFeed(){
+ const token=await getSessionAccessToken().catch(()=>'');
+ if(!token||!schoolId)return;
+ try{
+  const res=await fetch('/api/attendance/absent-alerts?feed=parent',{
+   headers:{Authorization:'Bearer '+token,'x-schoolflow-school-id':schoolId}
+  });
+  const json=await res.json().catch(()=>({}));
+  if(!res.ok||!json?.ok)return;
+  parentPushSubscribed=Boolean(json.pushSubscribed)||(typeof Notification!=='undefined'&&Notification.permission==='granted'&&localStorage.getItem('schoolflow-parent-push:'+schoolId)==='1');
+  parentPushVapidKey=String(json.vapidPublicKey||'');
+  parentPushAlertsCache=Array.isArray(json.alerts)?json.alerts:[];
+  for(const item of parentPushAlertsCache){
+   if(!item.acknowledgedAt&&item.id){
+    await showParentPushNotification({id:item.id,title:item.title,body:item.body});
+    fetch('/api/attendance/absent-alerts',{
+     method:'POST',
+     headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'x-schoolflow-school-id':schoolId},
+     body:JSON.stringify({action:'ack_parent_alert',alertId:item.id})
+    }).catch(()=>{});
+   }
+  }
+ }catch(_err){
+  // Ignore transient network errors
+ }
+}
+
+async function toggleParentPushAlerts(){
+ if(typeof window==='undefined'||typeof Notification==='undefined'){
+  showToast('Push notifications are not supported in this browser.',{type:'warning',title:'Not supported'});
+  return;
+ }
+ const token=await getSessionAccessToken().catch(()=>'');
+ if(!token||!schoolId)return;
+ if(parentPushSubscribed){
+  parentPushSubscribed=false;
+  try{localStorage.removeItem('schoolflow-parent-push:'+schoolId)}catch{}
+  await fetch('/api/attendance/absent-alerts',{
+   method:'POST',
+   headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'x-schoolflow-school-id':schoolId},
+   body:JSON.stringify({action:'unregister_push'})
+  }).catch(()=>{});
+  showToast('Browser push alerts for absences turned off.',{type:'info',title:'Push alerts off'});
+  render();
+  return;
+ }
+ let perm=Notification.permission;
+ if(perm==='default'){
+  perm=await Notification.requestPermission().catch(()=>'denied');
+ }
+ if(perm!=='granted'){
+  showToast('Notification permission was blocked. Allow notifications in your browser settings to receive instant absence alerts.',{type:'warning',title:'Permission needed'});
+  return;
+ }
+ let pushSubJson=null;
+ if(parentPushVapidKey&&'serviceWorker' in navigator&&'PushManager' in window){
+  try{
+   const reg=await navigator.serviceWorker.ready;
+   const existing=await reg.pushManager.getSubscription();
+   const sub=existing||await reg.pushManager.subscribe({
+    userVisibleOnly:true,
+    applicationServerKey:urlBase64ToUint8Array(parentPushVapidKey),
+   });
+   pushSubJson=sub?.toJSON?sub.toJSON():null;
+  }catch(_err){
+   // Fallback to ServiceWorker showNotification channel
+  }
+ }
+ const res=await fetch('/api/attendance/absent-alerts',{
+  method:'POST',
+  headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'x-schoolflow-school-id':schoolId},
+  body:JSON.stringify({action:'register_push',permission:perm,subscription:pushSubJson})
+ });
+ if(res.ok){
+  parentPushSubscribed=true;
+  try{localStorage.setItem('schoolflow-parent-push:'+schoolId,'1')}catch{}
+  showToast('Instant absence push alerts are now enabled on this device.',{type:'success',title:'Push alerts enabled'});
+  render();
+ }
 }
 async function applyParentFeatureFlags(){
  featureFlags=await fetchFeatureFlags();
@@ -373,8 +503,13 @@ async function load(){
  await Promise.all([loadParentFeeProofs().catch(()=>{}),loadParentAcademics().catch(()=>{}),loadParentMeetings().catch(()=>{}),loadParentAnnouncements().catch(()=>{}),parentAnnouncementTicker.refresh().catch(()=>{})]);
  prepareParentBookForm();
  await loadConversations().catch(()=>{});
+ await loadParentPushFeed().catch(()=>{});
  render();
  subscribeParentAttendanceRealtime();
+ if(parentPushPollTimer)clearInterval(parentPushPollTimer);
+ parentPushPollTimer=setInterval(()=>{
+  if(document.visibilityState==='visible'&&schoolId&&user)loadParentPushFeed().catch(()=>{});
+ },45000);
 }
 async function loadParentAnnouncements(){
  const token=await getSessionAccessToken();
@@ -1324,7 +1459,7 @@ function renderParentDashboard(){
   +'</article>'
 
   +'<article class="sf-dash-card">'
-  +'<div class="sf-dash-card-head"><div><h3>Attendance alerts</h3><p class="sf-meta-line">Recent absences, late arrivals, or attendance below 90%.</p></div><button type="button" class="secondary btn-sm" data-jump-tab="attendance">Attendance</button></div>'
+  +'<div class="sf-dash-card-head"><div><h3>Attendance alerts</h3><p class="sf-meta-line">Recent absences, late arrivals, or attendance below 90%.</p></div><div class="row-tight" style="gap:6px;flex-wrap:wrap"><button type="button" class="secondary btn-sm" data-toggle-parent-push="1">'+(parentPushSubscribed?'Push alerts: On':'Enable push alerts')+'</button><button type="button" class="secondary btn-sm" data-jump-tab="attendance">Attendance</button></div></div>'
   +(attendanceAlerts.length
    ?('<div class="sf-dash-list">'+attendanceAlerts.map(al=>'<div class="sf-dash-list-row"><div><strong>'+esc(al.title)+'</strong><span>'+esc(al.detail)+'</span></div><div class="sf-dash-list-end"><span class="fee-status fee-'+(al.severity==='urgent'?'unpaid':'part_payment')+'">'+esc(al.date||'Alert')+'</span></div></div>').join('')+'</div>')
    :'<p class="muted" style="font-size:13px;margin:0">'+(scopedAttendance.length?'Great news — no attendance alerts across your recorded school days.':'Attendance alerts will appear here automatically once teachers submit roll call.')+'</p>')
@@ -1370,6 +1505,11 @@ function renderParentDashboard(){
   +'</div>';
 }
 $('overview')?.addEventListener('click',e=>{
+ const pushBtn=e.target.closest('[data-toggle-parent-push]');
+ if(pushBtn){
+  toggleParentPushAlerts().catch(err=>showToast(err?.message||'Could not update push alert setting.',{type:'error'}));
+  return;
+ }
  const focusOnly=e.target.closest('[data-focus-only]');
  if(focusOnly){
   selectedChildId=focusOnly.dataset.focusOnly||'all';

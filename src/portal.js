@@ -49,6 +49,10 @@ import {
  downloadFeePaymentReceiptPdf,
  downloadFeePaymentsPdf,
 } from "./finance-pdf-export.js";
+import {
+ buildSubscriptionInvoiceModel,
+ downloadSubscriptionInvoicePdf,
+} from "./subscription-invoice-pdf.js";
 import { mountFinanceCollectionChart } from "./finance-collection-chart.jsx";
 import { calculateFeeDiscount, getDiscountTypeLabel } from "./finance-discount-utils.js";
 import {
@@ -170,6 +174,10 @@ import {
 import {
  buildAttendanceSeries,
  renderAttendanceOverviewChartHtml,
+ resolveWeeklyTrendDateRange,
+ shiftWeeklyTrendDateRange,
+ buildWeeklyAttendanceTrend,
+ renderWeeklyAttendanceTrendHtml,
  buildPerformanceBarSeries,
  renderPerformanceBarChartHtml,
  buildFeesDonutSummary,
@@ -283,7 +291,7 @@ function msg(text,type='',toastOpts={}){
   showToast(text,{type:type||'info',...(toastOpts||{})});
  }
 }
-function workspaceLoadFailed(error){lastWorkspaceError=error?.message||String(error);show('authView');msg('Your sign-in is still active, but SchoolFlow could not finish loading your workspace. '+lastWorkspaceError+' You can retry without signing in again.','error');$('retryWorkspaceBtn').classList.remove('hidden');$('sessionDebugBtn')?.classList.toggle('hidden',!(user&&(profile?.role==='admin'||hasDebugQueryFlag())))}
+function workspaceLoadFailed(error){lastWorkspaceError=error?.message||String(error);show('authView');msg('Your sign-in is still active, but SchoolFlow could not finish loading your workspace. '+lastWorkspaceError+' You can retry without signing in again.','error');$('retryWorkspaceBtn').classList.remove('hidden');$('sessionDebugBtn')?.classList.toggle('hidden',!(user&&(Boolean(billingState?.isPlatformOwner)||hasDebugQueryFlag())))}
 $('retryWorkspaceBtn').addEventListener('click',async()=>{const b=$('retryWorkspaceBtn');b.disabled=true;b.textContent='Retrying…';try{let activeSession=null;const {data:{session},error}=await db.auth.getSession();if(error)throw error;if(!session)throw new Error('Your session has expired. Please sign in again.');activeSession=session;user=session.user;await loadProfile(activeSession);b.classList.add('hidden');b.textContent='Retry loading workspace';}catch(error){workspaceLoadFailed(error)}finally{b.disabled=false}});
 function clearMsg(){$('message').classList.add('hidden')}
 function busy(form,on){form.querySelectorAll('button').forEach(b=>b.disabled=on)}
@@ -495,6 +503,14 @@ function syncStaffSignUpMode(mode){
 document.querySelectorAll('[data-signup-mode]').forEach(btn=>{
  btn.addEventListener('click',()=>syncStaffSignUpMode(btn.dataset.signupMode));
 });
+try{
+ const initAuthParams=new URLSearchParams(window.location.search);
+ if(initAuthParams.get('mode')==='signup'){
+  setStaffAuthTab('signup');
+  const requestedRole=initAuthParams.get('role')==='invite'?'invite':'admin';
+  syncStaffSignUpMode(requestedRole);
+ }
+}catch(_){}
 
 function updatePasswordStrengthMeter(inputEl,meterEl){
  if(!inputEl||!meterEl)return;
@@ -546,7 +562,7 @@ function show(view){
  $('topSearchWrap')?.classList.toggle('hidden',!inApp);
  $('quickAddBtn')?.classList.toggle('hidden',!inApp);
  $('schoolBrandBtn')?.classList.toggle('hidden',!(inApp&&['admin','head_teacher'].includes(profile?.role)));
- $('sessionDebugBtn')?.classList.toggle('hidden',!(signedIn&&(profile?.role==='admin'||hasDebugQueryFlag())));
+ $('sessionDebugBtn')?.classList.toggle('hidden',!(signedIn&&(Boolean(billingState?.isPlatformOwner)||hasDebugQueryFlag())));
  $('topNotificationsBtn')?.classList.toggle('hidden',!inApp);
  $('topMessagesBtn')?.classList.toggle('hidden',!inApp);
  $('topUserProfile')?.classList.toggle('hidden',!signedIn);
@@ -776,6 +792,14 @@ const overviewState={
  userSelectedTerm:false,
  calYear:new Date().getFullYear(),
  calMonth:new Date().getMonth(),
+ weeklyPreset:'last_7d',
+ weeklyStartDate:'',
+ weeklyEndDate:'',
+ weeklyRangeLabel:'Last 7 days',
+ weeklyOverviewFromIso:'',
+ weeklyLoadedRangeKey:'',
+ weeklyExtraSessions:[],
+ weeklyExtraRecords:[],
  loaded:false
 };
 
@@ -819,6 +843,14 @@ function resetWorkspaceState(){
  overviewState.linkedParentCount=null;
  overviewState.perfClassId='';
  overviewState.userSelectedTerm=false;
+ overviewState.weeklyPreset='last_7d';
+ overviewState.weeklyStartDate='';
+ overviewState.weeklyEndDate='';
+ overviewState.weeklyRangeLabel='Last 7 days';
+ overviewState.weeklyOverviewFromIso='';
+ overviewState.weeklyLoadedRangeKey='';
+ overviewState.weeklyExtraSessions=[];
+ overviewState.weeklyExtraRecords=[];
  overviewState.loaded=false;
  if(typeof analyticsCentre!=='undefined')analyticsCentre.clearAll();
  if($('topNotificationCount'))$('topNotificationCount').classList.add('hidden');
@@ -876,6 +908,10 @@ $('overviewYearSelect')?.addEventListener('change',async()=>{
  overviewState.userSelectedTerm=true;
  const y=$('overviewYearSelect').value;
  if($('resultYear'))$('resultYear').value=y;
+ if(['term_1','term_2','term_3'].includes(overviewState.weeklyPreset)){
+  const termRange=resolveWeeklyTrendDateRange(overviewState.weeklyPreset,{academicYear:y});
+  applyWeeklyTrendRange(termRange,{skipRender:true});
+ }
  renderWorkspaceOverview();
  loadOverviewAnalytics().catch(()=>{});
 });
@@ -889,6 +925,109 @@ $('attendancePeriodSelect')?.addEventListener('change',e=>{
  overviewState.periodDays=Number(e.target.value)||14;
  renderWorkspaceOverview();
 });
+
+function getActiveWeeklyTrendRange(){
+ const ay=$('overviewYearSelect')?.value||currentAcademicYear();
+ return resolveWeeklyTrendDateRange(overviewState.weeklyPreset||'last_7d',{
+  startDate:overviewState.weeklyStartDate,
+  endDate:overviewState.weeklyEndDate,
+  academicYear:ay
+ });
+}
+
+function syncWeeklyTrendFilterControls(resolved){
+ const now=new Date();
+ const todayIso=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
+ const presetSel=$('weeklyTrendPreset');
+ const startInput=$('weeklyTrendStartDate');
+ const endInput=$('weeklyTrendEndDate');
+ const nextBtn=$('weeklyTrendNextBtn');
+ const resetBtn=$('weeklyTrendResetBtn');
+ if(presetSel&&presetSel.value!==resolved.preset)presetSel.value=resolved.preset;
+ if(startInput&&startInput.value!==resolved.startDate)startInput.value=resolved.startDate;
+ if(endInput&&endInput.value!==resolved.endDate)endInput.value=resolved.endDate;
+ if(nextBtn)nextBtn.disabled=Boolean(resolved.invalidRange||!resolved.endDate||resolved.endDate>=todayIso);
+ if(resetBtn)resetBtn.classList.toggle('hidden',Boolean(resolved.isDefault));
+}
+
+async function ensureWeeklyTrendHistoricalData(startIso,endIso,prevStartIso){
+ if(!profile?.school_id||!startIso||!endIso)return;
+ const neededFrom=prevStartIso&&prevStartIso<startIso?prevStartIso:startIso;
+ const overviewFloor=overviewState.weeklyOverviewFromIso;
+ if(overviewFloor&&neededFrom>=overviewFloor)return;
+ const rangeKey=profile.school_id+'|'+neededFrom+'|'+endIso;
+ if(overviewState.weeklyLoadedRangeKey===rangeKey)return;
+ const activeSchoolId=profile.school_id;
+ try{
+  const {data:extraSess,error:sessErr}=await db
+   .from('attendance_sessions')
+   .select('id,attendance_date,class_id,status,submitted_at,classes(name)')
+   .eq('school_id',activeSchoolId)
+   .gte('attendance_date',neededFrom)
+   .lte('attendance_date',endIso)
+   .order('attendance_date',{ascending:false})
+   .limit(800);
+  if(sessErr||!profile||profile.school_id!==activeSchoolId)return;
+  const sessionsList=extraSess||[];
+  let recordsList=[];
+  const sessIds=sessionsList.map(s=>s.id).filter(Boolean);
+  if(sessIds.length){
+   const recRes=await fetchByChunkedIn(db,'attendance_records','session_id,student_id,status,marked_at','session_id',sessIds);
+   if(!profile||profile.school_id!==activeSchoolId)return;
+   recordsList=recRes.rows||[];
+  }
+  overviewState.weeklyExtraSessions=sessionsList;
+  overviewState.weeklyExtraRecords=recordsList;
+  overviewState.weeklyLoadedRangeKey=rangeKey;
+  if(activeTab==='overview')renderOverviewChartAndCalendar();
+ }catch(_){}
+}
+
+function applyWeeklyTrendRange(resolved,{skipRender=false}={}){
+ overviewState.weeklyPreset=resolved.preset;
+ overviewState.weeklyStartDate=resolved.startDate;
+ overviewState.weeklyEndDate=resolved.endDate;
+ overviewState.weeklyRangeLabel=resolved.rangeLabel;
+ syncWeeklyTrendFilterControls(resolved);
+ if(!skipRender){
+  renderOverviewChartAndCalendar();
+ }
+}
+
+$('weeklyTrendPreset')?.addEventListener('change',e=>{
+ const preset=e.target.value||'last_7d';
+ const ay=$('overviewYearSelect')?.value||currentAcademicYear();
+ const resolved=resolveWeeklyTrendDateRange(preset,{
+  startDate:$('weeklyTrendStartDate')?.value||overviewState.weeklyStartDate,
+  endDate:$('weeklyTrendEndDate')?.value||overviewState.weeklyEndDate,
+  academicYear:ay
+ });
+ applyWeeklyTrendRange(resolved);
+});
+$('weeklyTrendStartDate')?.addEventListener('change',()=>{
+ const startVal=$('weeklyTrendStartDate')?.value||'';
+ const endVal=$('weeklyTrendEndDate')?.value||overviewState.weeklyEndDate||startVal;
+ const resolved=resolveWeeklyTrendDateRange('custom',{startDate:startVal,endDate:endVal});
+ applyWeeklyTrendRange(resolved);
+});
+$('weeklyTrendEndDate')?.addEventListener('change',()=>{
+ const endVal=$('weeklyTrendEndDate')?.value||'';
+ const startVal=$('weeklyTrendStartDate')?.value||overviewState.weeklyStartDate||endVal;
+ const resolved=resolveWeeklyTrendDateRange('custom',{startDate:startVal,endDate:endVal});
+ applyWeeklyTrendRange(resolved);
+});
+$('weeklyTrendPrevBtn')?.addEventListener('click',()=>{
+ const cur=getActiveWeeklyTrendRange();
+ applyWeeklyTrendRange(shiftWeeklyTrendDateRange(cur.startDate,cur.endDate,-1));
+});
+$('weeklyTrendNextBtn')?.addEventListener('click',()=>{
+ const cur=getActiveWeeklyTrendRange();
+ applyWeeklyTrendRange(shiftWeeklyTrendDateRange(cur.startDate,cur.endDate,1));
+});
+$('weeklyTrendResetBtn')?.addEventListener('click',()=>{
+ applyWeeklyTrendRange(resolveWeeklyTrendDateRange('last_7d'));
+});
+
 $('perfViewSelect')?.addEventListener('change',e=>{
  overviewState.perfMode=e.target.value==='term'?'term':'class';
  renderOverviewAnalyticsCharts();
@@ -930,6 +1069,7 @@ async function loadOverviewAnalytics(){
  const fromDt=new Date();
  fromDt.setDate(fromDt.getDate()-89);
  const fromIso=[fromDt.getFullYear(),String(fromDt.getMonth()+1).padStart(2,'0'),String(fromDt.getDate()).padStart(2,'0')].join('-');
+ overviewState.weeklyOverviewFromIso=fromIso;
  const canViewGuardians=['admin','head_teacher'].includes(profile.role);
  const isAdmin=profile.role==='admin';
 
@@ -977,7 +1117,16 @@ async function loadOverviewAnalytics(){
 function renderOverviewChartAndCalendar(){
  const period=overviewState.periodDays||14;
  const effectiveSessions=overviewState.sessions.length?overviewState.sessions:attendanceHistorySessions;
- const series=buildAttendanceSeries(effectiveSessions,overviewState.records,period);
+ let effectiveRecords=overviewState.records;
+ if(!effectiveRecords.length&&attendanceHistoryRecordsBySession.size){
+  effectiveRecords=[];
+  for(const [sessId,recMap] of attendanceHistoryRecordsBySession.entries()){
+   for(const rec of recMap.values()){
+    effectiveRecords.push({session_id:sessId,student_id:rec.student_id,status:rec.status,marked_at:rec.marked_at});
+   }
+  }
+ }
+ const series=buildAttendanceSeries(effectiveSessions,effectiveRecords,period);
  const sub=$('attendanceOverviewSubtitle');
  if(sub){
   sub.textContent=series.points.length
@@ -989,6 +1138,41 @@ function renderOverviewChartAndCalendar(){
   chartEl.innerHTML=renderAttendanceOverviewChartHtml(series);
   chartEl.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
   bindDashboardChartTooltips(chartEl);
+ }
+ const weeklyTrendEl=$('quickActionsWeeklyTrend');
+ if(weeklyTrendEl){
+  const activeRange=getActiveWeeklyTrendRange();
+  syncWeeklyTrendFilterControls(activeRange);
+  let mergedSessions=effectiveSessions;
+  let mergedRecords=effectiveRecords;
+  if(overviewState.weeklyExtraSessions.length){
+   const sessById=new Map();
+   for(const s of effectiveSessions){if(s?.id)sessById.set(s.id,s);}
+   for(const s of overviewState.weeklyExtraSessions){if(s?.id&&!sessById.has(s.id))sessById.set(s.id,s);}
+   mergedSessions=[...sessById.values()];
+  }
+  if(overviewState.weeklyExtraRecords.length){
+   const recKey=r=>String(r?.session_id||'')+'::'+String(r?.student_id||'');
+   const recByKey=new Map();
+   for(const r of effectiveRecords){recByKey.set(recKey(r),r);}
+   for(const r of overviewState.weeklyExtraRecords){const k=recKey(r);if(!recByKey.has(k))recByKey.set(k,r);}
+   mergedRecords=[...recByKey.values()];
+  }
+  const weeklyTrend=buildWeeklyAttendanceTrend(mergedSessions,mergedRecords,{
+   preset:activeRange.preset,
+   startDate:activeRange.startDate,
+   endDate:activeRange.endDate,
+   rangeLabel:activeRange.rangeLabel
+  });
+  weeklyTrendEl.innerHTML=renderWeeklyAttendanceTrendHtml(weeklyTrend);
+  weeklyTrendEl.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
+  weeklyTrendEl.querySelectorAll('[data-weekly-reset]').forEach(b=>b.addEventListener('click',()=>{
+   applyWeeklyTrendRange(resolveWeeklyTrendDateRange('last_7d'));
+  }));
+  bindDashboardChartTooltips(weeklyTrendEl);
+  if(!weeklyTrend.invalidRange){
+   ensureWeeklyTrendHistoricalData(weeklyTrend.startIso,weeklyTrend.endIso,weeklyTrend.prevStartIso);
+  }
  }
  const attInsightEl=$('attendanceInsightStrip');
  if(attInsightEl){
@@ -2450,7 +2634,7 @@ async function loadWorkspace(){
  if(typeof syncReportTemplateUi==='function')syncReportTemplateUi();
  syncStudentSearchScopeUi();
  lastWorkspaceError=null;
- $('sessionDebugBtn')?.classList.toggle('hidden',!(profile?.role==='admin'||hasDebugQueryFlag()));
+ $('sessionDebugBtn')?.classList.toggle('hidden',!(Boolean(billingState?.isPlatformOwner)||hasDebugQueryFlag()));
  await loadBillingStatus({checkReturnRef:true}).catch(()=>{});
  if(!billingState?.subscription?.isLocked){
   setTab('overview');
@@ -8736,14 +8920,17 @@ function renderBillingPaymentHistory(){
   return;
  }
  host.innerHTML='<div class="sf-att-table-wrap"><table class="sf-att-table sf-att-ledger"><thead><tr>'
-  +'<th>Date</th><th>Plan</th><th>Method</th><th class="sf-att-num">Amount</th><th>Reference</th><th>Status</th>'+(canApprove?'<th>Review</th>':'')
+  +'<th>Date</th><th>Plan</th><th>Method</th><th class="sf-att-num">Amount</th><th>Reference</th><th>Status</th><th>Document</th>'+(canApprove?'<th>Review</th>':'')
   +'</tr></thead><tbody>'
-  +list.map(p=>{
+  +list.map((p,idx)=>{
    const dateStr=String(p.transfer_date||p.created_at||'').slice(0,10)||'—';
    const planName=p.plan_code==='annual'?'Annual Premium':'Monthly Plan';
    const methodName=p.payment_method==='card'?'Card (Paystack)':'Bank transfer';
    const stCls=p.status==='verified'?'is-present':p.status==='rejected'?'is-absent':'is-late';
    const stLabel=p.status==='verified'?'Verified':p.status==='rejected'?'Rejected':'Pending verification';
+   const docCell=p.status==='rejected'
+    ?'<td><span class="muted">—</span></td>'
+    :'<td><button type="button" class="secondary btn-sm" data-bill-invoice-idx="'+idx+'">'+(p.status==='verified'?'Receipt PDF':'Invoice PDF')+'</button></td>';
    const reviewCell=canApprove
     ?('<td>'+(p.status==='pending'
      ?('<div class="row-tight" style="gap:6px"><button type="button" class="btn-sm" data-bill-approve="'+esc(p.reference)+'">Approve</button><button type="button" class="secondary btn-sm" data-bill-reject="'+esc(p.reference)+'">Reject</button></div>')
@@ -8756,6 +8943,7 @@ function renderBillingPaymentHistory(){
     +'<td class="sf-att-num">'+esc(formatNaira(p.amount_ngn))+'</td>'
     +'<td style="font-variant-numeric:tabular-nums"><code>'+esc(p.reference)+'</code></td>'
     +'<td><span class="sf-att-status-text '+stCls+'">'+esc(stLabel)+'</span></td>'
+    +docCell
     +reviewCell
     +'</tr>';
   }).join('')
@@ -8806,12 +8994,14 @@ function renderSubscriptionEnforcement(){
  const webhookHint=$('billingWebhookHint');
  const webhookUrlEl=$('billingWebhookUrlText');
  if(webhookHint&&webhookUrlEl){
-  const showWebhook=Boolean(canManage||billingState?.isPlatformOwner);
+  const showWebhook=Boolean(billingState?.isPlatformOwner);
   webhookHint.classList.toggle('hidden',!showWebhook);
   if(showWebhook){
    webhookUrlEl.textContent=window.location.origin+(billingState?.webhookPath||'/api/billing/webhook');
   }
  }
+ $('sessionDebugBtn')?.classList.toggle('hidden',!(user&&(Boolean(billingState?.isPlatformOwner)||hasDebugQueryFlag())));
+ $('platformBillingConsole')?.classList.toggle('hidden',!billingState?.isPlatformOwner);
 
  const banner=$('subscriptionBanner');
  if(banner){
@@ -8846,6 +9036,9 @@ async function loadBillingStatus({checkReturnRef=false}={}){
  selectBillingPlan(selectedBillingPlan);
  selectBillingMethod(selectedBillingMethod);
  renderSubscriptionEnforcement();
+ if(billingState?.isPlatformOwner){
+  loadPlatformBillingQueue().catch(()=>{});
+ }
  if(checkReturnRef){
   try{
    const url=new URL(window.location.href);
@@ -8858,6 +9051,115 @@ async function loadBillingStatus({checkReturnRef=false}={}){
   }catch(_e){}
  }
  return billingState;
+}
+
+let platformBillingQueueState=null;
+
+function platformBillingMsg(text,type=''){
+ const el=$('platformBillingMsg');
+ if(!el)return;
+ if(!text){el.className='message hidden';el.textContent='';return}
+ el.className='message'+(type?' '+type:'');
+ el.textContent=text;
+ el.classList.remove('hidden');
+}
+
+function renderPlatformBillingConsole(){
+ const section=$('platformBillingConsole');
+ if(!section)return;
+ if(!billingState?.isPlatformOwner){
+  section.classList.add('hidden');
+  return;
+ }
+ section.classList.remove('hidden');
+ const data=platformBillingQueueState;
+ if(!data)return;
+ const sum=data.summary||{};
+ const kpiHost=$('platformBillingKpiStrip');
+ if(kpiHost){
+  kpiHost.innerHTML=''
+   +'<div class="sf-bill-summary-cell"><span class="sf-bill-summary-label">Total schools</span><span class="sf-bill-summary-val">'+esc(sum.totalSchools||0)+'</span></div>'
+   +'<div class="sf-bill-summary-cell"><span class="sf-bill-summary-label">Active paid</span><span class="sf-bill-summary-val is-ok">'+esc(sum.activePaidCount||0)+'</span></div>'
+   +'<div class="sf-bill-summary-cell"><span class="sf-bill-summary-label">In trial / grace</span><span class="sf-bill-summary-val">'+esc((sum.trialingCount||0)+(sum.graceCount||0))+'</span></div>'
+   +'<div class="sf-bill-summary-cell"><span class="sf-bill-summary-label">Pending transfers</span><span class="sf-bill-summary-val'+((sum.pendingTransfersCount||0)>0?' is-warn':'')+'">'+esc(sum.pendingTransfersCount||0)+'</span></div>'
+   +'<div class="sf-bill-summary-cell"><span class="sf-bill-summary-label">Verified revenue</span><span class="sf-bill-summary-val is-ok">'+esc(formatNaira(sum.totalVerifiedRevenueNgn||0))+'</span></div>';
+ }
+
+ const pending=Array.isArray(data.pendingTransfers)?data.pendingTransfers:[];
+ if($('platformPendingCountLabel')){
+  $('platformPendingCountLabel').textContent=pending.length+' pending';
+ }
+ const pendingHost=$('platformPendingTransfersHost');
+ if(pendingHost){
+  if(!pending.length){
+   pendingHost.innerHTML='<p class="muted" style="margin:0">No pending bank transfers waiting for review across any school.</p>';
+  }else{
+   pendingHost.innerHTML='<div class="sf-att-table-wrap"><table class="sf-att-table sf-att-ledger"><thead><tr>'
+    +'<th>School</th><th>Date</th><th>Plan</th><th>Sender</th><th class="sf-att-num">Amount</th><th>Reference</th><th>Review</th>'
+    +'</tr></thead><tbody>'
+    +pending.map(p=>{
+     const dateStr=String(p.transfer_date||p.created_at||'').slice(0,10)||'—';
+     const planName=p.plan_code==='annual'?'Annual Premium':'Monthly Plan';
+     return '<tr>'
+      +'<td><strong>'+esc(p.school_name||'School')+'</strong></td>'
+      +'<td style="font-variant-numeric:tabular-nums">'+esc(dateStr)+'</td>'
+      +'<td>'+esc(planName)+'</td>'
+      +'<td>'+esc(p.payer_name||'—')+(p.payer_bank?'<br><small class="muted">'+esc(p.payer_bank)+'</small>':'')+'</td>'
+      +'<td class="sf-att-num">'+esc(formatNaira(p.amount_ngn))+'</td>'
+      +'<td style="font-variant-numeric:tabular-nums"><code>'+esc(p.reference)+'</code></td>'
+      +'<td><div class="row-tight" style="gap:6px"><button type="button" class="btn-sm" data-platform-approve="'+esc(p.reference)+'">Approve</button><button type="button" class="secondary btn-sm" data-platform-reject="'+esc(p.reference)+'">Reject</button></div></td>'
+      +'</tr>';
+    }).join('')
+    +'</tbody></table></div>';
+  }
+ }
+
+ const filterVal=String($('platformSchoolFilter')?.value||'all');
+ const allSchools=Array.isArray(data.schools)?data.schools:[];
+ const filteredSchools=filterVal==='all'?allSchools:allSchools.filter(s=>s?.subscription?.accessState===filterVal);
+ if($('platformSchoolsCountLabel')){
+  $('platformSchoolsCountLabel').textContent=filteredSchools.length+' of '+allSchools.length+' schools';
+ }
+ const schoolsHost=$('platformSchoolsDirectoryHost');
+ if(schoolsHost){
+  if(!filteredSchools.length){
+   schoolsHost.innerHTML='<p class="muted" style="margin:0">No schools match this status filter.</p>';
+  }else{
+   schoolsHost.innerHTML='<div class="sf-att-table-wrap"><table class="sf-att-table sf-att-ledger"><thead><tr>'
+    +'<th>School</th><th>Plan</th><th>Status</th><th>Ends</th><th>Support action</th>'
+    +'</tr></thead><tbody>'
+    +filteredSchools.map(item=>{
+     const sub=item.subscription||{};
+     const stCls=sub.accessState==='active'?'is-present':sub.accessState==='locked'?'is-absent':'is-late';
+     const stLabel=sub.accessState==='active'?'Active':sub.accessState==='grace_period'?'Grace period':sub.accessState==='locked'?'Locked':'Free trial';
+     const endIso=sub.planCode==='trial'?(sub.trialEndsAt||'').slice(0,10):(sub.currentPeriodEnd||'').slice(0,10);
+     const canExtend=sub.planCode==='trial'||sub.accessState==='locked';
+     return '<tr>'
+      +'<td><strong>'+esc(item.schoolName||'School')+'</strong></td>'
+      +'<td>'+esc(sub.planLabel||'Trial')+'</td>'
+      +'<td><span class="sf-att-status-text '+stCls+'">'+esc(stLabel)+'</span></td>'
+      +'<td style="font-variant-numeric:tabular-nums">'+esc(endIso||'—')+'</td>'
+      +'<td>'+(canExtend
+       ?'<div class="row-tight" style="gap:6px"><button type="button" class="secondary btn-sm" data-platform-extend-school="'+esc(item.schoolId)+'" data-platform-extend-days="7">+7d trial</button><button type="button" class="secondary btn-sm" data-platform-extend-school="'+esc(item.schoolId)+'" data-platform-extend-days="14">+14d trial</button></div>'
+       :'<span class="muted">Active paid</span>')+'</td>'
+      +'</tr>';
+    }).join('')
+    +'</tbody></table></div>';
+  }
+ }
+}
+
+async function loadPlatformBillingQueue(){
+ if(!billingState?.isPlatformOwner)return null;
+ try{
+  platformBillingQueueState=await billingApiFetch('/api/billing/platform-queue');
+  platformBillingMsg('');
+  renderPlatformBillingConsole();
+  return platformBillingQueueState;
+ }catch(err){
+  platformBillingMsg(err?.message||'Could not load platform billing queue.','error');
+  return null;
+ }
 }
 
 async function verifyCardPaymentReference(reference){
@@ -8943,6 +9245,25 @@ $('billingTransferForm')?.addEventListener('submit',async e=>{
 });
 
 $('billingPaymentHistoryHost')?.addEventListener('click',async e=>{
+ const invoiceBtn=e.target.closest('[data-bill-invoice-idx]');
+ if(invoiceBtn){
+  const idx=Number(invoiceBtn.dataset.billInvoiceIdx);
+  const payment=(billingState?.payments||[])[idx];
+  if(!payment)return;
+  try{
+   const model=buildSubscriptionInvoiceModel(payment,{
+    schoolName:school?.name||'SchoolFlow School',
+    schoolId:school?.id||'',
+    adminEmail:currentUser?.email||'',
+    subscription:billingState?.subscription||null,
+   });
+   downloadSubscriptionInvoicePdf(model);
+   showToast((payment.status==='verified'?'Downloaded official receipt ':'Downloaded proforma invoice ')+model.invoiceNumber,'success');
+  }catch(err){
+   billingMsg(err?.message||'Could not generate PDF subscription document.','error');
+  }
+  return;
+ }
  const approveBtn=e.target.closest('[data-bill-approve]');
  const rejectBtn=e.target.closest('[data-bill-reject]');
  const btn=approveBtn||rejectBtn;
@@ -8956,6 +9277,45 @@ $('billingPaymentHistoryHost')?.addEventListener('click',async e=>{
   await loadBillingStatus();
  }catch(err){
   billingMsg(err.message||'Could not update transfer status.','error');
+ }finally{
+  btn.disabled=false;
+ }
+});
+
+$('platformQueueRefreshBtn')?.addEventListener('click',()=>{
+ loadPlatformBillingQueue().then(d=>{if(d)platformBillingMsg('Platform queue refreshed.','success')});
+});
+$('platformSchoolFilter')?.addEventListener('change',()=>renderPlatformBillingConsole());
+$('platformPendingTransfersHost')?.addEventListener('click',async e=>{
+ const approveBtn=e.target.closest('[data-platform-approve]');
+ const rejectBtn=e.target.closest('[data-platform-reject]');
+ const btn=approveBtn||rejectBtn;
+ if(!btn)return;
+ const reference=approveBtn?approveBtn.dataset.platformApprove:rejectBtn.dataset.platformReject;
+ const decision=approveBtn?'approve':'reject';
+ btn.disabled=true;
+ try{
+  await billingApiFetch('/api/billing/approve',{method:'POST',body:{reference,decision}});
+  platformBillingMsg(decision==='approve'?'Bank transfer approved and school subscription activated.':'Bank transfer rejected.','success');
+  await loadBillingStatus();
+ }catch(err){
+  platformBillingMsg(err?.message||'Could not review bank transfer.','error');
+ }finally{
+  btn.disabled=false;
+ }
+});
+$('platformSchoolsDirectoryHost')?.addEventListener('click',async e=>{
+ const btn=e.target.closest('[data-platform-extend-school]');
+ if(!btn)return;
+ const schoolId=btn.dataset.platformExtendSchool;
+ const extraDays=Number(btn.dataset.platformExtendDays)||7;
+ btn.disabled=true;
+ try{
+  await billingApiFetch('/api/billing/platform-queue',{method:'POST',body:{action:'extend_trial',schoolId,extraDays}});
+  platformBillingMsg('Extended school trial by '+extraDays+' days.','success');
+  await loadPlatformBillingQueue();
+ }catch(err){
+  platformBillingMsg(err?.message||'Could not extend school trial.','error');
  }finally{
   btn.disabled=false;
  }

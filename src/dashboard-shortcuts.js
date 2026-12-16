@@ -85,12 +85,13 @@ export function matchDashboardShortcutHotkey(event, role) {
 export function renderDashboardShortcutBarHtml(role) {
   const shortcuts = getDashboardShortcutsForRole(role);
   return shortcuts
-    .map((item) => {
+    .map((item, idx) => {
       const iconSvg = SHORTCUT_ICONS[item.iconKey] || SHORTCUT_ICONS.reports;
       const cls = item.primary ? "sf-shortcut-btn is-primary" : "sf-shortcut-btn";
       const title = `${item.label} (Alt+${item.hotkey})`;
+      const delayMs = Math.min(idx, 8) * 28;
       return (
-        `<button type="button" class="${cls}" data-dashboard-shortcut="${escapeHtml(item.id)}" title="${escapeHtml(title)}">` +
+        `<button type="button" class="${cls}" style="--sf-shortcut-delay:${delayMs}ms" data-dashboard-shortcut="${escapeHtml(item.id)}" title="${escapeHtml(title)}">` +
         iconSvg +
         `<span class="sf-shortcut-label">${escapeHtml(item.label)}</span>` +
         `<kbd class="sf-shortcut-kbd" aria-hidden="true">Alt+${escapeHtml(item.hotkey)}</kbd>` +

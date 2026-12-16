@@ -11,6 +11,7 @@ import {
 } from "./auth.js";
 import { readJsonBody, sendJson } from "./gemini.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
+import { assertActiveSchoolSubscription } from "./billing.js";
 import {
   canonicalClassKey,
   dedupeClassRows,
@@ -223,6 +224,11 @@ export async function handleClassesManageRequest(req, res) {
   const schoolId = auth.schoolId;
   if (!schoolId) {
     return sendJson(res, 400, { error: "Active school workspace not found." });
+  }
+
+  const subCheck = await assertActiveSchoolSubscription(req, schoolId);
+  if (!subCheck.allowed) {
+    return sendJson(res, subCheck.statusCode || 402, { error: subCheck.error });
   }
 
   let body;

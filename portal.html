@@ -245,6 +245,10 @@
           </form>
           <p id="signUpModeNotice" class="notice">Use the exact email address your school administrator invited. Teachers never pay for SchoolFlow.</p>
         </div>
+
+        <p class="auth-foot-hint" style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);text-align:center">
+          <a href="/">Overview &amp; Pricing</a> · <a href="/privacy.html">Privacy &amp; Child Data Policy</a> · <a href="/terms.html">Terms &amp; Refunds</a>
+        </p>
       </div>
     </div>
   </section>
@@ -526,6 +530,39 @@
               </div>
             </div>
             <div id="overviewActions" class="quick-actions-grid"></div>
+            <div class="sf-qa-weekly-wrap">
+              <div id="weeklyTrendFilterBar" class="sf-weekly-filter-bar" role="region" aria-label="Weekly attendance date range filter">
+                <div class="sf-weekly-filter-group">
+                  <label class="sf-weekly-filter-label" for="weeklyTrendPreset">Range</label>
+                  <select id="weeklyTrendPreset" class="sf-weekly-filter-select" aria-label="Attendance trend preset">
+                    <option value="last_7d" selected>Last 7 days</option>
+                    <option value="prev_week">Previous week</option>
+                    <option value="last_14d">Last 14 days</option>
+                    <option value="this_month">This month</option>
+                    <option value="term_1">First Term</option>
+                    <option value="term_2">Second Term</option>
+                    <option value="term_3">Third Term</option>
+                    <option value="custom">Custom range</option>
+                  </select>
+                  <div class="sf-weekly-step-group" role="group" aria-label="Step date window">
+                    <button type="button" id="weeklyTrendPrevBtn" class="sf-weekly-step-btn" title="Previous period" aria-label="Previous period">‹</button>
+                    <button type="button" id="weeklyTrendNextBtn" class="sf-weekly-step-btn" title="Next period" aria-label="Next period" disabled>›</button>
+                  </div>
+                </div>
+                <div class="sf-weekly-filter-dates">
+                  <label class="sf-weekly-date-field">
+                    <span>From</span>
+                    <input type="date" id="weeklyTrendStartDate" class="sf-weekly-date-input" aria-label="Attendance trend start date">
+                  </label>
+                  <label class="sf-weekly-date-field">
+                    <span>To</span>
+                    <input type="date" id="weeklyTrendEndDate" class="sf-weekly-date-input" aria-label="Attendance trend end date">
+                  </label>
+                  <button type="button" id="weeklyTrendResetBtn" class="secondary btn-sm sf-weekly-reset-btn hidden" title="Return to last 7 days">Today</button>
+                </div>
+              </div>
+              <div id="quickActionsWeeklyTrend" class="sf-qa-weekly-trend" aria-live="polite"></div>
+            </div>
           </div>
 
           <div class="dash-card dash-card-snapshot hidden" aria-hidden="true">
@@ -2797,6 +2834,43 @@
         <h3 style="margin:0 0 10px">Subscription payment history</h3>
         <div id="billingPaymentHistoryHost"><p class="muted">Loading billing history…</p></div>
       </div>
+
+      <section id="platformBillingConsole" class="sf-platform-console hidden" aria-labelledby="platformBillingHeading">
+        <div class="section-bar" style="margin-bottom:14px">
+          <div>
+            <h3 id="platformBillingHeading" style="margin:0">Platform Owner Billing Console</h3>
+            <p class="muted" style="margin:4px 0 0">Cross-school bank transfer approval queue, active trials, and verified subscription revenue across all schools.</p>
+          </div>
+          <div class="row-tight">
+            <select id="platformSchoolFilter" aria-label="Filter schools by subscription status" class="sf-platform-filter">
+              <option value="all">All schools</option>
+              <option value="trialing">In trial</option>
+              <option value="active">Active paid</option>
+              <option value="grace_period">Grace period</option>
+              <option value="locked">Locked / expired</option>
+            </select>
+            <button id="platformQueueRefreshBtn" type="button" class="secondary btn-sm">Refresh queue</button>
+          </div>
+        </div>
+        <div id="platformBillingMsg" class="message hidden" role="status" style="margin-bottom:12px"></div>
+        <div id="platformBillingKpiStrip" class="sf-bill-summary-strip sf-platform-kpi-strip" aria-live="polite"></div>
+
+        <div class="sf-platform-block">
+          <div class="sf-platform-block-head">
+            <h4>Pending bank transfers across all schools</h4>
+            <span id="platformPendingCountLabel" class="muted">0 pending</span>
+          </div>
+          <div id="platformPendingTransfersHost"><p class="muted">Loading pending transfers…</p></div>
+        </div>
+
+        <div class="sf-platform-block">
+          <div class="sf-platform-block-head">
+            <h4>Schools subscription directory</h4>
+            <span id="platformSchoolsCountLabel" class="muted">0 schools</span>
+          </div>
+          <div id="platformSchoolsDirectoryHost"><p class="muted">Loading registered schools…</p></div>
+        </div>
+      </section>
     </section>
 
     <section id="tab-settings" class="panel hidden" aria-labelledby="admCfgPageTitle">

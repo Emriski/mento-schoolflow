@@ -2200,27 +2200,42 @@ body.sidebar-collapsed .sf-sidebar button.sidebar-quick-add-btn {
   position: absolute;
   z-index: 30;
   pointer-events: none;
-  min-width: 168px;
-  max-width: 240px;
-  padding: 9px 12px;
+  min-width: 178px;
+  max-width: 268px;
+  padding: 10px 12px;
   border-radius: 10px;
-  background: #0b1838;
+  background: rgba(11, 24, 56, 0.96);
   color: #f8fafc;
-  box-shadow: 0 12px 28px rgba(11, 24, 56, 0.28);
-  border: 1px solid rgba(148, 163, 184, 0.18);
-  transition: opacity 120ms ease, transform 120ms ease;
+  box-shadow: 0 14px 30px rgba(11, 24, 56, 0.3);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  opacity: 0;
+  transform: translateY(4px) scale(0.98);
+  transition: left 115ms cubic-bezier(0.16, 1, 0.3, 1), top 115ms cubic-bezier(0.16, 1, 0.3, 1), opacity 140ms ease, transform 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sf-chart-tooltip.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
 }
 
 .sf-tip-title {
   font-size: 11px;
   font-weight: 600;
   color: #94a3b8;
-  margin-bottom: 2px;
+  margin-bottom: 3px;
+}
+
+.sf-tip-value-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .sf-tip-value {
   font-family: var(--sf-font-display);
-  font-size: 14px;
+  font-size: 14.5px;
   font-weight: 700;
   color: #ffffff;
   font-variant-numeric: tabular-nums;
@@ -2228,14 +2243,41 @@ body.sidebar-collapsed .sf-sidebar button.sidebar-quick-add-btn {
 
 .sf-tip-value.sf-tip-green { color: #4ade80; }
 .sf-tip-value.sf-tip-amber { color: #fbbf24; }
+.sf-tip-value.sf-tip-red { color: #f87171; }
 .sf-tip-value.sf-tip-indigo { color: #93c5fd; }
 .sf-tip-value.sf-tip-blue { color: #93c5fd; }
+
+.sf-tip-badge {
+  font-family: var(--sf-font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.sf-tip-badge-green {
+  background: rgba(74, 222, 128, 0.16);
+  color: #86efac;
+}
+
+.sf-tip-badge-red {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+}
+
+.sf-tip-badge-neutral {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+}
 
 .sf-tip-meta {
   font-size: 11px;
   color: #cbd5e1;
-  margin-top: 3px;
-  line-height: 1.35;
+  margin-top: 4px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
 }
 
 .att-chart-canvas,
@@ -17249,6 +17291,17 @@ body.sf-call-open {
   flex-wrap: wrap;
 }
 
+@keyframes sfShortcutItemIn {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .sf-shortcut-btn {
   display: inline-flex;
   align-items: center;
@@ -17266,19 +17319,40 @@ body.sf-call-open {
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
-  box-shadow: none;
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  transform-origin: center center;
+  will-change: transform;
+  animation: sfShortcutItemIn 220ms cubic-bezier(0.16, 1, 0.3, 1) var(--sf-shortcut-delay, 0ms) backwards;
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 160ms ease,
+    background-color 160ms ease,
+    color 160ms ease;
+}
+
+.sf-shortcut-btn svg {
+  flex-shrink: 0;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms ease;
 }
 
 .sf-shortcut-btn:hover {
   background: #ffffff;
   border-color: #94a3b8;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 10px -6px rgba(15, 23, 42, 0.22);
+  transform: translateY(-1.5px) scale(1.025);
+  box-shadow: 0 8px 16px -8px rgba(15, 23, 42, 0.2), 0 2px 4px -2px rgba(15, 23, 42, 0.06);
+}
+
+.sf-shortcut-btn:hover svg,
+.sf-shortcut-btn:focus-visible svg {
+  transform: scale(1.1);
+  color: var(--sf-accent, #1e3a8a);
 }
 
 .sf-shortcut-btn:active {
-  transform: translateY(0);
+  transform: translateY(0) scale(0.985);
+  box-shadow: 0 2px 5px -3px rgba(15, 23, 42, 0.16);
+  transition-duration: 90ms;
 }
 
 .sf-shortcut-btn:focus-visible {
@@ -17290,11 +17364,19 @@ body.sf-call-open {
   background: var(--sf-accent, #1e3a8a);
   border-color: var(--sf-accent, #1e3a8a);
   color: #ffffff;
+  box-shadow: 0 2px 6px -2px rgba(30, 58, 138, 0.28);
 }
 
 .sf-shortcut-btn.is-primary:hover {
   background: #172e6e;
   border-color: #172e6e;
+  color: #ffffff;
+  transform: translateY(-1.5px) scale(1.025);
+  box-shadow: 0 10px 20px -8px rgba(30, 58, 138, 0.48), 0 2px 6px -2px rgba(30, 58, 138, 0.2);
+}
+
+.sf-shortcut-btn.is-primary:hover svg,
+.sf-shortcut-btn.is-primary:focus-visible svg {
   color: #ffffff;
 }
 
@@ -17311,11 +17393,22 @@ body.sf-call-open {
   background: rgba(15, 23, 42, 0.06);
   color: #475569;
   line-height: 1.1;
+  transition: background-color 160ms ease, color 160ms ease, transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sf-shortcut-btn:hover .sf-shortcut-kbd {
+  background: rgba(30, 58, 138, 0.09);
+  color: var(--sf-accent, #1e3a8a);
 }
 
 .sf-shortcut-btn.is-primary .sf-shortcut-kbd {
   background: rgba(255, 255, 255, 0.18);
   color: rgba(255, 255, 255, 0.92);
+}
+
+.sf-shortcut-btn.is-primary:hover .sf-shortcut-kbd {
+  background: rgba(255, 255, 255, 0.26);
+  color: #ffffff;
 }
 
 @media (hover: none) {
@@ -17354,11 +17447,490 @@ body.sf-call-open {
 
 @media (prefers-reduced-motion: reduce) {
   .sf-shortcut-btn {
-    transition: border-color 120ms ease, background-color 120ms ease;
+    animation: none;
+    will-change: auto;
+    transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
   }
-  .sf-shortcut-btn:hover {
+  .sf-shortcut-btn svg,
+  .sf-shortcut-kbd {
+    transition: none;
+  }
+  .sf-shortcut-btn:hover,
+  .sf-shortcut-btn:active,
+  .sf-shortcut-btn.is-primary:hover,
+  .sf-shortcut-btn:hover svg,
+  .sf-shortcut-btn:focus-visible svg {
     transform: none;
   }
 }
 
+/* =========================================================================
+ * Dashboard Quick-Actions Weekly Attendance Trend Chart
+ * ========================================================================= */
+@keyframes sfWeeklyBarGrow {
+  0% {
+    opacity: 0;
+    transform: scaleY(0.15);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
 
+.sf-qa-weekly-wrap {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--sf-border, #e2e8f0);
+}
+
+.sf-weekly-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  background: var(--sf-surface-subtle, #f8fafc);
+  border: 1px solid var(--sf-border, #e2e8f0);
+  border-radius: 10px;
+}
+
+.sf-weekly-filter-group,
+.sf-weekly-filter-dates {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sf-weekly-filter-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sf-muted, #475569);
+  margin: 0;
+}
+
+.sf-weekly-filter-select,
+.sf-weekly-date-input {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--sf-border-strong, #cbd5e1);
+  border-radius: 7px;
+  background: #ffffff;
+  color: var(--sf-ink, #0f172a);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.sf-weekly-filter-select:focus,
+.sf-weekly-date-input:focus {
+  outline: none;
+  border-color: var(--sf-accent, #1e3a8a);
+  box-shadow: 0 0 0 2px rgba(30, 58, 138, 0.12);
+}
+
+.sf-weekly-step-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--sf-border-strong, #cbd5e1);
+  border-radius: 7px;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.sf-weekly-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--sf-ink, #0f172a);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.sf-weekly-step-btn + .sf-weekly-step-btn {
+  border-left: 1px solid var(--sf-border, #e2e8f0);
+}
+
+.sf-weekly-step-btn:hover:not(:disabled) {
+  background: #eff6ff;
+  color: var(--sf-accent, #1e3a8a);
+}
+
+.sf-weekly-step-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.sf-weekly-date-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--sf-muted, #475569);
+}
+
+.sf-weekly-reset-btn {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.sf-qa-weekly-trend {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.sf-weekly-trend-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.sf-weekly-trend-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sf-weekly-trend-title {
+  margin: 0;
+  font-family: var(--sf-font-display, ui-sans-serif, system-ui, sans-serif);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-weekly-trend-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--sf-muted, #475569);
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-weekly-trend-meta strong {
+  color: var(--sf-ink, #0f172a);
+  font-weight: 700;
+}
+
+.sf-weekly-delta {
+  font-weight: 600;
+}
+
+.sf-weekly-delta.is-positive {
+  color: #15803d;
+}
+
+.sf-weekly-delta.is-negative {
+  color: #b91c1c;
+}
+
+.sf-weekly-delta.is-neutral {
+  color: #475569;
+}
+
+.sf-weekly-trend-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.sf-weekly-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--sf-muted, #64748b);
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-weekly-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.sf-wk-swatch {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.sf-wk-swatch.is-green {
+  background: #16a34a;
+}
+
+.sf-wk-swatch.is-amber {
+  background: #d97706;
+}
+
+.sf-wk-swatch.is-red {
+  background: #dc2626;
+}
+
+.sf-weekly-chart-host {
+  position: relative;
+  width: 100%;
+}
+
+.sf-weekly-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 196px;
+  overflow: visible;
+}
+
+.sf-wk-axis-label {
+  font-family: var(--sf-font-mono, ui-monospace, monospace);
+  font-size: 10px;
+  fill: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-wk-bench-label {
+  font-family: var(--sf-font-mono, ui-monospace, monospace);
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: #15803d;
+}
+
+.sf-wk-val-label {
+  font-family: var(--sf-font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 700;
+  fill: #0f172a;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-wk-val-label.is-muted {
+  fill: #94a3b8;
+  font-weight: 500;
+}
+
+.sf-wk-day-label {
+  font-family: var(--sf-font-sans, ui-sans-serif, system-ui, sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  fill: #334155;
+}
+
+.sf-wk-day-label.is-today {
+  fill: var(--sf-accent, #1e3a8a);
+  font-weight: 700;
+}
+
+.sf-wk-date-label {
+  font-family: var(--sf-font-mono, ui-monospace, monospace);
+  font-size: 9.5px;
+  fill: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.sf-wk-hover-band {
+  fill: rgba(37, 99, 235, 0.06);
+  opacity: 0;
+  transition: opacity 150ms ease;
+  pointer-events: none;
+}
+
+.sf-wk-guide {
+  opacity: 0;
+  transition: opacity 150ms ease;
+  pointer-events: none;
+}
+
+.sf-wk-col:hover .sf-wk-hover-band,
+.sf-wk-col.is-active .sf-wk-hover-band,
+.sf-wk-col:focus-within .sf-wk-hover-band {
+  opacity: 1;
+}
+
+.sf-wk-col:hover .sf-wk-guide,
+.sf-wk-col.is-active .sf-wk-guide,
+.sf-wk-col:focus-within .sf-wk-guide {
+  opacity: 0.55;
+}
+
+.sf-wk-bar {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: sfWeeklyBarGrow 440ms cubic-bezier(0.16, 1, 0.3, 1) var(--wk-bar-delay, 0ms) both;
+  transition: fill-opacity 160ms ease, filter 160ms ease;
+}
+
+.sf-wk-col:hover .sf-wk-bar,
+.sf-wk-col.is-active .sf-wk-bar,
+.sf-wk-col:focus-within .sf-wk-bar {
+  fill-opacity: 1;
+  filter: saturate(1.12);
+}
+
+.sf-wk-val-anim {
+  animation: sfWeeklyLabelFade 300ms cubic-bezier(0.16, 1, 0.3, 1) calc(var(--wk-bar-delay, 0ms) + 140ms) both;
+}
+
+.sf-wk-trend-line {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 0;
+  animation: sfWeeklyLineDraw 640ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both;
+}
+
+.sf-wk-dot {
+  transform-box: fill-box;
+  transform-origin: center center;
+  animation: sfWeeklyDotPop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) var(--wk-dot-delay, 200ms) both;
+}
+
+.sf-chart-hit {
+  cursor: pointer;
+  outline: none;
+}
+
+@keyframes sfWeeklyLineDraw {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes sfWeeklyDotPop {
+  from {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes sfWeeklyLabelFade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sf-weekly-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  background: var(--sf-surface-subtle, #f8fafc);
+  border: 1px dashed var(--sf-border-strong, #cbd5e1);
+  border-radius: 10px;
+}
+
+.sf-weekly-empty p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--sf-muted, #475569);
+  line-height: 1.45;
+  flex: 1 1 240px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-wk-bar,
+  .sf-wk-trend-line,
+  .sf-wk-dot,
+  .sf-wk-val-anim,
+  .sf-anim-chart {
+    animation: none;
+  }
+  .sf-chart-tooltip {
+    transition: none;
+  }
+}
+
+/* ============================================================================
+   Platform Owner Billing Console (Super-Admin Only)
+   ============================================================================ */
+.sf-platform-console {
+  margin-top: 24px;
+  padding: 20px;
+  border: 1px solid #cbd5e1;
+  border-top: 3px solid #1e3a8a;
+  border-radius: 14px;
+  background: #f8fafc;
+}
+
+.sf-platform-filter {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.sf-platform-kpi-strip {
+  margin-bottom: 18px;
+}
+
+.sf-platform-block {
+  margin-top: 16px;
+  padding: 14px 16px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+}
+
+.sf-platform-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.sf-platform-block-head h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.sf-platform-block-head span {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

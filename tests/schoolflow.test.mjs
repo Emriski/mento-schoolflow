@@ -30,6 +30,13 @@ import { handleAnnouncementsRequest } from "../api/_lib/announcements.js";
 import { handleAcademicAiToolRequest } from "../api/_lib/gemini.js";
 import { handleFeeTransferProofRequest } from "../api/_lib/fees-proof.js";
 import {
+  handleBillingCheckoutRequest,
+  handleBankTransferSubmitRequest,
+  handlePlatformBillingQueueRequest,
+  assertActiveSchoolSubscription,
+} from "../api/_lib/billing.js";
+import { getSupabaseServerConfig } from "../api/_lib/auth.js";
+import {
   sanitizeStudentPhotoUrl,
   getStudentInitials,
   scopeRecordsToChild,
@@ -113,6 +120,10 @@ import {
   matchDashboardShortcutHotkey,
   renderDashboardShortcutBarHtml,
 } from "../src/dashboard-shortcuts.js";
+import {
+  buildWeeklyAttendanceTrend,
+  renderWeeklyAttendanceTrendHtml,
+} from "../src/dashboard-widgets.js";
 import {
   DEFAULT_ADMISSION_NUMBER_CONFIG,
   formatAdmissionNumber,
@@ -3542,11 +3553,12 @@ test("31. Dashboard quick-actions shortcut bar provides role-aware shortcuts, Al
   assert.equal(matchDashboardShortcutHotkey({ altKey: true, shiftKey: true, key: "1" }, "admin"), null);
   assert.equal(matchDashboardShortcutHotkey({ altKey: false, key: "1" }, "admin"), null);
 
-  // Rendered HTML includes data attributes and kbd hints
+  // Rendered HTML includes data attributes, staggered entrance delay, and kbd hints
   const html = renderDashboardShortcutBarHtml("admin");
   assert.ok(html.includes('data-dashboard-shortcut="record_attendance"'));
   assert.ok(html.includes('data-dashboard-shortcut="monthly_att_pdf"'));
   assert.ok(html.includes('data-dashboard-shortcut="generate_reports"'));
+  assert.ok(html.includes("--sf-shortcut-delay:0ms") && html.includes("--sf-shortcut-delay:28ms"));
   assert.ok(html.includes("Alt+1"));
 
   // Verify DOM, CSS, and portal.js wiring
@@ -3556,6 +3568,7 @@ test("31. Dashboard quick-actions shortcut bar provides role-aware shortcuts, Al
 
   const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
   assert.ok(css.includes(".sf-shortcut-bar") && css.includes(".sf-shortcut-btn.is-primary"), "Missing shortcut bar styles in schoolflow.css");
+  assert.ok(css.includes("@keyframes sfShortcutItemIn") && css.includes("scale(1.025)"), "Missing hover scale and entrance animation in schoolflow.css");
 
   const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
   assert.ok(
@@ -3563,5 +3576,670 @@ test("31. Dashboard quick-actions shortcut bar provides role-aware shortcuts, Al
     "portal.js must render and execute dashboard shortcuts"
   );
 });
+
+// ---------------------------------------------------------------------------
+// 32. Dashboard Quick-Actions Weekly Attendance Trend Chart
+// ---------------------------------------------------------------------------
+test("32. Dashboard quick-actions weekly attendance trend chart aggregates 7-day presence percentages, prior-week delta, and renders SVG", () => {
+  const refDate = new Date(2026, 11, 16); // 2026-12-16
+  const sessions = [
+    // Current 7-day window: 2026-12-10 .. 2026-12-16
+    { id: "s1", attendance_date: "2026-12-14", class_id: "c1" },
+    { id: "s2", attendance_date: "2026-12-15", class_id: "c1" },
+    { id: "s3", attendance_date: "2026-12-16", class_id: "c1" },
+    // Prior 7-day window: 2026-12-03 .. 2026-12-09
+    { id: "p1", attendance_date: "2026-12-08", class_id: "c1" },
+  ];
+  const records = [
+    // Dec 14: 4/4 = 100% (green)
+    { session_id: "s1", student_id: "a", status: "present" },
+    { session_id: "s1", student_id: "b", status: "present" },
+    { session_id: "s1", student_id: "c", status: "late" },
+    { session_id: "s1", student_id: "d", status: "present" },
+    // Dec 15: 3/4 = 75% (amber)
+    { session_id: "s2", student_id: "a", status: "present" },
+    { session_id: "s2", student_id: "b", status: "present" },
+    { session_id: "s2", student_id: "c", status: "late" },
+    { session_id: "s2", student_id: "d", status: "absent" },
+    // Dec 16: 2/4 = 50% (red)
+    { session_id: "s3", student_id: "a", status: "present" },
+    { session_id: "s3", student_id: "b", status: "present" },
+    { session_id: "s3", student_id: "c", status: "absent" },
+    { session_id: "s3", student_id: "d", status: "absent" },
+    // Prior week Dec 8: 2/4 = 50%
+    { session_id: "p1", student_id: "a", status: "present" },
+    { session_id: "p1", student_id: "b", status: "present" },
+    { session_id: "p1", student_id: "c", status: "absent" },
+    { session_id: "p1", student_id: "d", status: "absent" },
+  ];
+
+  const trend = buildWeeklyAttendanceTrend(sessions, records, { referenceDate: refDate });
+  assert.equal(trend.days.length, 7);
+  assert.equal(trend.startIso, "2026-12-10");
+  assert.equal(trend.endIso, "2026-12-16");
+  assert.equal(trend.recordedDays, 3);
+  assert.equal(trend.avgRate, 75);
+  assert.equal(trend.prevAvgRate, 50);
+  assert.equal(trend.deltaPct, 25);
+
+  const dec14 = trend.days.find((d) => d.date === "2026-12-14");
+  const dec15 = trend.days.find((d) => d.date === "2026-12-15");
+  const dec16 = trend.days.find((d) => d.date === "2026-12-16");
+  const dec10 = trend.days.find((d) => d.date === "2026-12-10");
+  assert.equal(dec14?.ratePct, 100);
+  assert.equal(dec14?.statusTone, "green");
+  assert.equal(dec15?.ratePct, 75);
+  assert.equal(dec15?.statusTone, "amber");
+  assert.equal(dec16?.ratePct, 50);
+  assert.equal(dec16?.statusTone, "red");
+  assert.equal(dec16?.isToday, true);
+  assert.equal(dec10?.ratePct, null);
+  assert.equal(dec10?.statusTone, "muted");
+
+  const svgHtml = renderWeeklyAttendanceTrendHtml(trend);
+  assert.ok(svgHtml.includes("Weekly School Presence"), "Chart must render section title");
+  assert.ok(svgHtml.includes("sf-weekly-svg"), "Chart must render SVG visualization");
+  assert.ok(svgHtml.includes("sf-wk-trend-line"), "Chart must render smooth trajectory trend line");
+  assert.ok(svgHtml.includes("Target 90%"), "Chart must display 90% benchmark target");
+  assert.ok(svgHtml.includes("+25% vs prior week"), "Chart must display week-over-week delta");
+  assert.ok(svgHtml.includes("data-tip-value=\"100.0% presence\""), "Chart must expose interactive tooltip attributes with exact percentage");
+
+  // Empty state renders cleanly without fake data
+  const emptyTrend = buildWeeklyAttendanceTrend([], [], { referenceDate: refDate });
+  assert.equal(emptyTrend.recordedDays, 0);
+  const emptyHtml = renderWeeklyAttendanceTrendHtml(emptyTrend);
+  assert.ok(emptyHtml.includes("sf-weekly-empty") && emptyHtml.includes('data-open-tab="attendance"'));
+
+  // Verify DOM, CSS, and portal.js wiring
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('id="quickActionsWeeklyTrend"'), "Missing #quickActionsWeeklyTrend in portal.html");
+
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.ok(css.includes(".sf-qa-weekly-trend") && css.includes("@keyframes sfWeeklyBarGrow"), "Missing weekly trend chart CSS");
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(
+    portalJs.includes("buildWeeklyAttendanceTrend") && portalJs.includes("renderWeeklyAttendanceTrendHtml") && portalJs.includes("quickActionsWeeklyTrend"),
+    "portal.js must render the weekly attendance trend chart inside the quick-actions view"
+  );
+});
+
+test("33. Pre-launch blockers: billing rate limiter works, platform owner queue is RBAC-locked, subscription guard blocks locked schools, and repo hygiene holds", async () => {
+  const prevFetch = globalThis.fetch;
+  const prevEnv = {
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    PAYSTACK_SECRET_KEY: process.env.PAYSTACK_SECRET_KEY,
+    BILLING_PLATFORM_ADMIN_EMAILS: process.env.BILLING_PLATFORM_ADMIN_EMAILS,
+    SCHOOLFLOW_PROD_HOSTS: process.env.SCHOOLFLOW_PROD_HOSTS,
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+  };
+
+  const adminUserId = "11111111-1111-4111-8111-111111111111";
+  const schoolId = "22222222-2222-4222-8222-222222222222";
+  const school2Id = "33333333-3333-4333-8333-333333333333";
+
+  function makeMockReq({ method = "GET", url = "/", body = null, email = "admin@school.ng", host = "localhost:3000" } = {}) {
+    return {
+      method,
+      url,
+      headers: {
+        host,
+        authorization: "Bearer mock-valid-jwt-token-for-schoolflow-tests-" + email,
+        "x-forwarded-for": "198.51.100.42",
+      },
+      socket: { remoteAddress: "198.51.100.42" },
+      body: body !== null ? body : undefined,
+    };
+  }
+  function makeMockRes() {
+    let statusCode = 200;
+    let payload = null;
+    return {
+      headers: {},
+      writeHead(code, hdrs = {}) {
+        statusCode = code;
+        this.headers = hdrs;
+      },
+      end(raw) {
+        payload = raw ? JSON.parse(String(raw)) : null;
+      },
+      get statusCode() { return statusCode; },
+      get body() { return payload; },
+    };
+  }
+
+  try {
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_test_service_role_key";
+    process.env.PAYSTACK_SECRET_KEY = "sk_test_mock_paystack_key";
+    process.env.BILLING_PLATFORM_ADMIN_EMAILS = "founder@schoolflow.ng";
+
+    // Mock Supabase + Paystack endpoints
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      const authHeader = String(init?.headers?.Authorization || "");
+      const isFounder = authHeader.includes("founder@schoolflow.ng");
+      const callerEmail = isFounder ? "founder@schoolflow.ng" : "admin@school.ng";
+
+      if (u.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: adminUserId, email: callerEmail }), { status: 200 });
+      }
+      if (u.includes("/rest/v1/profiles?")) {
+        return new Response(JSON.stringify([{ id: adminUserId, school_id: schoolId, role: "admin", full_name: "School Admin" }]), { status: 200 });
+      }
+      if (u.includes("/rest/v1/rpc/schoolflow_my_")) {
+        return new Response(JSON.stringify(null), { status: 404 });
+      }
+      if (u.startsWith("https://api.paystack.co/transaction/initialize")) {
+        return new Response(
+          JSON.stringify({ status: true, data: { authorization_url: "https://checkout.paystack.com/mock123" } }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/v1/school_subscription_payments") && init.method === "POST") {
+        const parsed = JSON.parse(init.body || "{}");
+        return new Response(JSON.stringify([parsed]), { status: 201 });
+      }
+      if (u.includes("/rest/v1/schools?select=id,name,created_at")) {
+        return new Response(
+          JSON.stringify([
+            { id: schoolId, name: "Greenfield Academy", created_at: "2026-12-01T00:00:00Z" },
+            { id: school2Id, name: "Sunrise College", created_at: "2026-11-01T00:00:00Z" },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/v1/school_subscriptions?select=*")) {
+        return new Response(
+          JSON.stringify([
+            {
+              school_id: schoolId,
+              plan_code: "annual",
+              status: "active",
+              current_period_start: "2026-12-01T00:00:00Z",
+              current_period_end: "2027-12-01T00:00:00Z",
+              grace_days: 10,
+            },
+            {
+              school_id: school2Id,
+              plan_code: "trial",
+              status: "trialing",
+              trial_started_at: "2025-01-01T00:00:00Z",
+              trial_ends_at: "2025-01-15T00:00:00Z",
+              grace_days: 0,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes(`/rest/v1/school_subscriptions?school_id=eq.${school2Id}`)) {
+        if (init.method === "PATCH") {
+          const patch = JSON.parse(init.body || "{}");
+          return new Response(JSON.stringify([{ school_id: school2Id, ...patch }]), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              school_id: school2Id,
+              plan_code: "trial",
+              status: "trialing",
+              trial_started_at: "2025-01-01T00:00:00Z",
+              trial_ends_at: "2025-01-15T00:00:00Z",
+              grace_days: 0,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes(`/rest/v1/school_subscriptions?school_id=eq.${schoolId}`)) {
+        return new Response(
+          JSON.stringify([
+            {
+              school_id: schoolId,
+              plan_code: "annual",
+              status: "active",
+              current_period_start: "2026-12-01T00:00:00Z",
+              current_period_end: "2027-12-01T00:00:00Z",
+              grace_days: 10,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/v1/school_subscription_payments?select=")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: "pay-1",
+              school_id: school2Id,
+              plan_code: "monthly",
+              amount_ngn: 10000,
+              payment_method: "bank_transfer",
+              provider: "manual_transfer",
+              reference: "SFTR-SUNRISE-001",
+              status: "pending",
+              payer_name: "Sunrise College Ltd",
+              payer_bank: "GTBank",
+              transfer_date: "2026-12-16",
+              created_at: "2026-12-16T10:00:00Z",
+            },
+            {
+              id: "pay-2",
+              school_id: schoolId,
+              plan_code: "annual",
+              amount_ngn: 70000,
+              payment_method: "card",
+              provider: "paystack",
+              reference: "SFCD-GREEN-001",
+              status: "verified",
+              created_at: "2026-12-01T10:00:00Z",
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response("Not mocked: " + u, { status: 404 });
+    };
+
+    // 1. Billing checkout must NOT falsely 429 on first attempt (previously always returned 429!)
+    const checkoutRes = makeMockRes();
+    await handleBillingCheckoutRequest(
+      makeMockReq({ method: "POST", url: "/api/billing/checkout", body: { planCode: "monthly" } }),
+      checkoutRes
+    );
+    assert.equal(checkoutRes.statusCode, 200, "Paystack checkout must succeed instead of false 429");
+    assert.ok(checkoutRes.body?.authorizationUrl?.includes("paystack.com"));
+
+    // 2. Bank transfer submission must NOT falsely 429 on first attempt
+    const transferRes = makeMockRes();
+    await handleBankTransferSubmitRequest(
+      makeMockReq({
+        method: "POST",
+        url: "/api/billing/bank-transfer",
+        body: {
+          planCode: "annual",
+          payerName: "Greenfield Academy",
+          payerBank: "Zenith Bank",
+          transferReference: "NIP-20261216-998877",
+          transferDate: "2026-12-16",
+        },
+      }),
+      transferRes
+    );
+    assert.equal(transferRes.statusCode, 201, "Bank transfer submission must succeed instead of false 429");
+    assert.equal(transferRes.body?.submitted, true);
+
+    // 3. Platform Owner billing queue must strictly block regular school admins with 403
+    const nonOwnerRes = makeMockRes();
+    await handlePlatformBillingQueueRequest(
+      makeMockReq({ method: "GET", url: "/api/billing/platform-queue", email: "admin@school.ng" }),
+      nonOwnerRes
+    );
+    assert.equal(nonOwnerRes.statusCode, 403, "Non-platform-owner must be rejected from platform billing queue");
+
+    // 4. Platform Owner billing queue returns cross-school pending transfers & revenue KPIs
+    const ownerRes = makeMockRes();
+    await handlePlatformBillingQueueRequest(
+      makeMockReq({ method: "GET", url: "/api/billing/platform-queue", email: "founder@schoolflow.ng" }),
+      ownerRes
+    );
+    assert.equal(ownerRes.statusCode, 200);
+    assert.equal(ownerRes.body?.summary?.totalSchools, 2);
+    assert.equal(ownerRes.body?.summary?.activePaidCount, 1);
+    assert.equal(ownerRes.body?.summary?.lockedCount, 1);
+    assert.equal(ownerRes.body?.summary?.pendingTransfersCount, 1);
+    assert.equal(ownerRes.body?.summary?.totalVerifiedRevenueNgn, 70000);
+    assert.equal(ownerRes.body?.pendingTransfers?.[0]?.school_name, "Sunrise College");
+
+    // 5. Platform Owner can extend a locked school's trial
+    const extendRes = makeMockRes();
+    await handlePlatformBillingQueueRequest(
+      makeMockReq({
+        method: "POST",
+        url: "/api/billing/platform-queue",
+        email: "founder@schoolflow.ng",
+        body: { action: "extend_trial", schoolId: school2Id, extraDays: 14 },
+      }),
+      extendRes
+    );
+    assert.equal(extendRes.statusCode, 200);
+    assert.equal(extendRes.body?.updated, true);
+    assert.equal(extendRes.body?.subscription?.isLocked, false);
+
+    // 6. assertActiveSchoolSubscription blocks expired/locked school and allows active school
+    const lockedCheck = await assertActiveSchoolSubscription(makeMockReq(), school2Id);
+    assert.equal(lockedCheck.allowed, false);
+    assert.equal(lockedCheck.statusCode, 402);
+
+    const activeCheck = await assertActiveSchoolSubscription(makeMockReq(), schoolId);
+    assert.equal(activeCheck.allowed, true);
+
+    // 7. Custom production domains via SCHOOLFLOW_PROD_HOSTS resolve to Production Supabase
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_ANON_KEY;
+    process.env.SCHOOLFLOW_PROD_HOSTS = "app.schoolflow.ng,schoolflow.ng";
+    const prodCfg = getSupabaseServerConfig({ headers: { host: "app.schoolflow.ng" } });
+    assert.ok(prodCfg.url.includes("rkwcfkkckfitcgvstekr"), "Custom prod host must resolve to Production Supabase");
+
+    // 8. UI, migration, and repo hygiene assertions
+    const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+    assert.ok(portalHtml.includes('id="platformBillingConsole"'), "Missing Platform Owner Billing Console in portal.html");
+
+    const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+    assert.ok(
+      portalJs.includes("const showWebhook=Boolean(billingState?.isPlatformOwner)"),
+      "Webhook URL setup hint must be restricted to Platform Owners only"
+    );
+    assert.ok(
+      !fs.existsSync(path.resolve("SchoolFlow-Full-Project-Backup.zip")),
+      "Backup zip must be removed from project root"
+    );
+    assert.ok(fs.existsSync(path.resolve(".gitignore")), ".gitignore must exist");
+
+    const migrationSql = fs.readFileSync(
+      path.resolve("supabase/migrations/20261216120000_extend_subscription_enforcement.sql"),
+      "utf8"
+    );
+    assert.ok(
+      migrationSql.includes("school_announcements") &&
+        migrationSql.includes("school_meetings") &&
+        migrationSql.includes("school_fee_discounts") &&
+        migrationSql.includes("NOTIFY pgrst, 'reload schema'"),
+      "Extended subscription enforcement migration must cover newer tables and reload schema"
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("34. Commercial landing page, NDPA legal pages, signup deep-link & PDF subscription invoice model", async () => {
+  const { buildSubscriptionInvoiceModel } = await import("../src/subscription-invoice-pdf.js");
+
+  // 1. Verified annual Paystack payment produces Official Subscription Payment Receipt
+  const annualReceipt = buildSubscriptionInvoiceModel(
+    {
+      reference: "SF-ANN-20269912",
+      plan_code: "annual",
+      payment_method: "card",
+      amount_ngn: 70000,
+      status: "verified",
+      created_at: "2026-09-01T10:15:00.000Z",
+      verified_at: "2026-09-01T10:16:00.000Z",
+    },
+    {
+      schoolName: "Greenfield Academy Lagos",
+      schoolId: "sch-greenfield-01",
+      adminEmail: "principal@greenfield.edu.ng",
+      subscription: { current_period_end: "2027-09-01T10:16:00.000Z" },
+    }
+  );
+  assert.equal(annualReceipt.documentTitle, "Official Subscription Payment Receipt");
+  assert.equal(annualReceipt.statusLabel, "PAID & VERIFIED");
+  assert.equal(annualReceipt.isVerified, true);
+  assert.equal(annualReceipt.amountFormatted, "NGN 70,000.00");
+  assert.equal(annualReceipt.graceDays, 10);
+  assert.equal(annualReceipt.providerLabel, "Paystack (Card / Bank / USSD)");
+  assert.ok(annualReceipt.invoiceNumber.startsWith("RCP-SF-2026-"));
+  assert.ok(annualReceipt.filename.startsWith("schoolflow-receipt-greenfield-academy-lagos-"));
+  assert.ok(annualReceipt.filename.endsWith(".pdf"));
+
+  // 2. Pending monthly bank transfer produces Subscription Proforma Invoice
+  const monthlyInvoice = buildSubscriptionInvoiceModel(
+    {
+      reference: "NIP-GTB-448810",
+      plan_code: "monthly",
+      payment_method: "bank_transfer",
+      amount_ngn: 10000,
+      status: "pending",
+      transfer_date: "2026-10-05",
+      payer_name: "Mrs Adebayo",
+      payer_bank: "GTBank",
+    },
+    {
+      schoolName: "Crestview High",
+      schoolId: "sch-crestview-02",
+      adminEmail: "bursar@crestview.edu.ng",
+    }
+  );
+  assert.equal(monthlyInvoice.documentTitle, "Subscription Proforma Invoice");
+  assert.equal(monthlyInvoice.statusLabel, "PENDING VERIFICATION");
+  assert.equal(monthlyInvoice.isVerified, false);
+  assert.equal(monthlyInvoice.amountFormatted, "NGN 10,000.00");
+  assert.equal(monthlyInvoice.graceDays, 5);
+  assert.equal(monthlyInvoice.providerLabel, "Direct Bank Transfer");
+  assert.ok(monthlyInvoice.invoiceNumber.startsWith("INV-SF-2026-"));
+  assert.ok(monthlyInvoice.notes.includes("Mrs Adebayo"));
+  assert.ok(monthlyInvoice.filename.startsWith("schoolflow-invoice-crestview-high-"));
+
+  // 3. Public landing page SEO, pricing & navigation checks (no noindex redirect)
+  const indexHtml = fs.readFileSync(path.resolve("index.html"), "utf8");
+  assert.ok(!indexHtml.includes("noindex"), "index.html must be publicly indexable (no noindex meta)");
+  assert.ok(indexHtml.includes('property="og:title"'), "index.html must include OpenGraph metadata");
+  assert.ok(indexHtml.includes('name="twitter:card"'), "index.html must include Twitter Card metadata");
+  assert.ok(indexHtml.includes('application/ld+json'), "index.html must include Schema.org JSON-LD");
+  assert.ok(indexHtml.includes("₦10,000") && indexHtml.includes("₦70,000"), "index.html must display NGN pricing");
+  assert.ok(indexHtml.includes("/portal.html?mode=signup"), "index.html must link free-trial CTAs to ?mode=signup");
+  assert.ok(indexHtml.includes("/privacy.html") && indexHtml.includes("/terms.html"), "index.html must link legal pages");
+
+  // 4. Legal pages exist and are linked from portal, parent, and public admissions pages
+  const privacyHtml = fs.readFileSync(path.resolve("privacy.html"), "utf8");
+  const termsHtml = fs.readFileSync(path.resolve("terms.html"), "utf8");
+  assert.ok(privacyHtml.includes("Data Controller") && privacyHtml.includes("NDPA"), "privacy.html must cover NDPA & Data Controller roles");
+  assert.ok(termsHtml.includes("14-day") && termsHtml.includes("Refund"), "terms.html must cover trial, grace, and refund terms");
+
+  for (const page of ["portal.html", "parent.html", "apply.html"]) {
+    const html = fs.readFileSync(path.resolve(page), "utf8");
+    assert.ok(html.includes("/privacy.html"), `${page} must link to /privacy.html`);
+    assert.ok(html.includes("/terms.html"), `${page} must link to /terms.html`);
+  }
+
+  // 5. Build, portal wiring, and service worker checks
+  const buildMjs = fs.readFileSync(path.resolve("build.mjs"), "utf8");
+  assert.ok(
+    buildMjs.includes("privacy.html") && buildMjs.includes("terms.html") && buildMjs.includes("landing.css"),
+    "build.mjs must copy privacy.html, terms.html, and landing.css into dist"
+  );
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(portalJs.includes("downloadSubscriptionInvoicePdf"), "src/portal.js must wire PDF subscription invoice downloads");
+  assert.ok(portalJs.includes("initAuthParams.get('mode')==='signup'"), "src/portal.js must deep-link ?mode=signup to school admin signup");
+});
+
+test("35. Weekly attendance trend date range picker filter supports previous weeks, terms, custom ranges & weekly bucketing", async () => {
+  const {
+    resolveWeeklyTrendDateRange,
+    shiftWeeklyTrendDateRange,
+    buildWeeklyAttendanceTrend,
+    renderWeeklyAttendanceTrendHtml,
+  } = await import("../src/dashboard-widgets.js");
+
+  const refDate = new Date(2026, 11, 16); // 2026-12-16
+
+  // 1. Presets resolve accurately (last_7d, prev_week, term_1, term_2, custom, invalid)
+  const last7 = resolveWeeklyTrendDateRange("last_7d", { referenceDate: refDate });
+  assert.equal(last7.startDate, "2026-12-10");
+  assert.equal(last7.endDate, "2026-12-16");
+  assert.equal(last7.isDefault, true);
+
+  const prevWk = resolveWeeklyTrendDateRange("prev_week", { referenceDate: refDate });
+  assert.equal(prevWk.startDate, "2026-12-03");
+  assert.equal(prevWk.endDate, "2026-12-09");
+  assert.equal(prevWk.isDefault, false);
+
+  const term1 = resolveWeeklyTrendDateRange("term_1", { referenceDate: refDate, academicYear: "2026/2027" });
+  assert.equal(term1.startDate, "2026-09-01");
+  assert.equal(term1.endDate, "2026-12-20");
+  assert.ok(term1.rangeLabel.includes("First Term (2026/2027)"));
+
+  const term2 = resolveWeeklyTrendDateRange("term_2", { referenceDate: refDate, academicYear: "2025/2026" });
+  assert.equal(term2.startDate, "2026-01-05");
+  assert.equal(term2.endDate, "2026-04-15");
+
+  const invalidCustom = resolveWeeklyTrendDateRange("custom", {
+    referenceDate: refDate,
+    startDate: "2026-12-15",
+    endDate: "2026-12-01",
+  });
+  assert.equal(invalidCustom.invalidRange, true);
+
+  // 2. Stepping backward and forward works cleanly and clamps forward to today
+  const stepBack1 = shiftWeeklyTrendDateRange(last7.startDate, last7.endDate, -1, { referenceDate: refDate });
+  assert.equal(stepBack1.preset, "prev_week");
+  assert.equal(stepBack1.startDate, "2026-12-03");
+  assert.equal(stepBack1.endDate, "2026-12-09");
+
+  const stepBack2 = shiftWeeklyTrendDateRange(stepBack1.startDate, stepBack1.endDate, -1, { referenceDate: refDate });
+  assert.equal(stepBack2.startDate, "2026-11-26");
+  assert.equal(stepBack2.endDate, "2026-12-02");
+
+  const stepFwdBackToDefault = shiftWeeklyTrendDateRange(stepBack1.startDate, stepBack1.endDate, 1, { referenceDate: refDate });
+  assert.equal(stepFwdBackToDefault.preset, "last_7d");
+  assert.equal(stepFwdBackToDefault.endDate, "2026-12-16");
+
+  // 3. Previous week trend calculates daily percentages + delta vs 2 weeks ago
+  const sessions = [
+    { id: "s_w2", attendance_date: "2026-11-30" },
+    { id: "s_prev1", attendance_date: "2026-12-04" },
+    { id: "s_prev2", attendance_date: "2026-12-08" },
+    { id: "s_term_early", attendance_date: "2026-09-10" },
+    { id: "s_term_mid", attendance_date: "2026-10-15" },
+  ];
+  const records = [
+    // Two weeks ago (80%)
+    { session_id: "s_w2", status: "present" },
+    { session_id: "s_w2", status: "present" },
+    { session_id: "s_w2", status: "present" },
+    { session_id: "s_w2", status: "present" },
+    { session_id: "s_w2", status: "absent" },
+    // Previous week (90%: 9 present+late / 10 total)
+    { session_id: "s_prev1", status: "present" },
+    { session_id: "s_prev1", status: "present" },
+    { session_id: "s_prev1", status: "present" },
+    { session_id: "s_prev1", status: "present" },
+    { session_id: "s_prev1", status: "late" },
+    { session_id: "s_prev2", status: "present" },
+    { session_id: "s_prev2", status: "present" },
+    { session_id: "s_prev2", status: "present" },
+    { session_id: "s_prev2", status: "present" },
+    { session_id: "s_prev2", status: "absent" },
+    // Early First Term
+    { session_id: "s_term_early", status: "present" },
+    { session_id: "s_term_early", status: "present" },
+    { session_id: "s_term_early", status: "absent" },
+    { session_id: "s_term_mid", status: "present" },
+    { session_id: "s_term_mid", status: "present" },
+  ];
+
+  const prevWeekTrend = buildWeeklyAttendanceTrend(sessions, records, {
+    referenceDate: refDate,
+    preset: prevWk.preset,
+    startDate: prevWk.startDate,
+    endDate: prevWk.endDate,
+    rangeLabel: prevWk.rangeLabel,
+  });
+  assert.equal(prevWeekTrend.granularity, "day");
+  assert.equal(prevWeekTrend.days.length, 7);
+  assert.equal(prevWeekTrend.recordedDays, 2);
+  assert.equal(prevWeekTrend.avgRate, 90);
+  assert.equal(prevWeekTrend.prevAvgRate, 80);
+  assert.equal(prevWeekTrend.deltaPct, 10);
+
+  // 4. Full First Term automatically buckets into weekly columns for readability
+  const termTrend = buildWeeklyAttendanceTrend(sessions, records, {
+    referenceDate: refDate,
+    preset: term1.preset,
+    startDate: term1.startDate,
+    endDate: term1.endDate,
+    rangeLabel: term1.rangeLabel,
+  });
+  assert.equal(termTrend.granularity, "week");
+  assert.ok(termTrend.days.length >= 15 && termTrend.days.length <= 17, "First Term should span ~16 weekly buckets");
+  assert.equal(termTrend.recordedDays, 5);
+  assert.equal(termTrend.days[0].weekdayShort, "Wk 1");
+
+  const termHtml = renderWeeklyAttendanceTrendHtml(termTrend);
+  assert.ok(termHtml.includes("School Presence Trend (Weekly)"));
+  assert.ok(termHtml.includes("First Term (2026/2027)"));
+  assert.ok(termHtml.includes("Wk 1"));
+
+  // 5. Invalid custom range renders a safe warning + reset trigger
+  const invalidTrend = buildWeeklyAttendanceTrend(sessions, records, {
+    referenceDate: refDate,
+    preset: "custom",
+    startDate: "2026-12-15",
+    endDate: "2026-12-01",
+  });
+  assert.equal(invalidTrend.invalidRange, true);
+  const invalidHtml = renderWeeklyAttendanceTrendHtml(invalidTrend);
+  assert.ok(invalidHtml.includes('data-weekly-reset="1"'));
+
+  // 6. Verify DOM filter bar in portal.html & wiring in src/portal.js
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  for (const id of [
+    "weeklyTrendFilterBar",
+    "weeklyTrendPreset",
+    "weeklyTrendStartDate",
+    "weeklyTrendEndDate",
+    "weeklyTrendPrevBtn",
+    "weeklyTrendNextBtn",
+    "weeklyTrendResetBtn",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `Missing #${id} in portal.html`);
+  }
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(portalJs.includes("resolveWeeklyTrendDateRange"), "src/portal.js must wire resolveWeeklyTrendDateRange");
+  assert.ok(portalJs.includes("ensureWeeklyTrendHistoricalData"), "src/portal.js must load historical term sessions on demand");
+});
+
+test("36. Weekly attendance trend chart includes smooth render animations and hover tooltips with exact percentage figures", async () => {
+  const { buildWeeklyAttendanceTrend, renderWeeklyAttendanceTrendHtml } = await import("../src/dashboard-widgets.js");
+
+  const refDate = new Date(2026, 11, 16);
+  const sessions = [
+    { id: "s1", attendance_date: "2026-12-15" },
+    { id: "s2", attendance_date: "2026-12-16" },
+  ];
+  const records = [
+    // Day 1: 11 present, 1 late, 1 absent => 12/13 = 92.3% presence (84.6% present, 7.7% late, 7.7% absent)
+    ...Array.from({ length: 11 }, () => ({ session_id: "s1", status: "present" })),
+    { session_id: "s1", status: "late" },
+    { session_id: "s1", status: "absent" },
+    // Day 2: 6 present, 0 late, 4 absent => 6/10 = 60.0% presence (below 90% target => -30.0%)
+    ...Array.from({ length: 6 }, () => ({ session_id: "s2", status: "present" })),
+    ...Array.from({ length: 4 }, () => ({ session_id: "s2", status: "absent" })),
+  ];
+
+  const trend = buildWeeklyAttendanceTrend(sessions, records, { referenceDate: refDate });
+  const html = renderWeeklyAttendanceTrendHtml(trend);
+
+  // Exact 1-decimal percentage figures in tooltip attributes
+  assert.ok(html.includes('data-tip-value="92.3% presence"'), "Tooltip must show exact 1-decimal percentage (92.3%)");
+  assert.ok(html.includes('data-tip-value="60.0% presence"'), "Tooltip must format whole numbers with exact .0% (60.0%)");
+  assert.ok(html.includes('data-tip-badge="+2.3% vs 90% target"'), "Tooltip must include exact target variance badge");
+  assert.ok(html.includes('data-tip-badge="-30.0% vs 90% target"'), "Tooltip must show negative target variance badge");
+  assert.ok(html.includes("Present 11 (84.6%)"), "Tooltip meta must include exact present percentage");
+  assert.ok(html.includes("Late 1 (7.7%)"), "Tooltip meta must include exact late percentage");
+  assert.ok(html.includes("Absent 1 (7.7%)"), "Tooltip meta must include exact absent percentage");
+
+  // Smooth chart render animation markup & hover highlight elements
+  assert.ok(html.includes('class="sf-weekly-svg sf-anim-chart"'), "Weekly SVG must animate on render");
+  assert.ok(html.includes('class="sf-wk-trend-line" pathLength="100"'), "Trajectory line must animate via pathLength=100");
+  assert.ok(html.includes('class="sf-wk-dot"'), "Trajectory dots must use animated .sf-wk-dot class");
+  assert.ok(html.includes("sf-wk-val-anim"), "Column percentage labels must animate in smoothly");
+  assert.ok(html.includes("sf-wk-hover-band") && html.includes("sf-wk-guide"), "Hover band and vertical guide must be rendered");
+
+  // CSS keyframes, tooltip tones, and reduced-motion safeguards
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.ok(css.includes("@keyframes sfWeeklyLineDraw"), "CSS must define sfWeeklyLineDraw keyframe");
+  assert.ok(css.includes("@keyframes sfWeeklyDotPop"), "CSS must define sfWeeklyDotPop keyframe");
+  assert.ok(css.includes("@keyframes sfWeeklyLabelFade"), "CSS must define sfWeeklyLabelFade keyframe");
+  assert.ok(css.includes(".sf-tip-value.sf-tip-red"), "CSS must style red tooltip values for low attendance");
+  assert.ok(css.includes(".sf-chart-tooltip.is-visible"), "CSS must animate tooltip visibility smoothly");
+});
+
 
 

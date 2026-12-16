@@ -1,14 +1,18 @@
-const CACHE_NAME = "schoolflow-shell-v17";
+const CACHE_NAME = "schoolflow-shell-v18";
 const PRECACHE_URLS = [
+  "/",
   "/portal.html",
   "/parent.html",
   "/apply.html",
+  "/privacy.html",
+  "/terms.html",
   "/manifest.webmanifest",
   "/icon.svg",
   "/pwa-192x192.png",
   "/pwa-512x512.png",
   "/apple-touch-icon.png",
   "/assets/schoolflow.css",
+  "/assets/landing.css",
   "/assets/portal.js",
   "/assets/parent.js",
   "/assets/apply.js"

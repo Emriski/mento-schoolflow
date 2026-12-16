@@ -1227,13 +1227,30 @@ export function bindDashboardChartTooltips(containerEl) {
   if (!containerEl || containerEl.dataset.sfTooltipsBound === "1") return;
   containerEl.dataset.sfTooltipsBound = "1";
 
+  let activeCol = null;
+
+  const setActiveCol = (target) => {
+    const nextCol = target?.closest?.(".sf-wk-col, .sf-chart-point, .sf-chart-bar-group") || null;
+    if (activeCol && activeCol !== nextCol) {
+      activeCol.classList.remove("is-active");
+    }
+    if (nextCol) {
+      nextCol.classList.add("is-active");
+    }
+    activeCol = nextCol;
+  };
+
   const showTip = (target, pointerEvent) => {
     const host = target.closest(".sf-tooltip-host");
     const tip = host?.querySelector(".sf-chart-tooltip");
     if (!host || !tip) return;
 
+    setActiveCol(target);
+
     const title = target.getAttribute("data-tip-title") || "";
     const val = target.getAttribute("data-tip-value") || "";
+    const badge = target.getAttribute("data-tip-badge") || "";
+    const badgeTone = target.getAttribute("data-tip-badge-tone") || "neutral";
     const meta = target.getAttribute("data-tip-meta") || "";
     const tone = target.getAttribute("data-tip-tone") || "blue";
 
@@ -1241,14 +1258,20 @@ export function bindDashboardChartTooltips(containerEl) {
       '<div class="sf-tip-title">' +
       esc(title) +
       "</div>" +
+      '<div class="sf-tip-value-row">' +
       '<div class="sf-tip-value sf-tip-' +
       esc(tone) +
       '">' +
       esc(val) +
       "</div>" +
+      (badge
+        ? '<span class="sf-tip-badge sf-tip-badge-' + esc(badgeTone) + '">' + esc(badge) + "</span>"
+        : "") +
+      "</div>" +
       (meta ? '<div class="sf-tip-meta">' + esc(meta) + "</div>" : "");
 
     tip.classList.remove("hidden");
+    tip.classList.add("is-visible");
     tip.setAttribute("aria-hidden", "false");
 
     const hostRect = host.getBoundingClientRect();
@@ -1260,8 +1283,8 @@ export function bindDashboardChartTooltips(containerEl) {
       ? pointerEvent.clientY - hostRect.top
       : targetRect.top - hostRect.top;
 
-    const tipW = tip.offsetWidth || 180;
-    const tipH = tip.offsetHeight || 64;
+    const tipW = tip.offsetWidth || 196;
+    const tipH = tip.offsetHeight || 72;
     const left = Math.max(8, Math.min(hostRect.width - tipW - 8, anchorX - tipW / 2));
     const aboveTop = anchorY - tipH - 14;
     const top = aboveTop >= 4 ? aboveTop : Math.min(Math.max(4, hostRect.height - tipH - 4), anchorY + 16);
@@ -1271,7 +1294,9 @@ export function bindDashboardChartTooltips(containerEl) {
   };
 
   const hideAll = () => {
+    setActiveCol(null);
     containerEl.querySelectorAll(".sf-chart-tooltip").forEach((tip) => {
+      tip.classList.remove("is-visible");
       tip.classList.add("hidden");
       tip.setAttribute("aria-hidden", "true");
     });
@@ -1412,3 +1437,764 @@ export function renderSchoolCalendarHtml({ year, month, recordedDates = new Set(
     "</div>"
   );
 }
+
+/* ============================================================================
+ * 7. WEEKLY ATTENDANCE TREND CHART (Date-Range & Term Filterable for Quick Actions)
+ * ============================================================================ */
+
+function weekdayShortLabel(iso) {
+  if (!iso) return "";
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!y || !m || !d) return iso;
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString("en-GB", { weekday: "short" });
+}
+
+function parseIsoLocalDate(raw) {
+  const s = String(raw || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (
+    Number.isNaN(dt.getTime()) ||
+    dt.getFullYear() !== y ||
+    dt.getMonth() !== m - 1 ||
+    dt.getDate() !== d
+  ) {
+    return null;
+  }
+  return dt;
+}
+
+function diffCalendarDaysInclusive(startDt, endDt) {
+  const utcStart = Date.UTC(startDt.getFullYear(), startDt.getMonth(), startDt.getDate());
+  const utcEnd = Date.UTC(endDt.getFullYear(), endDt.getMonth(), endDt.getDate());
+  return Math.round((utcEnd - utcStart) / 86400000) + 1;
+}
+
+function formatRangeSpanLabel(startIso, endIso) {
+  if (!startIso || !endIso) return "";
+  if (startIso === endIso) return shortDateLabel(startIso);
+  const sYear = startIso.slice(0, 4);
+  const eYear = endIso.slice(0, 4);
+  if (sYear !== eYear) {
+    return `${shortDateLabel(startIso)} ${sYear} – ${shortDateLabel(endIso)} ${eYear}`;
+  }
+  return `${shortDateLabel(startIso)} – ${shortDateLabel(endIso)}`;
+}
+
+function classifyPresenceTone(ratePct, total) {
+  if (!total || ratePct === null || ratePct === undefined) return "muted";
+  if (ratePct >= 90) return "green";
+  if (ratePct >= 75) return "amber";
+  return "red";
+}
+
+/**
+ * Resolves a named preset (last_7d, prev_week, last_14d, this_month, term_1,
+ * term_2, term_3, or custom) into validated startDate/endDate ISO strings and
+ * human-readable labels for the weekly attendance trend filter.
+ */
+export function resolveWeeklyTrendDateRange(
+  preset = "last_7d",
+  { referenceDate = new Date(), startDate = "", endDate = "", academicYear = "" } = {}
+) {
+  const ref =
+    referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime())
+      ? new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate())
+      : new Date();
+  const todayIso = isoDate(ref);
+  const key = String(preset || "last_7d").trim().toLowerCase();
+
+  // Resolve academic year start (e.g. "2026/2027" -> 2026, or infer from referenceDate)
+  const parsedAyStart = parseAcademicYearStart(academicYear);
+  const ayStart = parsedAyStart > 0 ? parsedAyStart : ref.getMonth() >= 8 ? ref.getFullYear() : ref.getFullYear() - 1;
+  const ayLabel = `${ayStart}/${ayStart + 1}`;
+
+  if (key === "prev_week") {
+    const end = new Date(ref);
+    end.setDate(ref.getDate() - 7);
+    const start = new Date(end);
+    start.setDate(end.getDate() - 6);
+    const sIso = isoDate(start);
+    const eIso = isoDate(end);
+    return {
+      preset: "prev_week",
+      startDate: sIso,
+      endDate: eIso,
+      rangeLabel: `Previous week · ${formatRangeSpanLabel(sIso, eIso)}`,
+      isDefault: false,
+      invalidRange: false,
+    };
+  }
+
+  if (key === "last_14d") {
+    const start = new Date(ref);
+    start.setDate(ref.getDate() - 13);
+    const sIso = isoDate(start);
+    return {
+      preset: "last_14d",
+      startDate: sIso,
+      endDate: todayIso,
+      rangeLabel: `Last 14 days · ${formatRangeSpanLabel(sIso, todayIso)}`,
+      isDefault: false,
+      invalidRange: false,
+    };
+  }
+
+  if (key === "this_month") {
+    const start = new Date(ref.getFullYear(), ref.getMonth(), 1);
+    const sIso = isoDate(start);
+    const monthName = start.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+    return {
+      preset: "this_month",
+      startDate: sIso,
+      endDate: todayIso,
+      rangeLabel: monthName,
+      isDefault: false,
+      invalidRange: false,
+    };
+  }
+
+  if (key === "term_1") {
+    const sIso = `${ayStart}-09-01`;
+    const eIso = `${ayStart}-12-20`;
+    return {
+      preset: "term_1",
+      startDate: sIso,
+      endDate: eIso,
+      rangeLabel: `First Term (${ayLabel})`,
+      isDefault: false,
+      invalidRange: false,
+    };
+  }
+
+  if (key === "term_2") {
+    const sIso = `${ayStart + 1}-01-05`;
+    const eIso = `${ayStart + 1}-04-15`;
+    return {
+      preset: "term_2",
+      startDate: sIso,
+      endDate: eIso,
+      rangeLabel: `Second Term (${ayLabel})`,
+      isDefault: false,
+      invalidRange: false,
+    };
+  }
+
+  if (key === "term_3") {
+    const sIso = `${ayStart + 1}-04-25`;
+    const eIso = `${ayStart + 1}-07-31`;
+    return {
+      preset: "term_3",
+      startDate: sIso,
+      endDate: eIso,
+      rangeLabel: `Third Term (${ayLabel})`,
+      isDefault: false,
+      invalidRange: false,
+    };
+  }
+
+  if (key === "custom") {
+    const sDt = parseIsoLocalDate(startDate);
+    const eDt = parseIsoLocalDate(endDate);
+    if (!sDt || !eDt) {
+      const fallbackStart = new Date(ref);
+      fallbackStart.setDate(ref.getDate() - 6);
+      const sIso = isoDate(fallbackStart);
+      return {
+        preset: "custom",
+        startDate: sIso,
+        endDate: todayIso,
+        rangeLabel: formatRangeSpanLabel(sIso, todayIso),
+        isDefault: false,
+        invalidRange: false,
+      };
+    }
+    const sIso = isoDate(sDt);
+    const eIso = isoDate(eDt);
+    const invalidRange = sIso > eIso;
+    return {
+      preset: "custom",
+      startDate: sIso,
+      endDate: eIso,
+      rangeLabel: invalidRange ? "Invalid date range" : formatRangeSpanLabel(sIso, eIso),
+      isDefault: false,
+      invalidRange,
+    };
+  }
+
+  // Default: last_7d
+  const start = new Date(ref);
+  start.setDate(ref.getDate() - 6);
+  const sIso = isoDate(start);
+  return {
+    preset: "last_7d",
+    startDate: sIso,
+    endDate: todayIso,
+    rangeLabel: "Last 7 days",
+    isDefault: true,
+    invalidRange: false,
+  };
+}
+
+/**
+ * Steps a weekly/custom date range backward (direction = -1) or forward (+1)
+ * by its current span (capped at today when stepping forward).
+ */
+export function shiftWeeklyTrendDateRange(
+  startIso,
+  endIso,
+  direction = -1,
+  { referenceDate = new Date() } = {}
+) {
+  const ref =
+    referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime())
+      ? new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate())
+      : new Date();
+  const sDt = parseIsoLocalDate(startIso);
+  const eDt = parseIsoLocalDate(endIso);
+  if (!sDt || !eDt || sDt > eDt) {
+    return resolveWeeklyTrendDateRange("last_7d", { referenceDate: ref });
+  }
+  const span = Math.max(1, diffCalendarDaysInclusive(sDt, eDt));
+  const step = direction < 0 ? -span : span;
+
+  let nextStart = new Date(sDt);
+  let nextEnd = new Date(eDt);
+  nextStart.setDate(nextStart.getDate() + step);
+  nextEnd.setDate(nextEnd.getDate() + step);
+
+  if (direction > 0 && nextEnd > ref) {
+    nextEnd = new Date(ref);
+    nextStart = new Date(nextEnd);
+    nextStart.setDate(nextEnd.getDate() - (span - 1));
+  }
+
+  const nextStartIso = isoDate(nextStart);
+  const nextEndIso = isoDate(nextEnd);
+  const todayIso = isoDate(ref);
+  const default7 = resolveWeeklyTrendDateRange("last_7d", { referenceDate: ref });
+  if (nextStartIso === default7.startDate && nextEndIso === todayIso) {
+    return default7;
+  }
+  const prevWeek = resolveWeeklyTrendDateRange("prev_week", { referenceDate: ref });
+  if (nextStartIso === prevWeek.startDate && nextEndIso === prevWeek.endDate) {
+    return prevWeek;
+  }
+  return {
+    preset: "custom",
+    startDate: nextStartIso,
+    endDate: nextEndIso,
+    rangeLabel: formatRangeSpanLabel(nextStartIso, nextEndIso),
+    isDefault: false,
+    invalidRange: false,
+  };
+}
+
+/**
+ * Builds a deterministic school presence trend for either the default 7-day
+ * window ending on referenceDate or an explicit custom/term date range
+ * (startDate..endDate), plus period-over-period comparison against the
+ * immediately preceding window of equal length.
+ * Ranges > 14 days automatically aggregate into weekly buckets for clarity.
+ */
+export function buildWeeklyAttendanceTrend(
+  sessions,
+  records,
+  {
+    referenceDate = new Date(),
+    benchmarkPct = 90,
+    startDate = "",
+    endDate = "",
+    rangeLabel = "",
+    preset = "last_7d",
+  } = {}
+) {
+  const ref =
+    referenceDate instanceof Date && !Number.isNaN(referenceDate.getTime())
+      ? new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate())
+      : new Date();
+  const todayIso = isoDate(ref);
+
+  let startDt;
+  let endDt;
+  const hasExplicitRange = Boolean(String(startDate || "").trim() && String(endDate || "").trim());
+
+  if (hasExplicitRange) {
+    const parsedStart = parseIsoLocalDate(startDate);
+    const parsedEnd = parseIsoLocalDate(endDate);
+    if (!parsedStart || !parsedEnd || parsedStart > parsedEnd) {
+      return {
+        startIso: String(startDate || "").trim(),
+        endIso: String(endDate || "").trim(),
+        prevStartIso: "",
+        prevEndIso: "",
+        preset,
+        rangeLabel: rangeLabel || "Invalid date range",
+        compareLabel: "vs prior period",
+        granularity: "day",
+        spanDays: 0,
+        benchmarkPct,
+        invalidRange: true,
+        isCustomRange: true,
+        days: [],
+        recordedDays: 0,
+        avgRate: null,
+        prevAvgRate: null,
+        deltaPct: null,
+        totalPresent: 0,
+        totalLate: 0,
+        totalAbsent: 0,
+        totalMarks: 0,
+        bestDay: null,
+        lowestDay: null,
+      };
+    }
+    startDt = parsedStart;
+    endDt = parsedEnd;
+    // Cap span at 366 days to guard against accidental multi-decade ranges
+    if (diffCalendarDaysInclusive(startDt, endDt) > 366) {
+      endDt = new Date(startDt);
+      endDt.setDate(startDt.getDate() + 365);
+    }
+  } else {
+    endDt = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+    startDt = new Date(endDt);
+    startDt.setDate(endDt.getDate() - 6);
+  }
+
+  const spanDays = diffCalendarDaysInclusive(startDt, endDt);
+  const prevEnd = new Date(startDt);
+  prevEnd.setDate(startDt.getDate() - 1);
+  const prevStart = new Date(prevEnd);
+  prevStart.setDate(prevEnd.getDate() - (spanDays - 1));
+
+  const startIso = isoDate(startDt);
+  const endIso = isoDate(endDt);
+  const prevStartIso = isoDate(prevStart);
+  const prevEndIso = isoDate(prevEnd);
+
+  const currAgg = aggregateAttendanceWindow(sessions, records, startIso, endIso);
+  const prevAgg = aggregateAttendanceWindow(sessions, records, prevStartIso, prevEndIso);
+  const currByDate = new Map((currAgg.points || []).map((p) => [p.date, p]));
+
+  const granularity = spanDays > 14 ? "week" : "day";
+  const days = [];
+  let totalPresent = 0;
+  let totalLate = 0;
+  let totalAbsent = 0;
+  let totalMarks = 0;
+  let recordedDays = 0;
+  let bestDay = null;
+  let lowestDay = null;
+
+  if (granularity === "day") {
+    for (let i = 0; i < spanDays; i++) {
+      const dt = new Date(startDt);
+      dt.setDate(startDt.getDate() + i);
+      const iso = isoDate(dt);
+      const agg = currByDate.get(iso);
+      const present = agg ? agg.present : 0;
+      const late = agg ? agg.late : 0;
+      const absent = agg ? agg.absent : 0;
+      const total = agg ? agg.total : 0;
+      const sessionCount = agg ? agg.sessions : 0;
+      const ratePct = total > 0 ? Math.round(((present + late) / total) * 1000) / 10 : null;
+      const statusTone = classifyPresenceTone(ratePct, total);
+
+      const dayRow = {
+        date: iso,
+        endDate: iso,
+        weekdayShort: weekdayShortLabel(iso),
+        shortLabel: shortDateLabel(iso),
+        fullLabel: fullDateLabel(iso),
+        isToday: iso === todayIso,
+        present,
+        late,
+        absent,
+        total,
+        sessions: sessionCount,
+        recordedDaysInBucket: total > 0 ? 1 : 0,
+        ratePct,
+        statusTone,
+      };
+      days.push(dayRow);
+
+      if (total > 0) {
+        recordedDays += 1;
+        totalPresent += present;
+        totalLate += late;
+        totalAbsent += absent;
+        totalMarks += total;
+        if (!bestDay || ratePct > bestDay.ratePct) bestDay = dayRow;
+        if (!lowestDay || ratePct < lowestDay.ratePct) lowestDay = dayRow;
+      }
+    }
+  } else {
+    // Weekly buckets (7-day chunks starting at startDt, clamped to endDt)
+    let weekCursor = new Date(startDt);
+    let weekIndex = 1;
+    while (weekCursor <= endDt) {
+      const bucketStart = new Date(weekCursor);
+      const bucketEnd = new Date(weekCursor);
+      bucketEnd.setDate(bucketEnd.getDate() + 6);
+      if (bucketEnd > endDt) bucketEnd.setTime(endDt.getTime());
+
+      let present = 0;
+      let late = 0;
+      let absent = 0;
+      let total = 0;
+      let sessionCount = 0;
+      let recordedInWeek = 0;
+      let includesToday = false;
+
+      const dayCursor = new Date(bucketStart);
+      while (dayCursor <= bucketEnd) {
+        const dIso = isoDate(dayCursor);
+        if (dIso === todayIso) includesToday = true;
+        const agg = currByDate.get(dIso);
+        if (agg && agg.total > 0) {
+          present += agg.present;
+          late += agg.late;
+          absent += agg.absent;
+          total += agg.total;
+          sessionCount += agg.sessions;
+          recordedInWeek += 1;
+          recordedDays += 1;
+        }
+        dayCursor.setDate(dayCursor.getDate() + 1);
+      }
+
+      const bStartIso = isoDate(bucketStart);
+      const bEndIso = isoDate(bucketEnd);
+      const ratePct = total > 0 ? Math.round(((present + late) / total) * 1000) / 10 : null;
+      const statusTone = classifyPresenceTone(ratePct, total);
+      const spanText = formatRangeSpanLabel(bStartIso, bEndIso);
+
+      const weekRow = {
+        date: bStartIso,
+        endDate: bEndIso,
+        weekdayShort: `Wk ${weekIndex}`,
+        shortLabel: shortDateLabel(bStartIso),
+        fullLabel: `Week ${weekIndex} (${spanText})`,
+        isToday: includesToday,
+        present,
+        late,
+        absent,
+        total,
+        sessions: sessionCount,
+        recordedDaysInBucket: recordedInWeek,
+        ratePct,
+        statusTone,
+      };
+      days.push(weekRow);
+
+      if (total > 0) {
+        totalPresent += present;
+        totalLate += late;
+        totalAbsent += absent;
+        totalMarks += total;
+        if (!bestDay || ratePct > bestDay.ratePct) bestDay = weekRow;
+        if (!lowestDay || ratePct < lowestDay.ratePct) lowestDay = weekRow;
+      }
+
+      weekCursor.setDate(weekCursor.getDate() + 7);
+      weekIndex += 1;
+    }
+  }
+
+  const avgRate = currAgg.avgRate;
+  const prevAvgRate = prevAgg.avgRate;
+  const deltaPct =
+    avgRate !== null && prevAvgRate !== null
+      ? Math.round((avgRate - prevAvgRate) * 10) / 10
+      : null;
+
+  const isDefault7 =
+    !hasExplicitRange || (preset === "last_7d" && spanDays === 7 && endIso === todayIso);
+  const resolvedLabel =
+    rangeLabel || (isDefault7 ? "Last 7 days" : formatRangeSpanLabel(startIso, endIso));
+  const compareLabel = spanDays === 7 ? "vs prior week" : `vs prior ${spanDays}d`;
+
+  return {
+    startIso,
+    endIso,
+    prevStartIso,
+    prevEndIso,
+    preset: isDefault7 ? "last_7d" : preset,
+    rangeLabel: resolvedLabel,
+    compareLabel,
+    granularity,
+    spanDays,
+    benchmarkPct,
+    invalidRange: false,
+    isCustomRange: !isDefault7,
+    days,
+    recordedDays,
+    avgRate,
+    prevAvgRate,
+    deltaPct,
+    totalPresent,
+    totalLate,
+    totalAbsent,
+    totalMarks,
+    bestDay,
+    lowestDay,
+  };
+}
+
+/**
+ * Renders the visual weekly/range attendance trend chart (columns + smooth
+ * presence trajectory + 90% school benchmark + interactive hover tooltips)
+ * designed for the Dashboard Quick-Actions view.
+ */
+export function renderWeeklyAttendanceTrendHtml(trend) {
+  const days = Array.isArray(trend?.days) ? trend.days : [];
+  const recordedDays = Number(trend?.recordedDays) || 0;
+  const benchmarkPct = Number(trend?.benchmarkPct) || 90;
+  const rangeLabel = String(trend?.rangeLabel || "Last 7 days");
+  const compareLabel = String(trend?.compareLabel || "vs prior week");
+  const isWeeklyBuckets = trend?.granularity === "week";
+  const isCustomRange = Boolean(trend?.isCustomRange);
+
+  const avgText = trend?.avgRate !== null && trend?.avgRate !== undefined ? `${trend.avgRate}% avg` : "No marks yet";
+  let deltaHtml = "";
+  if (trend?.deltaPct !== null && trend?.deltaPct !== undefined) {
+    const sign = trend.deltaPct > 0 ? "+" : "";
+    const arrow = trend.deltaPct > 0 ? "↑" : trend.deltaPct < 0 ? "↓" : "→";
+    const toneClass =
+      trend.deltaPct > 0 ? "is-positive" : trend.deltaPct < 0 ? "is-negative" : "is-neutral";
+    deltaHtml =
+      '<span aria-hidden="true">·</span>' +
+      '<span class="sf-weekly-delta ' +
+      toneClass +
+      '">' +
+      arrow +
+      " " +
+      sign +
+      trend.deltaPct +
+      "% " +
+      esc(compareLabel) +
+      "</span>";
+  }
+
+  const headerHtml =
+    '<div class="sf-weekly-trend-head">' +
+    '<div class="sf-weekly-trend-title-wrap">' +
+    '<h3 class="sf-weekly-trend-title">' +
+    (isWeeklyBuckets ? "School Presence Trend (Weekly)" : "Weekly School Presence") +
+    "</h3>" +
+    '<div class="sf-weekly-trend-meta">' +
+    "<span>" +
+    esc(rangeLabel) +
+    "</span>" +
+    '<span aria-hidden="true">·</span>' +
+    "<span>" +
+    esc(recordedDays) +
+    " recorded " +
+    (recordedDays === 1 ? "day" : "days") +
+    "</span>" +
+    '<span aria-hidden="true">·</span>' +
+    "<strong>" +
+    esc(avgText) +
+    "</strong>" +
+    deltaHtml +
+    "</div>" +
+    "</div>" +
+    '<div class="sf-weekly-trend-actions">' +
+    '<div class="sf-weekly-legend" aria-hidden="true">' +
+    '<span><i class="sf-wk-swatch is-green"></i>≥' +
+    esc(benchmarkPct) +
+    "%</span>" +
+    '<span><i class="sf-wk-swatch is-amber"></i>75–89%</span>' +
+    '<span><i class="sf-wk-swatch is-red"></i>&lt;75%</span>' +
+    "</div>" +
+    '<button type="button" class="link-action" data-open-tab="attendance">Record today →</button>' +
+    "</div>" +
+    "</div>";
+
+  if (trend?.invalidRange) {
+    return (
+      headerHtml +
+      '<div class="sf-weekly-empty">' +
+      "<p>Start date must be on or before the end date. Adjust the date range filter above or reset to the last 7 days.</p>" +
+      '<button type="button" class="secondary btn-sm" data-weekly-reset="1">Reset to last 7 days</button>' +
+      "</div>"
+    );
+  }
+
+  if (!recordedDays) {
+    return (
+      headerHtml +
+      '<div class="sf-weekly-empty">' +
+      "<p>No attendance registers were saved for <strong>" +
+      esc(rangeLabel) +
+      "</strong>. Pick another week or term above, or record a register in the Attendance module.</p>" +
+      '<div class="row-tight" style="gap:8px">' +
+      (isCustomRange
+        ? '<button type="button" class="secondary btn-sm" data-weekly-reset="1">Last 7 days</button>'
+        : "") +
+      '<button type="button" class="secondary btn-sm" data-open-tab="attendance">Record attendance</button>' +
+      "</div>" +
+      "</div>"
+    );
+  }
+
+  const W = 640;
+  const H = 176;
+  const padLeft = 36;
+  const padRight = 18;
+  const padTop = 24;
+  const padBottom = 40;
+  const plotW = W - padLeft - padRight;
+  const plotH = H - padTop - padBottom;
+  const colCount = Math.max(days.length, 1);
+  const slotW = plotW / colCount;
+  const barW = Math.min(38, Math.max(12, slotW * (colCount > 12 ? 0.56 : 0.46)));
+  const compactMode = colCount > 10;
+  const xLabelStep = colCount > 14 ? Math.ceil(colCount / 9) : colCount > 10 ? 2 : 1;
+  const yForPct = (pct) => padTop + plotH * (1 - Math.max(0, Math.min(100, pct)) / 100);
+
+  const toneColor = {
+    green: "#16a34a",
+    amber: "#d97706",
+    red: "#dc2626",
+    muted: "#cbd5e1",
+  };
+  const toneSoft = {
+    green: "rgba(22, 163, 74, 0.16)",
+    amber: "rgba(217, 119, 6, 0.16)",
+    red: "rgba(220, 38, 38, 0.14)",
+    muted: "rgba(148, 163, 184, 0.12)",
+  };
+
+  // Horizontal gridlines (0%, 50%, 100%)
+  const gridLines = [0, 50, 100]
+    .map((pct) => {
+      const y = yForPct(pct).toFixed(1);
+      return (
+        `<line x1="${padLeft}" y1="${y}" x2="${W - padRight}" y2="${y}" stroke="#e2e8f0" stroke-width="1"/>` +
+        `<text x="${padLeft - 8}" y="${(Number(y) + 3.5).toFixed(1)}" text-anchor="end" class="sf-wk-axis-label">${pct}%</text>`
+      );
+    })
+    .join("");
+
+  // 90% school benchmark dashed line
+  const benchY = yForPct(benchmarkPct).toFixed(1);
+  const benchmarkLine =
+    `<line x1="${padLeft}" y1="${benchY}" x2="${W - padRight}" y2="${benchY}" stroke="#16a34a" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="4 4"/>` +
+    `<text x="${W - padRight}" y="${(Number(benchY) - 4).toFixed(1)}" text-anchor="end" class="sf-wk-bench-label">Target ${benchmarkPct}%</text>`;
+
+  const formatExactPct = (val) => {
+    const num = Number(val);
+    return Number.isFinite(num) ? `${num.toFixed(1)}%` : "—";
+  };
+
+  const recordedCoords = [];
+  const columnsHtml = days
+    .map((day, idx) => {
+      const cx = padLeft + slotW * idx + slotW / 2;
+      const bx = cx - barW / 2;
+      const baseY = yForPct(0);
+      const dayLabelClass = day.isToday ? "sf-wk-day-label is-today" : "sf-wk-day-label";
+      const showSubDate = !compactMode || idx === 0 || idx === colCount - 1 || idx % xLabelStep === 0;
+      const showPrimaryLabel = colCount <= 16 || idx === 0 || idx === colCount - 1 || idx % xLabelStep === 0;
+      const barDelayMs = Math.min(idx * 34, 380);
+
+      if (day.ratePct === null) {
+        const tipMeta = isWeeklyBuckets
+          ? "No attendance registers saved during this week"
+          : "No attendance register saved for this day";
+        return (
+          `<g class="sf-wk-col is-empty" style="--wk-bar-delay:${barDelayMs}ms">` +
+          `<rect class="sf-wk-hover-band" x="${(cx - slotW / 2 + 2).toFixed(1)}" y="${padTop}" width="${Math.max(4, slotW - 4).toFixed(1)}" height="${plotH.toFixed(1)}" rx="6"/>` +
+          `<rect x="${bx.toFixed(1)}" y="${(baseY - 10).toFixed(1)}" width="${barW.toFixed(1)}" height="10" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-dasharray="3 2" stroke-width="1"/>` +
+          (!compactMode
+            ? `<text x="${cx.toFixed(1)}" y="${(baseY - 15).toFixed(1)}" text-anchor="middle" class="sf-wk-val-label is-muted">—</text>`
+            : "") +
+          (showPrimaryLabel
+            ? `<text x="${cx.toFixed(1)}" y="${(baseY + 15).toFixed(1)}" text-anchor="middle" class="${dayLabelClass}">${esc(day.weekdayShort)}</text>`
+            : "") +
+          (showSubDate
+            ? `<text x="${cx.toFixed(1)}" y="${(baseY + 28).toFixed(1)}" text-anchor="middle" class="sf-wk-date-label">${esc(day.shortLabel)}</text>`
+            : "") +
+          `<rect class="sf-chart-hit" tabindex="0" role="img" aria-label="${esc(day.fullLabel)}: No register recorded" x="${(cx - slotW / 2).toFixed(1)}" y="${padTop}" width="${slotW.toFixed(1)}" height="${(plotH + 30).toFixed(1)}" fill="transparent" data-tip-title="${esc(day.fullLabel)}" data-tip-value="Not recorded" data-tip-meta="${esc(tipMeta)}" data-tip-tone="blue"/>` +
+          `</g>`
+        );
+      }
+
+      const topY = yForPct(day.ratePct);
+      const barH = Math.max(4, baseY - topY);
+      const fill = toneColor[day.statusTone] || toneColor.green;
+      const bgTrack = toneSoft[day.statusTone] || toneSoft.green;
+      recordedCoords.push({ x: cx, y: topY, fill, delayMs: Math.min(200 + idx * 38, 640) });
+
+      const exactRate = formatExactPct(day.ratePct);
+      const tipValue = `${exactRate} presence`;
+      const vsTarget = Math.round((Number(day.ratePct) - benchmarkPct) * 10) / 10;
+      const tipBadge =
+        vsTarget >= 0
+          ? `+${vsTarget.toFixed(1)}% vs ${benchmarkPct}% target`
+          : `${vsTarget.toFixed(1)}% vs ${benchmarkPct}% target`;
+      const tipBadgeTone = vsTarget >= 0 ? "green" : "red";
+
+      const presentPct = day.total > 0 ? ((day.present / day.total) * 100).toFixed(1) : "0.0";
+      const latePct = day.total > 0 ? ((day.late / day.total) * 100).toFixed(1) : "0.0";
+      const absentPct = day.total > 0 ? ((day.absent / day.total) * 100).toFixed(1) : "0.0";
+      const dayCountNote =
+        isWeeklyBuckets && day.recordedDaysInBucket
+          ? `${day.recordedDaysInBucket} ${day.recordedDaysInBucket === 1 ? "day" : "days"} · `
+          : "";
+      const tipMeta = `${dayCountNote}Present ${day.present} (${presentPct}%) · Late ${day.late} (${latePct}%) · Absent ${day.absent} (${absentPct}%) · ${day.total} marked`;
+      const displayPct = Math.round(day.ratePct) + "%";
+      const valFontAttr = compactMode ? ' style="font-size:9px"' : "";
+
+      return (
+        `<g class="sf-wk-col" style="--wk-bar-delay:${barDelayMs}ms">` +
+        `<rect class="sf-wk-hover-band" x="${(cx - slotW / 2 + 2).toFixed(1)}" y="${padTop}" width="${Math.max(4, slotW - 4).toFixed(1)}" height="${plotH.toFixed(1)}" rx="6"/>` +
+        `<line class="sf-wk-guide" x1="${cx.toFixed(1)}" y1="${padTop}" x2="${cx.toFixed(1)}" y2="${baseY.toFixed(1)}" stroke="${fill}" stroke-width="1.2" stroke-dasharray="3 3"/>` +
+        `<rect x="${bx.toFixed(1)}" y="${padTop}" width="${barW.toFixed(1)}" height="${plotH.toFixed(1)}" rx="${compactMode ? 4 : 6}" fill="${bgTrack}" opacity="0.55"/>` +
+        `<rect class="sf-wk-bar" x="${bx.toFixed(1)}" y="${topY.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="${compactMode ? 4 : 6}" fill="${fill}" fill-opacity="0.88"/>` +
+        (colCount <= 16
+          ? `<text x="${cx.toFixed(1)}" y="${Math.max(padTop - 5, topY - 7).toFixed(1)}" text-anchor="middle" class="sf-wk-val-label sf-wk-val-anim"${valFontAttr}>${esc(displayPct)}</text>`
+          : "") +
+        (showPrimaryLabel
+          ? `<text x="${cx.toFixed(1)}" y="${(baseY + 15).toFixed(1)}" text-anchor="middle" class="${dayLabelClass}">${esc(day.weekdayShort)}</text>`
+          : "") +
+        (showSubDate
+          ? `<text x="${cx.toFixed(1)}" y="${(baseY + 28).toFixed(1)}" text-anchor="middle" class="sf-wk-date-label">${esc(day.shortLabel)}</text>`
+          : "") +
+        `<rect class="sf-chart-hit" tabindex="0" role="img" aria-label="${esc(day.fullLabel)}: ${esc(tipValue)} (${esc(tipBadge)}). ${esc(tipMeta)}" x="${(cx - slotW / 2).toFixed(1)}" y="${padTop}" width="${slotW.toFixed(1)}" height="${(plotH + 30).toFixed(1)}" fill="transparent" data-tip-title="${esc(day.fullLabel)}" data-tip-value="${esc(tipValue)}" data-tip-badge="${esc(tipBadge)}" data-tip-badge-tone="${esc(tipBadgeTone)}" data-tip-meta="${esc(tipMeta)}" data-tip-tone="${esc(day.statusTone)}"/>` +
+        `</g>`
+      );
+    })
+    .join("");
+
+  // Smooth presence trajectory line across recorded buckets (animated stroke draw)
+  const trendLinePath =
+    recordedCoords.length >= 2
+      ? `<path class="sf-wk-trend-line" pathLength="100" d="${buildMonotoneSmoothPath(recordedCoords)}" fill="none" stroke="#0f2a5c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>`
+      : "";
+  const trendDots = recordedCoords
+    .map(
+      (pt) =>
+        `<circle class="sf-wk-dot" style="--wk-dot-delay:${pt.delayMs}ms" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${compactMode ? "3" : "3.6"}" fill="#ffffff" stroke="#0f2a5c" stroke-width="2" pointer-events="none"/>`
+    )
+    .join("");
+
+  return (
+    headerHtml +
+    '<div class="sf-tooltip-host sf-weekly-chart-host">' +
+    `<svg class="sf-weekly-svg sf-anim-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="School attendance presence percentages for ${esc(rangeLabel)}">` +
+    gridLines +
+    benchmarkLine +
+    columnsHtml +
+    trendLinePath +
+    trendDots +
+    "</svg>" +
+    '<div class="sf-chart-tooltip hidden" role="tooltip" aria-hidden="true"></div>' +
+    "</div>"
+  );
+}
+

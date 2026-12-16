@@ -17,6 +17,7 @@ import {
   handleBillingStatusRequest,
   handleBillingVerifyRequest,
   handlePaystackWebhookRequest,
+  handlePlatformBillingQueueRequest,
 } from "./api/_lib/billing.js";
 import { handleAcademicsBoardRequest } from "./api/_lib/academics-board.js";
 import { handleFeeTransferProofRequest } from "./api/_lib/fees-proof.js";
@@ -121,6 +122,7 @@ async function handleRequest(req, res) {
     }
     const allowReadMethods =
       reqUrl.pathname === "/api/billing/status" ||
+      reqUrl.pathname === "/api/billing/platform-queue" ||
       reqUrl.pathname === "/api/academics/board" ||
       reqUrl.pathname === "/api/fees/transfer-proof" ||
       reqUrl.pathname === "/api/admissions/public-school" ||
@@ -159,6 +161,9 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/billing/approve") {
       return await handleBankTransferApproveRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/billing/platform-queue") {
+      return await handlePlatformBillingQueueRequest(req, res);
     }
     if (reqUrl.pathname === "/api/academics/board") {
       return await handleAcademicsBoardRequest(req, res);

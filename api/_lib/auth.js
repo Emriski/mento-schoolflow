@@ -62,7 +62,15 @@ export function getSupabaseServerConfig(req) {
     .split(":")[0]
     .toLowerCase();
 
-  const isProd = PROD_HOSTS.has(rawHost);
+  const extraProdHosts = String(process.env.SCHOOLFLOW_PROD_HOSTS || "")
+    .split(",")
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+
+  const isProd =
+    String(process.env.VERCEL_ENV || "").trim().toLowerCase() === "production" ||
+    PROD_HOSTS.has(rawHost) ||
+    extraProdHosts.includes(rawHost);
   return {
     url: isProd ? DEFAULT_PROD_SUPABASE_URL : DEFAULT_STAGING_SUPABASE_URL,
     anonKey: isProd ? DEFAULT_PROD_SUPABASE_KEY : DEFAULT_STAGING_SUPABASE_KEY,

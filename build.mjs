@@ -77,10 +77,13 @@ if (await fileExists("src/apply.js")) {
 }
 await Promise.all(bundles);
 
-for (const file of ["index.html", "portal.html", "parent.html", "apply.html"]) {
+for (const file of ["index.html", "portal.html", "parent.html", "apply.html", "privacy.html", "terms.html"]) {
   if (await fileExists(file)) await cp(file, "dist/" + file);
 }
 await cp("src/schoolflow.css", "dist/assets/schoolflow.css");
+if (await fileExists("src/landing.css")) {
+  await cp("src/landing.css", "dist/assets/landing.css");
+}
 
 if (await fileExists("public")) {
   const publicEntries = await readdir("public");

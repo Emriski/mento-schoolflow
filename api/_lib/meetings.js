@@ -12,6 +12,7 @@ import {
 } from "./auth.js";
 import { readJsonBody, sendJson } from "./gemini.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
+import { assertActiveSchoolSubscription } from "./billing.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_AUDIENCES = new Set([
@@ -272,6 +273,11 @@ export async function handleMeetingsRequest(req, res) {
       meetings: sortMeetings(fallback),
       storage: "preview_fallback",
     });
+  }
+
+  const subCheck = await assertActiveSchoolSubscription(req, auth.schoolId);
+  if (!subCheck.allowed) {
+    return sendJson(res, subCheck.statusCode || 402, { error: subCheck.error });
   }
 
   const ip = getClientIp(req);

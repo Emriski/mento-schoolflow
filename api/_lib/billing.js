@@ -444,12 +444,20 @@ export async function handleBillingCheckoutRequest(req, res) {
     if (caller.portal !== "staff" || caller.role !== "admin" || !caller.schoolId) {
       return sendJson(res, 403, { error: "Only school administrators can manage billing payments." });
     }
-    const rl = enforceRateLimit(`billing-checkout:${caller.userId}:${getClientIp(req)}`, {
-      limit: 12,
-      windowMs: 10 * 60 * 1000,
-    });
-    if (!rl.allowed) {
-      return sendJson(res, 429, { error: "Too many checkout attempts. Please wait a few minutes and try again." });
+    try {
+      enforceRateLimit({
+        bucket: "billing-checkout",
+        key: `${caller.userId}:${getClientIp(req)}`,
+        limit: 12,
+        windowMs: 10 * 60 * 1000,
+      });
+    } catch (rlErr) {
+      return sendJson(
+        res,
+        rlErr?.statusCode || 429,
+        { error: "Too many checkout attempts. Please wait a few minutes and try again." },
+        rlErr?.retryAfterSec ? { "Retry-After": String(rlErr.retryAfterSec) } : {}
+      );
     }
 
     const body = await readJsonBody(req, 16 * 1024);
@@ -689,12 +697,20 @@ export async function handleBankTransferSubmitRequest(req, res) {
     if (caller.portal !== "staff" || caller.role !== "admin" || !caller.schoolId) {
       return sendJson(res, 403, { error: "Only school administrators can submit bank transfer details." });
     }
-    const rl = enforceRateLimit(`billing-transfer:${caller.userId}:${getClientIp(req)}`, {
-      limit: 10,
-      windowMs: 15 * 60 * 1000,
-    });
-    if (!rl.allowed) {
-      return sendJson(res, 429, { error: "Too many transfer submissions. Please wait a few minutes." });
+    try {
+      enforceRateLimit({
+        bucket: "billing-transfer",
+        key: `${caller.userId}:${getClientIp(req)}`,
+        limit: 10,
+        windowMs: 15 * 60 * 1000,
+      });
+    } catch (rlErr) {
+      return sendJson(
+        res,
+        rlErr?.statusCode || 429,
+        { error: "Too many transfer submissions. Please wait a few minutes." },
+        rlErr?.retryAfterSec ? { "Retry-After": String(rlErr.retryAfterSec) } : {}
+      );
     }
 
     const body = await readJsonBody(req, 16 * 1024);
@@ -1050,5 +1066,276 @@ export async function handlePaystackWebhookRequest(req, res) {
     });
   } catch (err) {
     return sendJson(res, err?.statusCode || 500, { error: err?.message || "Could not process Paystack webhook." });
+  }
+}
+
+/**
+ * Server-side subscription guard for routes that use service-role credentials.
+ * Blocks mutations when a school's trial or paid subscription (including grace window)
+ * has expired. If the billing migration table is not installed yet, allows the call
+ * so pre-migration environments continue working cleanly.
+ */
+export async function assertActiveSchoolSubscription(req, schoolId) {
+  if (!schoolId || !UUID_PATTERN.test(String(schoolId))) {
+    return { allowed: true };
+  }
+  const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
+  if (!usedServiceRole) {
+    return { allowed: true };
+  }
+  try {
+    const res = await fetch(
+      `${url}/rest/v1/school_subscriptions?school_id=eq.${encodeURIComponent(schoolId)}&select=school_id,plan_code,status,trial_started_at,trial_ends_at,current_period_start,current_period_end,grace_days&limit=1`,
+      { method: "GET", headers }
+    );
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      if (isMissingTableError(res.status, text)) return { allowed: true };
+      return { allowed: true };
+    }
+    const rows = await res.json().catch(() => []);
+    if (!Array.isArray(rows) || !rows[0]) {
+      return { allowed: true };
+    }
+    const evaluated = evaluateSubscriptionState(rows[0]);
+    if (evaluated.isLocked) {
+      return {
+        allowed: false,
+        statusCode: 402,
+        error: "School subscription is inactive. Renew in Subscription & Billing to continue using SchoolFlow.",
+        subscription: evaluated,
+      };
+    }
+    return { allowed: true, subscription: evaluated };
+  } catch {
+    return { allowed: true };
+  }
+}
+
+/**
+ * Platform Owner (Super-Admin) cross-school billing queue & trial management API.
+ * Strictly authorized only for emails listed in BILLING_PLATFORM_ADMIN_EMAILS.
+ * - GET  /api/billing/platform-queue: cross-school pending transfers, payments, school directory & MRR KPIs
+ * - POST /api/billing/platform-queue: extend a school's free trial window (+1 to +60 days)
+ */
+export async function handlePlatformBillingQueueRequest(req, res) {
+  if (req.method !== "GET" && req.method !== "POST") {
+    return sendJson(res, 405, { error: "Method not allowed." });
+  }
+  try {
+    const caller = await authenticateSupabaseRequest(req);
+    const allowedOwners = getPlatformAdminEmails();
+    if (!allowedOwners.size || !allowedOwners.has(String(caller.email || "").toLowerCase())) {
+      return sendJson(res, 403, {
+        error: "Only authorized SchoolFlow platform administrators can access the platform billing queue.",
+      });
+    }
+
+    try {
+      enforceRateLimit({
+        bucket: "billing-platform-queue",
+        key: `${caller.userId}:${getClientIp(req)}`,
+        limit: 60,
+        windowMs: 5 * 60 * 1000,
+      });
+    } catch (rlErr) {
+      return sendJson(
+        res,
+        rlErr?.statusCode || 429,
+        { error: rlErr?.message || "Too many platform billing requests." },
+        rlErr?.retryAfterSec ? { "Retry-After": String(rlErr.retryAfterSec) } : {}
+      );
+    }
+
+    const { url, headers, usedServiceRole } = buildRestHeaders(req, { useServiceRole: true });
+    if (!usedServiceRole) {
+      return sendJson(res, 503, {
+        error: "Platform billing queue requires SUPABASE_SERVICE_ROLE_KEY in server settings.",
+      });
+    }
+
+    if (req.method === "POST") {
+      const body = await readJsonBody(req, 8 * 1024);
+      const action = String(body?.action || "").trim().toLowerCase();
+      if (action !== "extend_trial") {
+        return sendJson(res, 400, { error: "Unsupported platform billing action." });
+      }
+      const schoolId = String(body?.schoolId || "").trim();
+      const extraDays = Number(body?.extraDays);
+      if (!UUID_PATTERN.test(schoolId)) {
+        return sendJson(res, 400, { error: "Provide a valid school ID." });
+      }
+      if (!Number.isInteger(extraDays) || extraDays < 1 || extraDays > 60) {
+        return sendJson(res, 400, { error: "Trial extension must be a whole number between 1 and 60 days." });
+      }
+
+      const existingRes = await fetch(
+        `${url}/rest/v1/school_subscriptions?school_id=eq.${encodeURIComponent(schoolId)}&select=*&limit=1`,
+        { method: "GET", headers }
+      );
+      if (!existingRes.ok) {
+        const errText = await existingRes.text().catch(() => "");
+        return sendJson(res, isMissingTableError(existingRes.status, errText) ? 503 : 502, {
+          error: isMissingTableError(existingRes.status, errText)
+            ? "Billing database migration has not been applied."
+            : "Could not load the target school subscription.",
+        });
+      }
+      const existingRows = await existingRes.json().catch(() => []);
+      const existing = Array.isArray(existingRows) ? existingRows[0] || null : null;
+      const nowMs = Date.now();
+      const currentTrialEndMs = Date.parse(existing?.trial_ends_at || "") || nowMs;
+      const baseMs = Math.max(nowMs, currentTrialEndMs);
+      const nextTrialEndIso = new Date(baseMs + extraDays * DAY_MS).toISOString();
+
+      let saveRes;
+      if (existing) {
+        saveRes = await fetch(
+          `${url}/rest/v1/school_subscriptions?school_id=eq.${encodeURIComponent(schoolId)}`,
+          {
+            method: "PATCH",
+            headers: { ...headers, Prefer: "return=representation" },
+            body: JSON.stringify({
+              plan_code: "trial",
+              status: "trialing",
+              trial_started_at: existing.trial_started_at || new Date(nowMs).toISOString(),
+              trial_ends_at: nextTrialEndIso,
+              grace_days: 0,
+            }),
+          }
+        );
+      } else {
+        saveRes = await fetch(`${url}/rest/v1/school_subscriptions`, {
+          method: "POST",
+          headers: { ...headers, Prefer: "return=representation" },
+          body: JSON.stringify({
+            school_id: schoolId,
+            plan_code: "trial",
+            status: "trialing",
+            trial_started_at: new Date(nowMs).toISOString(),
+            trial_ends_at: nextTrialEndIso,
+            grace_days: 0,
+          }),
+        });
+      }
+      if (!saveRes.ok) {
+        return sendJson(res, 502, { error: "Could not update the school trial window." });
+      }
+      const savedRows = await saveRes.json().catch(() => []);
+      const saved = Array.isArray(savedRows) ? savedRows[0] : null;
+      return sendJson(res, 200, {
+        updated: true,
+        schoolId,
+        extraDays,
+        subscription: evaluateSubscriptionState(saved || { plan_code: "trial", trial_ends_at: nextTrialEndIso }),
+      });
+    }
+
+    const [schoolsRes, subsRes, paymentsRes] = await Promise.all([
+      fetch(`${url}/rest/v1/schools?select=id,name,created_at&order=created_at.desc&limit=500`, {
+        method: "GET",
+        headers,
+      }),
+      fetch(`${url}/rest/v1/school_subscriptions?select=*&limit=500`, {
+        method: "GET",
+        headers,
+      }),
+      fetch(
+        `${url}/rest/v1/school_subscription_payments?select=id,school_id,plan_code,amount_ngn,payment_method,provider,reference,status,payer_name,payer_bank,transfer_date,notes,created_at,verified_at&order=created_at.desc&limit=200`,
+        { method: "GET", headers }
+      ),
+    ]);
+
+    if (!schoolsRes.ok) {
+      return sendJson(res, 502, { error: "Could not load registered schools." });
+    }
+    if (!subsRes.ok || !paymentsRes.ok) {
+      const subErr = !subsRes.ok ? await subsRes.text().catch(() => "") : "";
+      const payErr = !paymentsRes.ok ? await paymentsRes.text().catch(() => "") : "";
+      if (isMissingTableError(subsRes.status, subErr) || isMissingTableError(paymentsRes.status, payErr)) {
+        return sendJson(res, 503, {
+          error: "Billing database migrations have not been applied on this database yet.",
+        });
+      }
+      return sendJson(res, 502, { error: "Could not load platform subscription data." });
+    }
+
+    const schoolsList = (await schoolsRes.json().catch(() => [])) || [];
+    const subsList = (await subsRes.json().catch(() => [])) || [];
+    const paymentsList = (await paymentsRes.json().catch(() => [])) || [];
+
+    const schoolById = new Map();
+    for (const s of schoolsList) {
+      if (s?.id) schoolById.set(s.id, s);
+    }
+    const subBySchool = new Map();
+    for (const sub of subsList) {
+      if (sub?.school_id) subBySchool.set(sub.school_id, sub);
+    }
+
+    let activePaidCount = 0;
+    let trialingCount = 0;
+    let graceCount = 0;
+    let lockedCount = 0;
+
+    const schools = schoolsList.map((s) => {
+      const rawSub = subBySchool.get(s.id);
+      const createdMs = Date.parse(s.created_at || "") || Date.now();
+      const startMs = Math.max(createdMs, BILLING_ROLLOUT_ANCHOR_MS);
+      const evaluated = evaluateSubscriptionState(
+        rawSub || {
+          school_id: s.id,
+          plan_code: "trial",
+          status: "trialing",
+          trial_started_at: new Date(startMs).toISOString(),
+          trial_ends_at: new Date(startMs + 14 * DAY_MS).toISOString(),
+          grace_days: 0,
+        }
+      );
+      if (evaluated.accessState === "active") activePaidCount += 1;
+      else if (evaluated.accessState === "trialing") trialingCount += 1;
+      else if (evaluated.accessState === "grace_period") graceCount += 1;
+      else if (evaluated.accessState === "locked") lockedCount += 1;
+
+      return {
+        schoolId: s.id,
+        schoolName: s.name || "Unnamed School",
+        createdAt: s.created_at || null,
+        subscription: evaluated,
+      };
+    });
+
+    const enrichedPayments = paymentsList.map((p) => ({
+      ...p,
+      school_name: schoolById.get(p.school_id)?.name || "School",
+    }));
+    const pendingTransfers = enrichedPayments.filter(
+      (p) => p.payment_method === "bank_transfer" && p.status === "pending"
+    );
+    const verifiedPayments = enrichedPayments.filter((p) => p.status === "verified");
+    const totalVerifiedRevenueNgn = verifiedPayments.reduce(
+      (sum, p) => sum + (Number(p.amount_ngn) || 0),
+      0
+    );
+
+    return sendJson(res, 200, {
+      summary: {
+        totalSchools: schools.length,
+        activePaidCount,
+        trialingCount,
+        graceCount,
+        lockedCount,
+        pendingTransfersCount: pendingTransfers.length,
+        verifiedPaymentsCount: verifiedPayments.length,
+        totalVerifiedRevenueNgn,
+      },
+      pendingTransfers,
+      recentPayments: enrichedPayments.slice(0, 60),
+      schools,
+    });
+  } catch (err) {
+    return sendJson(res, err?.statusCode || 500, {
+      error: err?.message || "Could not load platform billing queue.",
+    });
   }
 }

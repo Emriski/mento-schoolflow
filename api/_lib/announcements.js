@@ -12,6 +12,7 @@ import {
 } from "./auth.js";
 import { readJsonBody, sendJson } from "./gemini.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
+import { assertActiveSchoolSubscription } from "./billing.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_SEVERITIES = new Set(["urgent", "warning", "info"]);
@@ -274,6 +275,11 @@ export async function handleAnnouncementsRequest(req, res) {
 
   if (req.method !== "POST") {
     return sendJson(res, 405, { error: "Method not allowed." });
+  }
+
+  const subCheck = await assertActiveSchoolSubscription(req, auth.schoolId);
+  if (!subCheck.allowed) {
+    return sendJson(res, subCheck.statusCode || 402, { error: subCheck.error });
   }
 
   try {

@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Privacy Policy &amp; Child Data Protection · SchoolFlow</title>
+  <meta name="description" content="How SchoolFlow by Mento Solutions protects school, teacher, parent, and student data in alignment with the Nigeria Data Protection Act (NDPA).">
+  <meta name="theme-color" content="#1e3a8a">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/landing.css">
+</head>
+<body>
+  <header class="sf-nav-header">
+    <div class="sf-wrap sf-nav-inner">
+      <a href="/" class="sf-wordmark">SchoolFlow</a>
+      <nav class="sf-nav-links" aria-label="Primary navigation">
+        <a href="/#capabilities">Capabilities</a>
+        <a href="/#pricing">Pricing</a>
+        <a href="/terms.html">Terms</a>
+        <a href="/parent.html">Parent Portal</a>
+      </nav>
+      <a href="/portal.html" class="sf-btn-primary">Staff Sign In</a>
+    </div>
+  </header>
+
+  <main class="sf-legal-main">
+    <div class="sf-wrap">
+      <article class="sf-legal-article">
+        <h1>Privacy Policy &amp; Child Data Protection Notice</h1>
+        <p class="sf-legal-updated">Effective Date: December 2026 · Operator: Mento Solutions (SchoolFlow)</p>
+
+        <p>SchoolFlow is a school management platform operated by Mento Solutions. Because schools entrust us with educational records of minors, parent contacts, staff profiles, and fee ledgers, we design SchoolFlow with strict tenant isolation, minimal data collection, and zero third-party data monetization.</p>
+
+        <h2>1. Role of the School and SchoolFlow (NDPA Alignment)</h2>
+        <p>In alignment with the Nigeria Data Protection Act (NDPA) and comparable international education privacy principles:</p>
+        <ul>
+          <li><strong>The School is the Data Controller:</strong> Your school decides what student, guardian, attendance, academic, and fee records are entered, who is authorized as staff, and which parents are linked to each student.</li>
+          <li><strong>Mento Solutions (SchoolFlow) is the Data Processor:</strong> We process school data strictly to deliver the SchoolFlow service on the school's instructions. We never sell, rent, or use student or parent data for advertising or behavioral profiling.</li>
+        </ul>
+
+        <h2>2. Information Collected Inside SchoolFlow</h2>
+        <ul>
+          <li><strong>School &amp; Staff Accounts:</strong> School name, optional school crest, staff full names, work email addresses, role assignments (Administrator, Head Teacher, Teacher), and authentication credentials managed securely via Supabase Auth.</li>
+          <li><strong>Student Educational Records:</strong> Student full name, admission number, class placement, optional date of birth, optional student ID photograph, daily attendance marks, continuous assessment and exam scores, homework completion, and school fee balances.</li>
+          <li><strong>Parent &amp; Guardian Records:</strong> Guardian full name, phone/WhatsApp number, email address, linked student relationships, submitted fee bank-transfer proofs, and school messages.</li>
+          <li><strong>Subscription Billing Metadata:</strong> Plan tier, payment method (Paystack card or bank transfer), transaction reference, and payer account details for manual bank transfers. Card numbers and CVVs are entered directly on Paystack's PCI-DSS certified checkout and are never received or stored by SchoolFlow.</li>
+        </ul>
+
+        <h2>3. Children's Data Safeguards</h2>
+        <ul>
+          <li><strong>No Direct Student Advertising or Public Profiles:</strong> Student profiles are never publicly indexed or visible outside the school's authenticated workspace.</li>
+          <li><strong>Parent Verification Gate:</strong> Parents and guardians can only view attendance, results, or fee records after the school administrator links and verifies their guardian account.</li>
+          <li><strong>Strict School Isolation:</strong> Database Row-Level Security (RLS) enforces that staff and parents of one school can never view or modify records belonging to another school.</li>
+        </ul>
+
+        <h2>4. Offline Caching &amp; Device Storage</h2>
+        <p>When teachers use SchoolFlow offline to record attendance, pending attendance marks are stored temporarily in the browser on that device and synced automatically once connectivity returns. Signing out clears active session credentials.</p>
+
+        <h2>5. Data Retention, Export &amp; Deletion</h2>
+        <ul>
+          <li><strong>Ownership &amp; Portability:</strong> Your school owns 100% of its data and can export attendance, results, and fee payment records to CSV or PDF at any time.</li>
+          <li><strong>Post-Expiry Grace Retention:</strong> If a school's trial or subscription expires, data is preserved for at least 90 days so administrators can renew or request a full export before archival deletion.</li>
+          <li><strong>Correction &amp; Removal Requests:</strong> Parents wishing to update or remove child records should contact their school office directly; school administrators may submit workspace deletion or export requests to Mento Solutions support.</li>
+        </ul>
+
+        <h2>6. Security Measures</h2>
+        <p>All traffic is encrypted in transit via HTTPS/TLS. Authentication uses short-lived signed tokens, server-side role verification, rate limiting on sensitive endpoints, and audited administrative logs for fee reversals and billing approvals.</p>
+
+        <h2>7. Contact &amp; Privacy Inquiries</h2>
+        <p>If your school, bursar, or parent community has questions regarding data protection or wishes to exercise data access or deletion rights, please reach out through our <a href="/#demo">SchoolFlow support &amp; onboarding page</a> or contact your school administrator directly.</p>
+      </article>
+    </div>
+  </main>
+
+  <footer class="sf-footer">
+    <div class="sf-wrap sf-footer-inner">
+      <p class="sf-footer-copy">© 2026 Mento Solutions · SchoolFlow</p>
+      <div class="sf-footer-links">
+        <a href="/">Home</a>
+        <a href="/terms.html">Terms &amp; Refund Policy</a>
+        <a href="/portal.html">Staff Portal</a>
+        <a href="/parent.html">Parent Portal</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

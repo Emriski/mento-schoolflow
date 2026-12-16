@@ -26,7 +26,7 @@
       ]
     },
     {
-      "source": "/(index.html|portal.html|parent.html|apply.html|sw.js)",
+      "source": "/(index.html|portal.html|parent.html|apply.html|privacy.html|terms.html|sw.js)",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
       ]

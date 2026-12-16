@@ -10,6 +10,7 @@ import {
 } from "./auth.js";
 import { readJsonBody, sendJson } from "./gemini.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
+import { assertActiveSchoolSubscription } from "./billing.js";
 
 export const SAFE_LOGO_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
 const MAX_LOGO_DATA_URL_LEN = 220000;
@@ -147,6 +148,11 @@ export async function handleSchoolBrandingRequest(req, res) {
       return sendJson(res, 403, {
         error: "Only school administrators or head teachers can update the school crest.",
       });
+    }
+
+    const subCheck = await assertActiveSchoolSubscription(req, schoolId);
+    if (!subCheck.allowed) {
+      return sendJson(res, subCheck.statusCode || 402, { error: subCheck.error });
     }
 
     let body;

@@ -42,7 +42,7 @@ export function getDashboardShortcutsForRole(role) {
       { id: "generate_reports", label: "Generate reports", hotkey: "3", primary: false, iconKey: "reports" },
       { id: "collect_fees", label: "Record fee payment", hotkey: "4", primary: false, iconKey: "fees" },
       { id: "scan_student_id", label: "Scan student ID", hotkey: "5", primary: false, iconKey: "scan" },
-      { id: "qr_badges", label: "Print QR badges", hotkey: "6", primary: false, iconKey: "qr" },
+      { id: "qr_badges", label: "Print ID cards", hotkey: "6", primary: false, iconKey: "qr" },
     ];
   }
 
@@ -53,7 +53,7 @@ export function getDashboardShortcutsForRole(role) {
       { id: "record_results", label: "Record scores", hotkey: "3", primary: false, iconKey: "results" },
       { id: "generate_reports", label: "Generate reports", hotkey: "4", primary: false, iconKey: "reports" },
       { id: "scan_student_id", label: "Scan student ID", hotkey: "5", primary: false, iconKey: "scan" },
-      { id: "qr_badges", label: "Print QR badges", hotkey: "6", primary: false, iconKey: "qr" },
+      { id: "qr_badges", label: "Print ID cards", hotkey: "6", primary: false, iconKey: "qr" },
     ];
   }
 
@@ -63,7 +63,7 @@ export function getDashboardShortcutsForRole(role) {
     { id: "generate_reports", label: "Generate reports", hotkey: "3", primary: false, iconKey: "reports" },
     { id: "record_results", label: "Record scores", hotkey: "4", primary: false, iconKey: "results" },
     { id: "scan_student_id", label: "Scan student ID", hotkey: "5", primary: false, iconKey: "scan" },
-    { id: "qr_badges", label: "Print QR badges", hotkey: "6", primary: false, iconKey: "qr" },
+    { id: "qr_badges", label: "Print ID cards", hotkey: "6", primary: false, iconKey: "qr" },
   ];
 }
 

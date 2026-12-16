@@ -1,11 +1,14 @@
 // SchoolFlow Printable Student ID Card Engine
-// - Standards-compliant ISO/IEC 15417 Code 128B vector SVG barcode encoder (zero external dependencies)
+// - Standards-compliant ISO/IEC 15417 Code 128B vector SVG barcode encoder
+// - Synchronous vector SVG Gate QR code encoder (SF1:<student-id>) embedded directly on every ID card
 // - Safe student photo, school crest & watermark URL sanitization
 // - Custom color themes (preset + custom hex colors with WCAG contrast calculation)
 // - School watermark placement (center / corner / tiled) & opacity controls
 // - Granular emergency contact & back-side field toggles
 // - CR80 standard physical ID card (85.6mm x 53.98mm) Front & Back HTML/CSS renderers (Landscape & Portrait)
 // - Print-ready A4 multi-card cut-sheet generator with corner crop marks
+
+import QRCode from "qrcode";
 
 const CODE128_START_B = 104;
 const CODE128_STOP = 106;
@@ -435,6 +438,59 @@ export function resolveStudentBarcodeValue(student) {
 }
 
 /**
+ * Resolves the canonical scannable SchoolFlow Gate QR payload for a student.
+ * Encodes `SF1:<student.id>` so the Gate QR Scanner (`matchStudentFromQr`) and
+ * Student ID verification scanner decode and match the student instantaneously.
+ */
+export function resolveStudentQrPayload(student) {
+  const rawId = String(student?.id || "").trim();
+  if (rawId) {
+    return `SF1:${rawId}`;
+  }
+  return resolveStudentBarcodeValue(student);
+}
+
+/**
+ * Synchronously generates a crisp, print-ready inline vector SVG QR code
+ * with a pure white quiet zone for reliable gate camera scanning.
+ */
+export function buildQrCodeSvg(
+  value,
+  {
+    quietModules = 2,
+    darkColor = "#0f172a",
+    lightColor = "#ffffff",
+    ariaLabel = "",
+    className = "sf-id-qr-svg",
+  } = {}
+) {
+  const text = String(value ?? "").trim() || "SF-STUDENT";
+  const qz = Math.max(1, Math.min(6, Number(quietModules) || 2));
+  const qr = QRCode.create(text, { errorCorrectionLevel: "M" });
+  const size = qr.modules.size;
+  const total = size + qz * 2;
+
+  const pathSegments = [];
+  for (let row = 0; row < size; row++) {
+    for (let col = 0; col < size; col++) {
+      if (qr.modules.get(row, col)) {
+        pathSegments.push(`M${col + qz} ${row + qz}h1v1h-1z`);
+      }
+    }
+  }
+
+  const labelAttr = ariaLabel || `Gate check-in QR code ${text}`;
+  return (
+    `<svg class="${escapeIdCardHtml(className)}" xmlns="http://www.w3.org/2000/svg" ` +
+    `viewBox="0 0 ${total} ${total}" role="img" aria-label="${escapeIdCardHtml(labelAttr)}" ` +
+    `data-qr-payload="${escapeIdCardHtml(text)}" shape-rendering="crispEdges">` +
+    `<rect x="0" y="0" width="${total}" height="${total}" fill="${escapeIdCardHtml(lightColor)}"/>` +
+    `<path d="${pathSegments.join("")}" fill="${escapeIdCardHtml(darkColor)}"/>` +
+    `</svg>`
+  );
+}
+
+/**
  * Encodes an ASCII string (char codes 32..126) into ISO/IEC 15417 Code 128B bar geometry.
  * Returns normalized text, symbol values, checksum, quiet zone width, total modules, and black bar rectangles.
  */
@@ -644,6 +700,7 @@ export function buildStudentIdCardHtml(student, options = {}) {
   const className = String(student?.class_name || options.className || "Unassigned").trim();
   const admissionCode = String(student?.student_code || "").trim();
   const barcodeValue = resolveStudentBarcodeValue(student);
+  const qrPayload = resolveStudentQrPayload(student);
   const displayCode = admissionCode || barcodeValue;
   const photoUrl = student?.photo_url || "";
 
@@ -668,6 +725,11 @@ export function buildStudentIdCardHtml(student, options = {}) {
     quietModules: 10,
     showLabel: true,
     ariaLabel: `Admission barcode ${barcodeValue}`,
+  });
+
+  const qrSvgFront = buildQrCodeSvg(qrPayload, {
+    quietModules: 2,
+    ariaLabel: `Gate check-in QR code for ${fullName}`,
   });
 
   const frontFace =
@@ -705,6 +767,10 @@ export function buildStudentIdCardHtml(student, options = {}) {
               ? `<div class="sf-id-field"><dt>Valid Thru</dt><dd class="sf-id-tabular">${escapeIdCardHtml(validThru)}</dd></div>`
               : "") +
           `</dl>` +
+        `</div>` +
+        `<div class="sf-id-qr-panel" title="Scan at school gate for instant attendance check-in">` +
+          qrSvgFront +
+          `<span class="sf-id-qr-caption">GATE QR</span>` +
         `</div>` +
       `</div>` +
       `<footer class="sf-id-barcode-band">${barcodeSvgFront}</footer>` +
@@ -867,11 +933,10 @@ export function getStudentIdCardPrintCss({ orientation = "landscape", showCropMa
     .sf-id-body {
       position: relative;
       flex: 1;
-      display: flex;
-      flex-direction: ${isPortrait ? "column" : "row"};
-      align-items: ${isPortrait ? "center" : "stretch"};
-      gap: ${isPortrait ? "2.2mm" : "3mm"};
-      padding: ${isPortrait ? "2.8mm 3.2mm 1.8mm" : "2.6mm 3.2mm 1.8mm"};
+      display: ${isPortrait ? "grid" : "flex"};
+      ${isPortrait
+        ? "grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto 1fr; align-items: start; justify-items: center; gap: 2mm 2.2mm; padding: 2.5mm 3mm 1.6mm;"
+        : "flex-direction: row; align-items: center; gap: 2.3mm; padding: 2.2mm 2.8mm 1.6mm;"}
       min-height: 0;
       background: var(--id-surface, #ffffff);
       overflow: hidden;
@@ -896,8 +961,9 @@ export function getStudentIdCardPrintCss({ orientation = "landscape", showCropMa
     .sf-id-wm-tile-img { width: 10mm; height: 10mm; object-fit: contain; }
 
     .sf-id-photo-frame {
-      width: ${isPortrait ? "22mm" : "20.5mm"};
-      height: ${isPortrait ? "26mm" : "25.5mm"};
+      ${isPortrait ? "grid-column: 1; grid-row: 1;" : ""}
+      width: ${isPortrait ? "21mm" : "18.5mm"};
+      height: ${isPortrait ? "24.5mm" : "24mm"};
       border-radius: 1.8mm;
       border: 0.35mm solid var(--id-border, #cbd5e1);
       background: var(--id-primary-soft, #eef3fb);
@@ -911,6 +977,7 @@ export function getStudentIdCardPrintCss({ orientation = "landscape", showCropMa
     .sf-id-photo-initials { font-size: 13pt; font-weight: 800; color: var(--id-primary, #0f2a5c); letter-spacing: 0.04em; }
 
     .sf-id-details {
+      ${isPortrait ? "grid-column: 1 / -1; grid-row: 2;" : ""}
       flex: 1;
       min-width: 0;
       width: ${isPortrait ? "100%" : "auto"};
@@ -919,12 +986,28 @@ export function getStudentIdCardPrintCss({ orientation = "landscape", showCropMa
       justify-content: center;
       text-align: ${isPortrait ? "center" : "left"};
     }
+    .sf-id-qr-panel {
+      ${isPortrait ? "grid-column: 2; grid-row: 1; align-self: center;" : ""}
+      width: ${isPortrait ? "22mm" : "19.5mm"};
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.8mm;
+      padding: 1.1mm;
+      background: #ffffff;
+      border: 0.3mm solid var(--id-border, #cbd5e1);
+      border-radius: 1.6mm;
+    }
+    .sf-id-qr-svg { width: 100%; height: auto; aspect-ratio: 1 / 1; display: block; }
+    .sf-id-qr-caption { font-size: 4.8pt; font-weight: 800; letter-spacing: 0.09em; text-transform: uppercase; color: var(--id-primary, #0f2a5c); line-height: 1; }
     .sf-id-student-name {
-      font-size: ${isPortrait ? "9.5pt" : "10pt"};
+      font-size: ${isPortrait ? "9pt" : "9.2pt"};
       font-weight: 800;
       color: var(--id-ink, #0f172a);
       line-height: 1.18;
-      margin-bottom: 1.6mm;
+      margin-bottom: 1.4mm;
       overflow: hidden;
       display: -webkit-box;
       -webkit-line-clamp: 2;
@@ -934,13 +1017,13 @@ export function getStudentIdCardPrintCss({ orientation = "landscape", showCropMa
       margin: 0;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 1.2mm 2.2mm;
+      gap: 1mm 1.8mm;
       text-align: left;
     }
     .sf-id-field { min-width: 0; }
     .sf-id-field--wide { grid-column: 1 / -1; }
-    .sf-id-field dt { font-size: 5.2pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--id-muted, #475569); line-height: 1.1; }
-    .sf-id-field dd { margin: 0.3mm 0 0; font-size: 7.4pt; font-weight: 700; color: var(--id-ink, #0f172a); line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sf-id-field dt { font-size: 4.9pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--id-muted, #475569); line-height: 1.1; }
+    .sf-id-field dd { margin: 0.3mm 0 0; font-size: 7pt; font-weight: 700; color: var(--id-ink, #0f172a); line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sf-id-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
     .sf-id-tabular { font-variant-numeric: tabular-nums; }
 
@@ -1006,7 +1089,7 @@ export function buildPrintableIdCardsSheetHtml(studentsList = [], options = {}) 
   const list = Array.isArray(studentsList) ? studentsList : [];
   const schoolName = String(options.schoolName || "SchoolFlow Academy").trim() || "SchoolFlow Academy";
   const orientation = options.orientation === "portrait" ? "portrait" : "landscape";
-  const subtitle = options.subtitle || `${list.length} CR80 student ID card${list.length === 1 ? "" : "s"} · Cut along dashed border & laminate`;
+  const subtitle = options.subtitle || `${list.length} CR80 student ID card${list.length === 1 ? "" : "s"} (with Gate QR code & Code 128 barcode) · Cut along dashed border & laminate`;
 
   const cardsHtml = list.map((stu) => buildStudentIdCardHtml(stu, options)).join("");
   return (

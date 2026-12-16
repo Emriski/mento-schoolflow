@@ -70,6 +70,8 @@ import {
   buildCode128Svg,
   sanitizeStudentPhotoSource,
   resolveStudentBarcodeValue,
+  resolveStudentQrPayload,
+  buildQrCodeSvg,
   buildStudentIdCardHtml,
   buildPrintableIdCardsSheetHtml,
   getStudentIdCardPrintCss,
@@ -3091,32 +3093,28 @@ test("26. Printable Student ID QR Badges: models, multi-class roster, sanitizati
   assert.ok(sheetHtml.includes("SF/2026/001"), "Admission code must appear on badge");
   assert.ok(sheetHtml.includes("SF1:11111111"), "Short verification ID must appear on badge");
 
-  // Static UI wiring in portal.html & src/portal.js
+  // Static UI wiring in portal.html & src/portal.js (unified Student ID Card with embedded Gate QR code)
   const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
   for (const id of [
-    "openRosterQrBadgesBtn",
-    "openProfileQrBadgeBtn",
-    "qrBadgesModal",
-    "qrBadgesGrid",
-    "downloadQrBadgesPdfBtn",
-    "downloadSingleQrBadgePngBtn",
-    "printQrBadgesBtn",
+    "openBatchIdCardsBtn",
+    "downloadBatchIdCardsPdfBtn",
+    "openProfileIdCardBtn",
+    "studentIdCardModal",
+    "printStudentIdCardsBtn",
+    "downloadStudentIdCardsPdfBtn",
   ]) {
     assert.ok(portalHtml.includes(`id="${id}"`), `Missing #${id} in portal.html`);
   }
+  assert.ok(!portalHtml.includes('id="qrBadgesModal"'), "Separate #qrBadgesModal must not exist when QR codes are unified on Student ID cards");
 
   const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
   assert.ok(
-    portalJs.includes('data-student-action="qr_badge"'),
-    "Student roster rows must include per-student QR Badge action button"
+    portalJs.includes('data-student-action="id_card"') && portalJs.includes('data-student-action="download_id_pdf"'),
+    "Student roster rows must include unified ID Card and Download ID PDF actions"
   );
   assert.ok(
-    portalJs.includes("downloadStudentQrBadgesPdf"),
-    "portal.js must wire direct PDF QR badge sheet download"
-  );
-  assert.ok(
-    portalJs.includes("downloadSingleQrBadgePng"),
-    "portal.js must wire standalone PNG QR badge download"
+    portalJs.includes("downloadStudentIdCardsPdf") && portalJs.includes("openAttendanceIdCardsModal"),
+    "portal.js must wire unified Student ID Card modal and PDF export"
   );
 });
 
@@ -3220,7 +3218,7 @@ test("27. Inline Student Management barcode/QR rapid scanner: mode filtering, fo
     "rosterInlineExportLogBtn",
     "rosterInlineClearHistoryBtn",
     "rosterInlineCloseDeckBtn",
-    "downloadRosterQrPdfBtn",
+    "downloadBatchIdCardsPdfBtn",
   ]) {
     assert.ok(portalHtml.includes(`id="${id}"`), `Missing #${id} in portal.html`);
   }
@@ -3235,19 +3233,15 @@ test("27. Inline Student Management barcode/QR rapid scanner: mode filtering, fo
     "Rapid ID verification scanner must be positioned prominently near the top of #tab-classes"
   );
 
-  // Verify direct download actions, auto-check-in, CSV export & camera cleanup hooks in src/portal.js
+  // Verify direct unified ID PDF download actions, auto-check-in, CSV export & camera cleanup hooks in src/portal.js
   const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
   assert.ok(
-    portalJs.includes('data-student-action="download_qr"'),
-    "Student roster rows must include direct one-click Download QR button"
+    portalJs.includes('data-student-action="download_id_pdf"'),
+    "Student roster rows must include direct one-click Download ID PDF button"
   );
   assert.ok(
-    portalJs.includes("downloadRosterQrBadgesPdfDirect"),
-    "portal.js must wire direct filtered roster QR PDF download"
-  );
-  assert.ok(
-    portalJs.includes("downloadSingleStudentQrBadgeDirect"),
-    "portal.js must wire direct single-student QR badge download"
+    portalJs.includes("downloadRosterIdCardsPdfDirect"),
+    "portal.js must wire direct unified Student ID Cards PDF download"
   );
   assert.ok(
     portalJs.includes("focusStudentInRoster"),
@@ -4641,6 +4635,82 @@ test("40. Weekly attendance trend class filter scopes rates, prior-period delta,
   assert.ok(portalHtml.includes('id="weeklyTrendClassFilter"') && portalHtml.includes("All classes"));
   assert.ok(portalJs.includes("syncWeeklyTrendClassFilterOptions") && portalJs.includes("overviewState.weeklyClassId"));
   assert.ok(css.includes(".sf-weekly-class-select") && css.includes(".sf-wk-pop-class-tag"));
+});
+
+// ---------------------------------------------------------------------------
+// 41. Unified Student ID Card with Automatically Embedded Scannable Gate QR Code
+// ---------------------------------------------------------------------------
+test("41. Unified Student ID Card embeds scannable Gate QR code across HTML, print CSS, jsPDF export, and portal UI", () => {
+  const stu = {
+    id: "7a8b9c0d-1111-4222-8333-444455556666",
+    full_name: "Amina Bello",
+    student_code: "SF/2026/042",
+    class_id: "cls-jss1",
+    class_name: "JSS 1A",
+    active: true,
+    admission_status: "admitted",
+  };
+
+  // 1. Canonical Gate QR payload round-trips with matchStudentFromQr
+  const payload = resolveStudentQrPayload(stu);
+  assert.equal(payload, "SF1:7a8b9c0d-1111-4222-8333-444455556666");
+  const matched = matchStudentFromQr(payload, [stu], [stu], { scope: "gate" });
+  assert.equal(matched.status, "matched");
+  assert.equal(matched.student?.id, stu.id, "Gate QR scanner must instantly match the QR code embedded on the Student ID Card");
+
+  // Fallback when student.id is absent uses sanitized admission barcode value
+  assert.equal(resolveStudentQrPayload({ student_code: "SF/2026/099" }), "SF/2026/099");
+
+  // 2. Synchronous vector SVG QR generator produces crisp high-contrast SVG
+  const qrSvg = buildQrCodeSvg(payload, { ariaLabel: "Gate QR for Amina Bello" });
+  assert.ok(qrSvg.startsWith("<svg ") && qrSvg.includes('class="sf-id-qr-svg"'), "QR output must be an inline SVG");
+  assert.ok(qrSvg.includes('shape-rendering="crispEdges"'), "QR SVG must render crisp module edges");
+  assert.ok(qrSvg.includes(`data-qr-payload="${payload}"`), "QR SVG must embed canonical SF1 payload");
+  assert.ok(qrSvg.includes('<path d="M'), "QR SVG must contain vector dark module path");
+
+  // 3. Student ID Card HTML automatically embeds Gate QR code AND Code 128 barcode in both orientations
+  const landscapeHtml = buildStudentIdCardHtml(stu, {
+    schoolName: "Greenfield Academy",
+    orientation: "landscape",
+    academicSession: "2026/2027",
+    includeBack: true,
+  });
+  assert.ok(landscapeHtml.includes("sf-id-qr-panel"), "Landscape ID card must include Gate QR panel");
+  assert.ok(landscapeHtml.includes("GATE QR"), "Landscape ID card must include GATE QR caption");
+  assert.ok(landscapeHtml.includes(`data-qr-payload="${payload}"`), "Landscape ID card must embed student's SF1 Gate QR payload");
+  assert.ok(landscapeHtml.includes("sf-id-barcode-svg"), "Landscape ID card must retain Code 128 barcode");
+
+  const portraitHtml = buildStudentIdCardHtml(stu, {
+    schoolName: "Greenfield Academy",
+    orientation: "portrait",
+    academicSession: "2026/2027",
+    includeBack: false,
+  });
+  assert.ok(portraitHtml.includes("sf-id-card--portrait") && portraitHtml.includes("sf-id-qr-panel"), "Portrait ID card must embed Gate QR panel");
+  assert.ok(portraitHtml.includes(`data-qr-payload="${payload}"`), "Portrait ID card must embed student's SF1 Gate QR payload");
+
+  // 4. Print CSS and PDF module support embedded QR codes
+  const landscapeCss = getStudentIdCardPrintCss({ orientation: "landscape" });
+  const portraitCss = getStudentIdCardPrintCss({ orientation: "portrait" });
+  assert.ok(landscapeCss.includes(".sf-id-qr-panel") && landscapeCss.includes(".sf-id-qr-svg"));
+  assert.ok(portraitCss.includes(".sf-id-qr-panel") && portraitCss.includes("grid-template-columns: repeat(2"));
+
+  const pdfJs = fs.readFileSync(path.resolve("src/student-id-card-pdf.js"), "utf8");
+  assert.ok(
+    pdfJs.includes('import QRCode from "qrcode"') &&
+      pdfJs.includes("drawVectorQrCode") &&
+      pdfJs.includes("resolveStudentQrPayload"),
+    "student-id-card-pdf.js must draw crisp vector Gate QR codes directly onto exported Student ID Card PDFs"
+  );
+
+  // 5. Portal UI is unified: no separate QR badge modal; all print/download paths use Student ID Card flow
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(!portalHtml.includes('id="qrBadgesBackdrop"'), "portal.html must not contain redundant #qrBadgesBackdrop");
+  assert.ok(!portalHtml.includes('id="openRosterQrBadgesBtn"'), "portal.html must not contain duplicate #openRosterQrBadgesBtn");
+  assert.ok(!portalHtml.includes('id="openProfileQrBadgeBtn"'), "portal.html must not contain duplicate #openProfileQrBadgeBtn");
+  assert.ok(!portalJs.includes("./qr-badge-pdf.js"), "portal.js must not import separate qr-badge-pdf.js flow");
+  assert.ok(portalJs.includes("openAttendanceIdCardsModal") && portalJs.includes("downloadRosterIdCardsPdfDirect"));
 });
 
 

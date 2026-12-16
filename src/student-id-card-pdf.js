@@ -1,8 +1,10 @@
 // Vector CR80 Student ID Card PDF Generator (A4 print-ready sheet with cut marks)
-// Uses jsPDF to draw exact 85.6mm x 53.98mm (or portrait) ID cards with crisp vector Code 128B barcodes,
-// custom color themes, school watermarks, emergency contact field toggles, and embedded photos + school crests.
+// Uses jsPDF to draw exact 85.6mm x 53.98mm (or portrait) ID cards with crisp vector Gate QR codes,
+// vector Code 128B barcodes, custom color themes, school watermarks, emergency contact field toggles,
+// and embedded photos + school crests.
 
 import { jsPDF } from "jspdf";
+import QRCode from "qrcode";
 import {
   buildEmergencyContactEntries,
   encodeCode128B,
@@ -11,6 +13,7 @@ import {
   resolveEffectiveSignatureConfig,
   resolveIdCardTheme,
   resolveStudentBarcodeValue,
+  resolveStudentQrPayload,
   sanitizeStudentPhotoSource,
 } from "./student-id-card.js";
 
@@ -112,6 +115,45 @@ function drawVectorCode128(doc, value, x, y, maxWidth, barHeight, fontSize = 6) 
   doc.text(encoded.text, x + maxWidth / 2, y + barHeight + 2.4, { align: "center" });
 }
 
+function drawVectorQrCode(doc, value, boxX, boxY, boxW, boxH, themePrimaryRgb = [15, 42, 92]) {
+  const payload = String(value || "").trim() || "SF-STUDENT";
+  const qr = QRCode.create(payload, { errorCorrectionLevel: "M" });
+  const modulesCount = qr.modules.size;
+  const quietModules = 2;
+  const totalModules = modulesCount + quietModules * 2;
+
+  // Crisp pure-white rounded card container for maximum camera scan contrast
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.28);
+  doc.roundedRect(boxX, boxY, boxW, boxH, 1.4, 1.4, "FD");
+
+  const captionSpace = 3.2;
+  const innerPad = 1.1;
+  const qrAreaSize = Math.min(boxW - innerPad * 2, boxH - innerPad - captionSpace);
+  const qrOriginX = boxX + (boxW - qrAreaSize) / 2;
+  const qrOriginY = boxY + innerPad;
+  const moduleMm = qrAreaSize / totalModules;
+
+  // Draw crisp vector dark modules (slight +0.02mm overlap prevents sub-pixel hairline gaps in PDF viewers)
+  doc.setFillColor(15, 23, 42);
+  for (let row = 0; row < modulesCount; row++) {
+    for (let col = 0; col < modulesCount; col++) {
+      if (qr.modules.get(row, col)) {
+        const mx = qrOriginX + (col + quietModules) * moduleMm;
+        const my = qrOriginY + (row + quietModules) * moduleMm;
+        doc.rect(mx, my, moduleMm + 0.02, moduleMm + 0.02, "F");
+      }
+    }
+  }
+
+  const [pr, pg, pb] = themePrimaryRgb;
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(4.8);
+  doc.setTextColor(pr, pg, pb);
+  doc.text("GATE QR", boxX + boxW / 2, boxY + boxH - 1.35, { align: "center" });
+}
+
 function drawFrontCard(doc, stu, x, y, opts) {
   const isPortrait = opts.orientation === "portrait";
   const w = isPortrait ? 53.98 : 85.6;
@@ -126,6 +168,7 @@ function drawFrontCard(doc, stu, x, y, opts) {
   const fullName = String(stu?.full_name || "Student").trim();
   const className = String(stu?.class_name || opts.className || "Unassigned").trim();
   const barcodeValue = resolveStudentBarcodeValue(stu);
+  const qrPayload = resolveStudentQrPayload(stu);
   const displayCode = String(stu?.student_code || "").trim() || barcodeValue;
   const academicSession = String(opts.academicSession || "").trim();
   const validThru = String(opts.validThru || "").trim();
@@ -198,11 +241,11 @@ function drawFrontCard(doc, stu, x, y, opts) {
     doc.text("STUDENT", x + w - 9.75, y + 6.45, { align: "center" });
   }
 
-  // Photo box
-  const photoW = isPortrait ? 22 : 20.5;
-  const photoH = isPortrait ? 26 : 25;
-  const photoX = isPortrait ? x + (w - photoW) / 2 : x + 3.2;
-  const photoY = y + headerH + 3.2;
+  // Photo box + Gate QR code box
+  const photoW = isPortrait ? 21 : 18.5;
+  const photoH = isPortrait ? 24.5 : 24;
+  const photoX = isPortrait ? x + 3.2 : x + 2.8;
+  const photoY = y + headerH + 3.0;
 
   doc.setFillColor(241, 245, 249);
   doc.setDrawColor(203, 213, 225);
@@ -227,46 +270,53 @@ function drawFrontCard(doc, stu, x, y, opts) {
     doc.text(getStudentInitials(fullName), photoX + photoW / 2, photoY + photoH / 2 + 2, { align: "center" });
   }
 
+  // Embedded scannable Gate QR code (automatically printed right on the ID card)
+  const qrBoxW = isPortrait ? 22.2 : 19.6;
+  const qrBoxH = isPortrait ? 24.5 : 22.8;
+  const qrBoxX = isPortrait ? x + w - 3.2 - qrBoxW : x + w - 2.8 - qrBoxW;
+  const qrBoxY = isPortrait ? photoY : photoY + 0.6;
+  drawVectorQrCode(doc, qrPayload, qrBoxX, qrBoxY, qrBoxW, qrBoxH, [pr, pg, pb]);
+
   const resolvedIssueDate = resolveEffectiveIssueDate(opts);
 
   // Details block
   if (isPortrait) {
-    let cursorY = photoY + photoH + 5;
+    let cursorY = photoY + photoH + 5.0;
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(9.5);
+    doc.setFontSize(9.2);
     doc.setTextColor(15, 23, 42);
     const nameLines = doc.splitTextToSize(fullName, w - 7).slice(0, 2);
     doc.text(nameLines, x + w / 2, cursorY, { align: "center" });
-    cursorY += nameLines.length * 3.8 + 1.5;
+    cursorY += nameLines.length * 3.7 + 1.5;
 
     const leftColX = x + 4;
     const rightColX = x + w / 2 + 1;
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(5.2);
+    doc.setFontSize(5.0);
     doc.setTextColor(100, 116, 139);
     doc.text("ADMISSION NO.", leftColX, cursorY);
     doc.setFont("courier", "bold");
-    doc.setFontSize(7.6);
+    doc.setFontSize(7.4);
     doc.setTextColor(15, 23, 42);
-    doc.text(displayCode.slice(0, 24), leftColX, cursorY + 3.1);
+    doc.text(displayCode.slice(0, 24), leftColX, cursorY + 3.0);
 
-    cursorY += 6.5;
+    cursorY += 6.4;
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(5.2);
+    doc.setFontSize(5.0);
     doc.setTextColor(100, 116, 139);
     doc.text("CLASS", leftColX, cursorY);
     if (academicSession) doc.text("SESSION", rightColX, cursorY);
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(7.2);
+    doc.setFontSize(7.0);
     doc.setTextColor(15, 23, 42);
-    doc.text(className.slice(0, 16), leftColX, cursorY + 3);
-    if (academicSession) doc.text(academicSession.slice(0, 14), rightColX, cursorY + 3);
+    doc.text(className.slice(0, 16), leftColX, cursorY + 2.9);
+    if (academicSession) doc.text(academicSession.slice(0, 14), rightColX, cursorY + 2.9);
 
     if (resolvedIssueDate.showOnFront || validThru) {
-      cursorY += 6.2;
+      cursorY += 6.0;
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(5.2);
+      doc.setFontSize(5.0);
       doc.setTextColor(100, 116, 139);
       if (resolvedIssueDate.showOnFront) {
         doc.text(resolvedIssueDate.label.toUpperCase().slice(0, 14), leftColX, cursorY);
@@ -275,69 +325,69 @@ function drawFrontCard(doc, stu, x, y, opts) {
         doc.text("VALID THRU", resolvedIssueDate.showOnFront ? rightColX : leftColX, cursorY);
       }
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(7);
+      doc.setFontSize(6.9);
       doc.setTextColor(15, 23, 42);
       if (resolvedIssueDate.showOnFront) {
-        doc.text(resolvedIssueDate.formatted.slice(0, 14), leftColX, cursorY + 3);
+        doc.text(resolvedIssueDate.formatted.slice(0, 14), leftColX, cursorY + 2.9);
       }
       if (validThru) {
-        doc.text(validThru.slice(0, 14), resolvedIssueDate.showOnFront ? rightColX : leftColX, cursorY + 3);
+        doc.text(validThru.slice(0, 14), resolvedIssueDate.showOnFront ? rightColX : leftColX, cursorY + 2.9);
       }
     }
   } else {
-    const infoX = photoX + photoW + 3.2;
-    const infoW = x + w - infoX - 3;
-    let cursorY = photoY + 3.6;
+    const infoX = photoX + photoW + 2.4;
+    const infoW = Math.max(24, qrBoxX - infoX - 2.0);
+    let cursorY = photoY + 3.4;
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
+    doc.setFontSize(9.0);
     doc.setTextColor(15, 23, 42);
     const nameLines = doc.splitTextToSize(fullName, infoW).slice(0, 2);
     doc.text(nameLines, infoX, cursorY);
-    cursorY += nameLines.length * 4 + 1.2;
+    cursorY += nameLines.length * 3.7 + 1.2;
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(5.2);
+    doc.setFontSize(4.9);
     doc.setTextColor(100, 116, 139);
     doc.text("ADMISSION NO.", infoX, cursorY);
     doc.setFont("courier", "bold");
-    doc.setFontSize(7.8);
+    doc.setFontSize(7.2);
     doc.setTextColor(15, 23, 42);
-    doc.text(displayCode.slice(0, 26), infoX, cursorY + 3.1);
+    doc.text(displayCode.slice(0, 20), infoX, cursorY + 2.9);
 
-    cursorY += 6.4;
+    cursorY += 6.1;
     const col2X = infoX + infoW * 0.52;
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(5.2);
+    doc.setFontSize(4.9);
     doc.setTextColor(100, 116, 139);
     doc.text("CLASS", infoX, cursorY);
     if (academicSession) doc.text("SESSION", col2X, cursorY);
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(7.2);
+    doc.setFontSize(6.8);
     doc.setTextColor(15, 23, 42);
-    doc.text(className.slice(0, 18), infoX, cursorY + 3);
-    if (academicSession) doc.text(academicSession.slice(0, 14), col2X, cursorY + 3);
+    doc.text(className.slice(0, 13), infoX, cursorY + 2.8);
+    if (academicSession) doc.text(academicSession.slice(0, 11), col2X, cursorY + 2.8);
 
     if (resolvedIssueDate.showOnFront || validThru) {
-      cursorY += 5.8;
+      cursorY += 5.5;
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(5.2);
+      doc.setFontSize(4.9);
       doc.setTextColor(100, 116, 139);
       if (resolvedIssueDate.showOnFront) {
-        doc.text(resolvedIssueDate.label.toUpperCase().slice(0, 14), infoX, cursorY);
+        doc.text(resolvedIssueDate.label.toUpperCase().slice(0, 12), infoX, cursorY);
       }
       if (validThru) {
         doc.text("VALID THRU", resolvedIssueDate.showOnFront ? col2X : infoX, cursorY);
       }
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(7.1);
+      doc.setFontSize(6.7);
       doc.setTextColor(15, 23, 42);
       if (resolvedIssueDate.showOnFront) {
-        doc.text(resolvedIssueDate.formatted.slice(0, 16), infoX, cursorY + 2.9);
+        doc.text(resolvedIssueDate.formatted.slice(0, 12), infoX, cursorY + 2.7);
       }
       if (validThru) {
-        doc.text(validThru.slice(0, 16), resolvedIssueDate.showOnFront ? col2X : infoX, cursorY + 2.9);
+        doc.text(validThru.slice(0, 12), resolvedIssueDate.showOnFront ? col2X : infoX, cursorY + 2.7);
       }
     }
   }
@@ -584,7 +634,7 @@ export function downloadStudentIdCardsPdf({
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      `CR80 Standard (${isPortrait ? "53.98 x 85.6mm" : "85.6 x 53.98mm"}) · Print at 100% scale · Page ${pageNumber} of ${totalPages}`,
+      `CR80 Standard (${isPortrait ? "53.98 x 85.6mm" : "85.6 x 53.98mm"}) · Includes Gate QR & Code 128 barcode · Print at 100% scale · Page ${pageNumber} of ${totalPages}`,
       marginX,
       16.5
     );

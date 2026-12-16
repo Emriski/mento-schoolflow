@@ -1302,7 +1302,7 @@
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3z"/><path d="M20 14v3h-3"/><path d="M14 20h6"/></svg>
                 <span>Gate QR check-in</span>
               </button>
-              <button type="button" class="secondary btn-sm" id="openQrBadgesBtn" title="Generate and print unique QR ID badges for this class">Print QR badges</button>
+              <button type="button" class="secondary btn-sm" id="openQrBadgesBtn" title="Generate, download PDF, or print Student ID Cards (with Gate QR code)">Print ID cards</button>
               <button type="button" class="secondary btn-sm" id="allPresent">Mark all present</button>
               <button type="button" class="secondary btn-sm" id="allAbsent">Mark all absent</button>
             </div>
@@ -1716,18 +1716,17 @@
         <div class="row-tight" style="justify-content:space-between;margin-bottom:12px;gap:10px;flex-wrap:wrap">
           <div>
             <h3 style="margin:0">Student directory</h3>
-            <small class="muted">Search students, verify IDs directly by barcode or QR code, or generate and download printable student ID QR badges and CR80 ID cards.</small>
+            <small class="muted">Search students, verify IDs by QR code or barcode, or generate, download PDF, and print CR80 Student ID Cards (each card automatically includes a scannable Gate QR code).</small>
           </div>
           <div class="row-tight" style="gap:8px;flex-wrap:wrap">
             <span id="studentCount" class="status">0 students</span>
             <div class="sf-seg-control sf-seg-compact" role="tablist" aria-label="Student roster view mode">
               <button type="button" id="rosterViewListBtn" class="sf-seg-btn is-active" role="tab" aria-selected="true" data-roster-view="list">List</button>
-              <button type="button" id="rosterViewQrBtn" class="sf-seg-btn" role="tab" aria-selected="false" data-roster-view="qr_cards">QR Badges</button>
+              <button type="button" id="rosterViewQrBtn" class="sf-seg-btn" role="tab" aria-selected="false" data-roster-view="qr_cards">ID Cards</button>
             </div>
             <button type="button" id="openIdCardVerifyBtn" class="secondary btn-sm">Verify ID card</button>
-            <button type="button" id="openRosterQrBadgesBtn" class="secondary btn-sm">QR badges</button>
-            <button type="button" id="downloadRosterQrPdfBtn" class="secondary btn-sm">Download QR PDF</button>
             <button type="button" id="openIdCardCustomizeBtn" class="secondary btn-sm hidden">Customize ID cards</button>
+            <button type="button" id="downloadBatchIdCardsPdfBtn" class="secondary btn-sm">Download ID PDF</button>
             <button type="button" id="openBatchIdCardsBtn" class="secondary btn-sm">Print ID cards</button>
           </div>
         </div>
@@ -1739,15 +1738,15 @@
         </div>
         <div id="studentDirectoryNotice" class="notice hidden" style="margin-bottom:12px"></div>
 
-        <div id="rosterSelectionBar" class="sf-roster-selection-bar hidden" role="region" aria-label="Selected students QR badge actions">
+        <div id="rosterSelectionBar" class="sf-roster-selection-bar hidden" role="region" aria-label="Selected students ID card actions">
           <div class="row-tight" style="gap:10px;flex-wrap:wrap">
             <strong id="rosterSelectionCount" class="sf-roster-selection-count">0 students selected</strong>
             <button type="button" id="rosterSelectAllVisibleBtn" class="secondary btn-sm">Select all visible</button>
             <button type="button" id="rosterClearSelectionBtn" class="secondary btn-sm">Clear selection</button>
           </div>
           <div class="row-tight" style="gap:8px;flex-wrap:wrap">
-            <button type="button" id="rosterSelectedPreviewQrBtn" class="secondary btn-sm">Preview QR badges</button>
-            <button type="button" id="rosterSelectedDownloadQrPdfBtn" class="btn-sm">Download QR PDF</button>
+            <button type="button" id="rosterSelectedPreviewQrBtn" class="secondary btn-sm">Preview / Print ID cards</button>
+            <button type="button" id="rosterSelectedDownloadQrPdfBtn" class="btn-sm">Download ID PDF</button>
           </div>
         </div>
 
@@ -1760,8 +1759,7 @@
               <p id="studentProfileSub" class="muted"></p>
             </div>
             <div class="row-tight" style="gap:8px">
-              <button type="button" id="openProfileQrBadgeBtn" class="secondary btn-sm">QR Badge</button>
-              <button type="button" id="openProfileIdCardBtn" class="secondary btn-sm">ID Card</button>
+              <button type="button" id="openProfileIdCardBtn" class="secondary btn-sm">Student ID Card</button>
               <button type="button" id="closeStudentProfile" class="secondary btn-sm">Close profile</button>
             </div>
           </div>
@@ -3552,7 +3550,7 @@
 
             <div class="sf-qr-progress-row">
               <strong id="qrMarkedProgress">0 students checked in</strong>
-              <button type="button" id="qrOpenBadgesFromScannerBtn" class="link-action">Print QR badges →</button>
+              <button type="button" id="qrOpenBadgesFromScannerBtn" class="link-action">Print Student ID Cards →</button>
             </div>
 
             <div id="qrLastScanBanner" class="sf-qr-last-scan hidden" role="status" aria-live="polite"></div>
@@ -3565,7 +3563,7 @@
               </div>
             </div>
             <div id="qrScanLog" class="sf-qr-log-list">
-              <p class="muted" style="margin:0;font-size:13px">Ready at the gate. Hold any student's SchoolFlow QR badge in front of the camera or enter their admission ID.</p>
+              <p class="muted" style="margin:0;font-size:13px">Ready at the gate. Hold any student's SchoolFlow ID card (with Gate QR code) in front of the camera or enter their admission ID.</p>
             </div>
           </div>
         </div>
@@ -3578,35 +3576,13 @@
     </div>
   </div>
 
-  <!-- Printable Student QR Badges Modal -->
-  <div id="qrBadgesBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
-    <div id="qrBadgesModal" class="sf-modal sf-qr-badges-modal" role="dialog" aria-modal="true" aria-labelledby="qrBadgesTitle">
-      <div class="sf-modal-head">
-        <div>
-          <h2 id="qrBadgesTitle">Class student QR badges</h2>
-          <p class="muted" id="qrBadgesSub">Each student has a unique scannable SchoolFlow badge. Print and laminate at zero cost.</p>
-        </div>
-        <button id="closeQrBadgesBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close QR badges">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-      <div id="qrBadgesGrid" class="sf-qr-badges-grid"></div>
-      <div class="sf-modal-foot sf-debug-foot">
-        <button id="downloadQrBadgesPdfBtn" type="button">Download PDF</button>
-        <button id="downloadSingleQrBadgePngBtn" type="button" class="secondary hidden">Download PNG</button>
-        <button id="printQrBadgesBtn" type="button" class="secondary">Print badges</button>
-        <button type="button" class="secondary" data-qr-badges-close>Close</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Printable Student ID Card Generator Modal (CR80 + Photo + Code 128 Barcode) -->
+  <!-- Printable Student ID Card Generator Modal (CR80 + Photo + Gate QR Code + Code 128 Barcode) -->
   <div id="studentIdCardBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
     <div id="studentIdCardModal" class="sf-modal sf-idcard-modal" role="dialog" aria-modal="true" aria-labelledby="studentIdCardTitle">
       <div class="sf-modal-head">
         <div>
           <h2 id="studentIdCardTitle">Student ID Card</h2>
-          <p class="muted" id="studentIdCardSub">CR80 standard (85.6 × 53.98 mm) with portrait photo and scannable Code 128 barcode.</p>
+          <p class="muted" id="studentIdCardSub">CR80 standard (85.6 × 53.98 mm) with portrait photo, scannable Gate QR code, and Code 128 barcode.</p>
         </div>
         <button id="closeStudentIdCardBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close student ID card generator">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -3681,9 +3657,9 @@
           </div>
 
           <div class="sf-idcard-control-block">
-            <div class="sf-idcard-block-title">Code 128 barcode payload</div>
+            <div class="sf-idcard-block-title">Embedded Gate QR &amp; Code 128 payload</div>
             <code id="idCardBarcodeValuePreview" class="sf-idcard-code-preview">—</code>
-            <small class="muted">Automatically encodes the student's permanent admission number for gate, library, and attendance barcode scanners.</small>
+            <small class="muted">Every generated, downloaded, or printed Student ID Card automatically embeds the student's scannable Gate QR code and Code 128 admission barcode for instant school gate check-ins.</small>
           </div>
 
           <div id="idCardStatusMsg" class="message hidden" role="status"></div>

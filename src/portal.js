@@ -99,6 +99,7 @@ import {
  DEFAULT_ID_CARD_CUSTOMIZATION,
  ID_CARD_THEMES,
  buildPrintableIdCardsSheetHtml,
+ buildQrCodeSvg,
  buildStudentIdCardHtml,
  getDefaultValidThruLabel,
  getStudentIdCardPrintCss,
@@ -108,17 +109,11 @@ import {
  normalizeIdCardCustomization,
  resolveIdCardTheme,
  resolveStudentBarcodeValue,
+ resolveStudentQrPayload,
  sanitizeStudentPhotoSource,
  saveSchoolIdCardSettings,
 } from "./student-id-card.js";
 import { downloadStudentIdCardsPdf } from "./student-id-card-pdf.js";
-import {
- buildStudentQrBadgeModels,
- buildQrBadgesPrintSheetHtml,
- getQrBadgesPrintCss,
- downloadStudentQrBadgesPdf,
- downloadSingleQrBadgePng,
-} from "./qr-badge-pdf.js";
 import {
  buildMonthlyAttendanceReportModel,
  downloadMonthlyAttendancePdf,
@@ -4319,69 +4314,67 @@ function syncRosterViewButtons(){
  }
 }
 
-async function renderRosterQrCardsView(rows){
+function renderRosterQrCardsView(rows){
  const host=$('studentDirectory');
  if(!host)return;
- const seq=++rosterQrCardsRenderSeq;
+ rosterQrCardsRenderSeq++;
  host.classList.add('sf-roster-qr-grid');
  if(!rows.length){
   host.innerHTML='<p class="muted" style="grid-column:1/-1;margin:8px 0">No students match these filters.</p>';
   return;
  }
- host.innerHTML='<p class="muted" style="grid-column:1/-1;margin:8px 0">Generating printable student ID QR badge cards…</p>';
  const schoolName=(profile?.schools?.name||schoolDisplayName||'SchoolFlow').trim();
- const themeCfg=getActiveQrBadgeThemeSettings();
- try{
-  const badgeItems=await buildStudentQrBadgeModels(rows,{
-   classes,
-   schoolName,
-   academicSession:themeCfg.academicSession,
-   getCachedPhoto:(sid)=>getCachedStudentPhoto(profile?.school_id,sid),
-  });
-  if(seq!==rosterQrCardsRenderSeq||rosterViewMode!=='qr_cards')return;
-  const baseStyleVars=`--qr-primary:${themeCfg.resolved.primary};--qr-accent:${themeCfg.resolved.accent};--qr-header-ink:${themeCfg.resolved.headerInk};--qr-primary-soft:${themeCfg.resolved.primarySoft}`;
-  host.innerHTML=badgeItems.map((item,idx)=>{
-   const isChecked=rosterSelectedStudentIds.has(item.id);
-   const delayMs=Math.min(idx,12)*35;
-   const avatarHtml=item.photoUrl
-    ?`<img class="sf-qr-badge-avatar" src="${esc(item.photoUrl)}" alt="${esc(item.name)}" loading="lazy" referrerpolicy="no-referrer">`
-    :`<span class="sf-qr-badge-avatar sf-qr-badge-avatar--initials" aria-hidden="true">${esc(item.initials)}</span>`;
-   return `
-   <article class="sf-qr-badge-card${isChecked?' is-selected':''}" data-student-row="${esc(item.id)}" style="${baseStyleVars};--qr-card-delay:${delayMs}ms">
-     <div class="sf-qr-badge-head">
-       <span class="sf-qr-badge-school">${esc(item.schoolName)}</span>
-       <span class="sf-qr-badge-session">${esc(item.academicSession||'Student QR ID')}</span>
-     </div>
-     <div class="sf-qr-badge-body">
-       <div class="sf-qr-badge-select-row">
-         <label class="sf-qr-badge-select-label">
-           <input type="checkbox" class="sf-roster-select-cb" data-roster-select-id="${esc(item.id)}" aria-label="Select ${esc(item.name)} for QR badges"${isChecked?' checked':''}>
-           <span>Select</span>
-         </label>
-         <button type="button" class="secondary btn-sm" data-student-action="view" data-student-id="${esc(item.id)}" style="min-height:26px;padding:2px 8px;font-size:11.5px">Profile</button>
-       </div>
-       <div class="sf-qr-badge-identity">
-         ${avatarHtml}
-         <div style="min-width:0;flex:1">
-           <div class="sf-qr-badge-name">${esc(item.name)}</div>
-           <div class="sf-qr-badge-meta">${esc(item.className)}${item.code?' · '+esc(item.code):''}</div>
-         </div>
-       </div>
-       <div class="sf-qr-badge-img-wrap">
-         <img src="${item.dataUrl}" alt="QR badge for ${esc(item.name)}" width="148" height="148" loading="lazy">
-       </div>
-       <div class="sf-qr-badge-code">${esc(item.code?item.code+' · '+item.shortId:item.shortId)}</div>
-       <div class="sf-qr-badge-card-actions">
-         <button type="button" class="secondary btn-sm" data-student-action="download_qr" data-student-id="${esc(item.id)}">Download PNG</button>
-         <button type="button" class="secondary btn-sm" data-student-action="qr_badge" data-student-id="${esc(item.id)}">Print / PDF</button>
-       </div>
-     </div>
-   </article>`;
-  }).join('');
- }catch(err){
-  if(seq!==rosterQrCardsRenderSeq||rosterViewMode!=='qr_cards')return;
-  host.innerHTML='<p class="muted" style="grid-column:1/-1;margin:8px 0">Could not render QR badge cards. Switch back to List view or try again.</p>';
- }
+ const savedCfg=loadSchoolIdCardSettings(profile?.school_id);
+ const resolvedTheme=resolveIdCardTheme(savedCfg.theme,savedCfg.customColors);
+ const academicSession=admissionNumberConfigState?.config?.academicYear||getDefaultAcademicYearLabel();
+ const baseStyleVars=`--qr-primary:${resolvedTheme.primary};--qr-accent:${resolvedTheme.accent};--qr-header-ink:${resolvedTheme.headerInk};--qr-primary-soft:${resolvedTheme.primarySoft}`;
+
+ host.innerHTML=rows.map((stu,idx)=>{
+  const cl=classes.find(c=>c.id===stu.class_id);
+  const className=cl?.name||'Unassigned';
+  const code=String(stu.student_code||'').trim();
+  const qrPayload=resolveStudentQrPayload(stu);
+  const shortId=qrPayload.slice(0,12);
+  const photoUrl=sanitizeStudentPhotoSource(stu.photo_url||'',240000)||getCachedStudentPhoto(profile?.school_id,stu.id);
+  const initials=getStudentInitials(stu.full_name);
+  const isChecked=rosterSelectedStudentIds.has(stu.id);
+  const delayMs=Math.min(idx,12)*35;
+  const avatarHtml=photoUrl
+   ?`<img class="sf-qr-badge-avatar" src="${esc(photoUrl)}" alt="${esc(stu.full_name)}" loading="lazy" referrerpolicy="no-referrer">`
+   :`<span class="sf-qr-badge-avatar sf-qr-badge-avatar--initials" aria-hidden="true">${esc(initials)}</span>`;
+  const qrSvg=buildQrCodeSvg(qrPayload,{quietModules:2,ariaLabel:`Gate check-in QR code for ${stu.full_name||'Student'}`});
+  return `
+  <article class="sf-qr-badge-card${isChecked?' is-selected':''}" data-student-row="${esc(stu.id)}" style="${baseStyleVars};--qr-card-delay:${delayMs}ms">
+    <div class="sf-qr-badge-head">
+      <span class="sf-qr-badge-school">${esc(schoolName)}</span>
+      <span class="sf-qr-badge-session">${esc(academicSession||'Student ID')}</span>
+    </div>
+    <div class="sf-qr-badge-body">
+      <div class="sf-qr-badge-select-row">
+        <label class="sf-qr-badge-select-label">
+          <input type="checkbox" class="sf-roster-select-cb" data-roster-select-id="${esc(stu.id)}" aria-label="Select ${esc(stu.full_name)} for ID cards"${isChecked?' checked':''}>
+          <span>Select</span>
+        </label>
+        <button type="button" class="secondary btn-sm" data-student-action="view" data-student-id="${esc(stu.id)}" style="min-height:26px;padding:2px 8px;font-size:11.5px">Profile</button>
+      </div>
+      <div class="sf-qr-badge-identity">
+        ${avatarHtml}
+        <div style="min-width:0;flex:1">
+          <div class="sf-qr-badge-name">${esc(stu.full_name)}</div>
+          <div class="sf-qr-badge-meta">${esc(className)}${code?' · '+esc(code):''}</div>
+        </div>
+      </div>
+      <div class="sf-qr-badge-img-wrap" style="width:144px;height:144px">
+        ${qrSvg}
+      </div>
+      <div class="sf-qr-badge-code">${esc(code?code+' · '+shortId:shortId)}</div>
+      <div class="sf-qr-badge-card-actions">
+        <button type="button" class="secondary btn-sm" data-student-action="download_id_pdf" data-student-id="${esc(stu.id)}">Download PDF</button>
+        <button type="button" class="secondary btn-sm" data-student-action="id_card" data-student-id="${esc(stu.id)}">ID Card / Print</button>
+      </div>
+    </div>
+  </article>`;
+ }).join('');
 }
 
 function renderStudentDirectory(){
@@ -4398,15 +4391,10 @@ function renderStudentDirectory(){
   batchIdBtn.disabled=rows.length===0;
   batchIdBtn.textContent=rows.length>0?('Print ID cards ('+rows.length+')'):'Print ID cards';
  }
- const rosterQrBtn=$('openRosterQrBadgesBtn');
- if(rosterQrBtn){
-  rosterQrBtn.disabled=rows.length===0;
-  rosterQrBtn.textContent=rows.length>0?('QR badges ('+rows.length+')'):'QR badges';
- }
- const rosterQrPdfBtn=$('downloadRosterQrPdfBtn');
- if(rosterQrPdfBtn){
-  rosterQrPdfBtn.disabled=rows.length===0;
-  rosterQrPdfBtn.textContent=rows.length>0?('Download QR PDF ('+rows.length+')'):'Download QR PDF';
+ const batchPdfBtn=$('downloadBatchIdCardsPdfBtn');
+ if(batchPdfBtn){
+  batchPdfBtn.disabled=rows.length===0;
+  batchPdfBtn.textContent=rows.length>0?('Download ID PDF ('+rows.length+')'):'Download ID PDF';
  }
  const customizeIdBtn=$('openIdCardCustomizeBtn');
  if(customizeIdBtn){
@@ -4451,7 +4439,7 @@ function renderStudentDirectory(){
    ?'<img class="sf-dir-avatar" src="'+esc(safePhoto)+'" alt="'+esc(s.full_name)+'" loading="lazy">'
    :'<span class="sf-dir-avatar sf-dir-avatar--initials" aria-hidden="true">'+esc(getStudentInitials(s.full_name))+'</span>';
   const isChecked=rosterSelectedStudentIds.has(s.id);
-  return '<div class="item" data-student-row="'+esc(s.id)+'"><div class="sf-dir-student-wrap"><label class="sf-roster-select-wrap"><input type="checkbox" class="sf-roster-select-cb" data-roster-select-id="'+esc(s.id)+'" aria-label="Select '+esc(s.full_name)+' for QR badges"'+(isChecked?' checked':'')+'></label>'+avatarHtml+'<div style="flex:1;min-width:0"><strong>'+esc(s.full_name)+'</strong><br><small>'+esc(s.student_code||'No admission number')+' · '+esc(cl?.name||'Class unavailable')+'</small><br><small>Guardian: '+guardianSummary+'</small><br><small>'+(adm==='pending'?'Pending admission':adm==='rejected'?'Admission rejected':s.active?'Active enrollment':'Archived')+(s.created_at?' · Added '+esc(s.created_at.slice(0,10)):'')+'</small></div></div><div class="row" style="flex-wrap:wrap;justify-content:flex-end"><button type="button" class="secondary" data-student-action="qr_badge" data-student-id="'+esc(s.id)+'">QR Badge</button><button type="button" class="secondary" data-student-action="download_qr" data-student-id="'+esc(s.id)+'">Download QR</button><button type="button" class="secondary" data-student-action="id_card" data-student-id="'+esc(s.id)+'">ID Card</button><button type="button" class="secondary" data-student-action="view" data-student-id="'+esc(s.id)+'">View profile</button>'+(canManage?'<button type="button" class="secondary" data-student-action="edit" data-student-id="'+esc(s.id)+'">Edit</button><button type="button" class="secondary" data-student-action="toggle" data-student-id="'+esc(s.id)+'">'+(s.active?'Archive':'Restore')+'</button>':'')+'</div></div>';
+  return '<div class="item" data-student-row="'+esc(s.id)+'"><div class="sf-dir-student-wrap"><label class="sf-roster-select-wrap"><input type="checkbox" class="sf-roster-select-cb" data-roster-select-id="'+esc(s.id)+'" aria-label="Select '+esc(s.full_name)+' for ID cards"'+(isChecked?' checked':'')+'></label>'+avatarHtml+'<div style="flex:1;min-width:0"><strong>'+esc(s.full_name)+'</strong><br><small>'+esc(s.student_code||'No admission number')+' · '+esc(cl?.name||'Class unavailable')+'</small><br><small>Guardian: '+guardianSummary+'</small><br><small>'+(adm==='pending'?'Pending admission':adm==='rejected'?'Admission rejected':s.active?'Active enrollment':'Archived')+(s.created_at?' · Added '+esc(s.created_at.slice(0,10)):'')+'</small></div></div><div class="row" style="flex-wrap:wrap;justify-content:flex-end"><button type="button" class="secondary" data-student-action="id_card" data-student-id="'+esc(s.id)+'">ID Card</button><button type="button" class="secondary" data-student-action="download_id_pdf" data-student-id="'+esc(s.id)+'">Download ID PDF</button><button type="button" class="secondary" data-student-action="view" data-student-id="'+esc(s.id)+'">View profile</button>'+(canManage?'<button type="button" class="secondary" data-student-action="edit" data-student-id="'+esc(s.id)+'">Edit</button><button type="button" class="secondary" data-student-action="toggle" data-student-id="'+esc(s.id)+'">'+(s.active?'Archive':'Restore')+'</button>':'')+'</div></div>';
  }).join('')||'<p class="muted">No students match these filters.</p>';
  syncRosterSelectionUi();
 }
@@ -4481,11 +4469,11 @@ function syncRosterSelectionUi(){
  if(countEl)countEl.textContent=selected.length+' '+(selected.length===1?'student':'students')+' selected';
  if(previewBtn){
   previewBtn.disabled=selected.length===0;
-  previewBtn.textContent=selected.length>0?('Preview QR badges ('+selected.length+')'):'Preview QR badges';
+  previewBtn.textContent=selected.length>0?('Preview / Print ID cards ('+selected.length+')'):'Preview / Print ID cards';
  }
  if(downloadBtn){
   downloadBtn.disabled=selected.length===0;
-  downloadBtn.textContent=selected.length>0?('Download QR PDF ('+selected.length+')'):'Download QR PDF';
+  downloadBtn.textContent=selected.length>0?('Download ID PDF ('+selected.length+')'):'Download ID PDF';
  }
  if(selectAllBtn){
   const allVisibleSelected=rows.length>0&&rows.every(r=>rosterSelectedStudentIds.has(r.id));
@@ -4522,18 +4510,13 @@ $('rosterSelectedPreviewQrBtn')?.addEventListener('click',()=>{
   showToast('Select at least one student from the roster first.',{type:'warning',title:'No students selected'});
   return;
  }
- openQrBadgesModal({
-  students:selected,
-  title:'Selected Students — ID QR Badges ('+selected.length+')',
-  filenameSlug:'selected-qr-badges-'+selected.length,
- }).catch(e=>showToast(e?.message||'Could not generate QR badges.',{type:'error',title:'QR badges'}));
+ openStudentIdCardModal(selected);
 });
 
 $('rosterSelectedDownloadQrPdfBtn')?.addEventListener('click',()=>{
  const selected=getSelectedRosterStudents();
- downloadRosterQrBadgesPdfDirect(selected,{
-  title:'Selected Students — ID QR Badges ('+selected.length+')',
-  filenameSlug:'selected-qr-badges-'+selected.length,
+ downloadRosterIdCardsPdfDirect(selected,{
+  filenameSlug:'selected-id-cards-'+selected.length,
   buttonEl:$('rosterSelectedDownloadQrPdfBtn'),
  });
 });
@@ -6941,7 +6924,7 @@ async function openStudentProfile(studentId){
  $('studentProfilePanel').scrollIntoView({behavior:'smooth',block:'start'});
  await Promise.allSettled([loadStudentProfileAttendance(studentId),refreshStudentProfileScoreTrend(studentId,s.full_name)]);
 }
-$('studentDirectory').addEventListener('click',async e=>{const b=e.target.closest('button[data-student-action]');if(!b)return;const s=students.find(x=>x.id===b.dataset.studentId);if(!s)return;try{if(b.dataset.studentAction==='qr_badge'){await openQrBadgesModal({students:[s],title:(s.full_name||'Student')+' — Student ID QR Badge',filenameSlug:(s.full_name||'student')+'-qr-badge'});return}if(b.dataset.studentAction==='download_qr'){await downloadSingleStudentQrBadgeDirect(s,b);return}if(b.dataset.studentAction==='id_card'){openStudentIdCardModal([s]);return}if(b.dataset.studentAction==='view'){await openStudentProfile(s.id);return}if(b.dataset.studentAction==='toggle'){const next=!s.active;const confirmedToggle=await openConfirmModal({title:next?'Restore student?':'Archive student?',message:(next?'Restore ':'Archive ')+s.full_name+'? '+(next?'The student will appear in active lists again.':'The student will be hidden from active lists, but their attendance history will be preserved.'),confirmLabel:next?'Restore student':'Archive student',danger:!next});if(!confirmedToggle)return;b.disabled=true;const {error}=await db.from('students').update({active:next}).eq('id',s.id);if(error)throw error;await loadStudents();renderClasses();renderRegister();msg('Student '+(next?'restored':'archived')+'. Attendance history was preserved.','success');return}
+$('studentDirectory').addEventListener('click',async e=>{const b=e.target.closest('button[data-student-action]');if(!b)return;const s=students.find(x=>x.id===b.dataset.studentId);if(!s)return;try{if(b.dataset.studentAction==='download_id_pdf'){downloadRosterIdCardsPdfDirect([s],{filenameSlug:(s.full_name||'student')+'-id-card',buttonEl:b});return}if(b.dataset.studentAction==='id_card'){openStudentIdCardModal([s]);return}if(b.dataset.studentAction==='view'){await openStudentProfile(s.id);return}if(b.dataset.studentAction==='toggle'){const next=!s.active;const confirmedToggle=await openConfirmModal({title:next?'Restore student?':'Archive student?',message:(next?'Restore ':'Archive ')+s.full_name+'? '+(next?'The student will appear in active lists again.':'The student will be hidden from active lists, but their attendance history will be preserved.'),confirmLabel:next?'Restore student':'Archive student',danger:!next});if(!confirmedToggle)return;b.disabled=true;const {error}=await db.from('students').update({active:next}).eq('id',s.id);if(error)throw error;await loadStudents();renderClasses();renderRegister();msg('Student '+(next?'restored':'archived')+'. Attendance history was preserved.','success');return}
 if(b.dataset.studentAction==='edit'){const row=b.closest('[data-student-row]');const hasAssignedCode=Boolean(String(s.student_code||'').trim());row.innerHTML='<form data-student-edit="'+esc(s.id)+'" class="grid" style="width:100%"><div class="field"><label>Full name</label><input name="full_name" required maxlength="160" value="'+esc(s.full_name)+'"></div><div class="field"><label>Admission number'+(hasAssignedCode?' (permanent)':' (legacy blank)')+'</label><input name="student_code" maxlength="80" value="'+esc(s.student_code||'')+'"'+(hasAssignedCode?' readonly aria-readonly="true" title="Assigned admission numbers are permanent and cannot be modified"':' placeholder="Leave blank unless assigning manually"')+'></div><div class="field"><label>Class</label><select name="class_id" required>'+classes.map(cl=>'<option value="'+esc(cl.id)+'" '+(cl.id===s.class_id?'selected':'')+'>'+esc(cl.name)+'</option>').join('')+'</select></div><div class="row"><button type="submit">Save changes</button><button type="button" class="secondary" data-student-action="cancel" data-student-id="'+esc(s.id)+'">Cancel</button></div></form>';return}
 if(b.dataset.studentAction==='cancel'){renderStudentDirectory()}
 }catch(err){msg(err.message||'Student action failed.','error')}});
@@ -11564,8 +11547,6 @@ const qrGateCheckedIn=new Map(); // studentId -> { status, classId, date, sessio
 const qrScanCooldowns=new Map();
 const QR_SCAN_COOLDOWN_MS=2500;
 let qrViewportFlashTimer=null;
-let qrBadgesRenderSeq=0;
-let qrLastRenderedBadges=[];
 
 function loadSavedGateCutoff(){
  try{
@@ -12020,221 +12001,28 @@ async function openQrScannerModal({scope=null}={}){
  await scanner.start('environment');
 }
 
-function closeQrBadgesModal(){
- const bd=$('qrBadgesBackdrop');
- if(bd){
-  bd.classList.add('hidden');
-  bd.setAttribute('aria-hidden','true');
- }
-}
-
-let qrLastRenderedContext={sheetTitle:'Student ID QR Badges',schoolName:'SchoolFlow',filenameSlug:'student-qr-badges'};
-
-function getActiveQrBadgeThemeSettings(){
- const saved=loadSchoolIdCardSettings(profile?.school_id);
- return {
-  theme:saved.theme,
-  customColors:saved.customColors,
-  resolved:resolveIdCardTheme(saved.theme,saved.customColors),
-  schoolLogoUrl:getCachedSchoolLogo(profile?.school_id),
-  academicSession:admissionNumberConfigState?.config?.academicYear||getDefaultAcademicYearLabel(),
- };
-}
-
-async function openQrBadgesModal(customOptions=null){
+function openAttendanceIdCardsModal(){
+ const selected=getQrSelectedClassInfo();
  let targetStudents=[];
- let sheetTitle='';
- let schoolName=(profile?.schools?.name||schoolDisplayName||'SchoolFlow').trim();
- let filenameSlug='student-qr-badges';
-
- if(customOptions&&Array.isArray(customOptions.students)){
-  targetStudents=customOptions.students.filter(s=>s&&s.id);
-  if(!targetStudents.length){
-   showToast('Select or filter at least one student to generate QR badges.',{type:'warning',title:'No students selected',key:'qr-badges'});
-   return;
-  }
-  sheetTitle=customOptions.title||(targetStudents.length===1?(targetStudents[0].full_name+' — Student ID QR Badge'):('Student Roster — ID QR Badges ('+targetStudents.length+')'));
-  filenameSlug=customOptions.filenameSlug||(targetStudents.length===1?(targetStudents[0].full_name+'-qr-badge'):('roster-qr-badges-'+targetStudents.length));
- }else{
-  const selected=getQrSelectedClassInfo();
-  if(!selected.classId){
-   showToast('Choose a class in the Attendance register to view its student QR badges.',{type:'warning',title:'Select a class',key:'qr-badges'});
-   return;
-  }
-  if(!selected.classStudents.length){
-   showToast('This class has no active admitted students yet.',{type:'warning',title:'No students in class',key:'qr-badges'});
-   return;
-  }
+ if(selected.classId&&selected.classStudents.length){
   targetStudents=selected.classStudents;
-  schoolName=selected.schoolName||schoolName;
-  sheetTitle=selected.className+' — Student ID QR Badges';
-  filenameSlug=selected.className+'-qr-badges';
+ }else{
+  targetStudents=getQrAccessibleStudents();
  }
-
+ if(!targetStudents.length){
+  showToast('Add or select a class with active admitted students to print Student ID Cards.',{type:'warning',title:'No students available',key:'id-cards'});
+  return;
+ }
  closeQrScannerModal();
- qrLastRenderedBadges=[];
- qrLastRenderedContext={sheetTitle,schoolName,filenameSlug};
-
- const bd=$('qrBadgesBackdrop');
- const grid=$('qrBadgesGrid');
- const titleEl=$('qrBadgesTitle');
- const subEl=$('qrBadgesSub');
- const pdfBtn=$('downloadQrBadgesPdfBtn');
- const pngBtn=$('downloadSingleQrBadgePngBtn');
- const printBtn=$('printQrBadgesBtn');
-
- if(titleEl)titleEl.textContent=sheetTitle;
- if(subEl)subEl.textContent=targetStudents.length+' unique scannable ID QR badge'+(targetStudents.length===1?'':'s')+' for '+schoolName+'. Download as PDF/PNG or print and laminate.';
- if(pdfBtn)pdfBtn.disabled=true;
- if(printBtn)printBtn.disabled=true;
- if(pngBtn){
-  pngBtn.classList.toggle('hidden',targetStudents.length!==1);
-  pngBtn.disabled=true;
- }
- if(grid){
-  grid.classList.toggle('sf-qr-badges-grid--single',targetStudents.length===1);
-  grid.innerHTML='<p class="muted" style="grid-column:1/-1;margin:8px 0">Generating crisp ID QR badges…</p>';
- }
- if(bd){
-  bd.classList.remove('hidden');
-  bd.setAttribute('aria-hidden','false');
- }
-
- const seq=++qrBadgesRenderSeq;
- const themeCfg=getActiveQrBadgeThemeSettings();
- try{
-  const badgeItems=await buildStudentQrBadgeModels(targetStudents,{
-   classes,
-   schoolName,
-   academicSession:themeCfg.academicSession,
-   getCachedPhoto:(sid)=>getCachedStudentPhoto(profile?.school_id,sid),
-  });
-  if(seq!==qrBadgesRenderSeq)return;
-  qrLastRenderedBadges=badgeItems;
-  if(pdfBtn)pdfBtn.disabled=badgeItems.length===0;
-  if(printBtn)printBtn.disabled=badgeItems.length===0;
-  if(pngBtn){
-   pngBtn.classList.toggle('hidden',badgeItems.length!==1);
-   pngBtn.disabled=badgeItems.length!==1;
-  }
-  if(grid){
-   const styleVars=`--qr-primary:${themeCfg.resolved.primary};--qr-accent:${themeCfg.resolved.accent};--qr-header-ink:${themeCfg.resolved.headerInk};--qr-primary-soft:${themeCfg.resolved.primarySoft}`;
-   grid.innerHTML=badgeItems.map((item,idx)=>{
-    const delayMs=Math.min(idx,12)*35;
-    const avatarHtml=item.photoUrl
-     ?`<img class="sf-qr-badge-avatar" src="${esc(item.photoUrl)}" alt="${esc(item.name)}" referrerpolicy="no-referrer">`
-     :`<span class="sf-qr-badge-avatar sf-qr-badge-avatar--initials" aria-hidden="true">${esc(item.initials)}</span>`;
-    return `
-    <article class="sf-qr-badge-card" style="${styleVars};--qr-card-delay:${delayMs}ms">
-      <div class="sf-qr-badge-head">
-        <span class="sf-qr-badge-school">${esc(item.schoolName)}</span>
-        <span class="sf-qr-badge-session">${esc(item.academicSession||'Student QR ID')}</span>
-      </div>
-      <div class="sf-qr-badge-body">
-        <div class="sf-qr-badge-identity">
-          ${avatarHtml}
-          <div style="min-width:0;flex:1">
-            <div class="sf-qr-badge-name">${esc(item.name)}</div>
-            <div class="sf-qr-badge-meta">${esc(item.className)}${item.code?' · '+esc(item.code):''}</div>
-          </div>
-        </div>
-        <div class="sf-qr-badge-img-wrap">
-          <img src="${item.dataUrl}" alt="QR badge for ${esc(item.name)}" width="148" height="148">
-        </div>
-        <div class="sf-qr-badge-code">${esc(item.code?item.code+' · '+item.shortId:item.shortId)}</div>
-        <div class="sf-qr-badge-card-actions">
-          <button type="button" class="secondary btn-sm" data-qr-download-png-idx="${idx}">Download PNG</button>
-        </div>
-      </div>
-    </article>`;
-   }).join('');
-  }
- }catch(err){
-  if(seq!==qrBadgesRenderSeq)return;
-  if(grid)grid.innerHTML='<p class="muted" style="grid-column:1/-1">Could not generate QR badges. Please try again.</p>';
-  showToast(err?.message||'Could not generate student QR badges.',{type:'error',title:'QR badge error'});
- }
-}
-
-function downloadRenderedQrBadgesPdf(){
- if(!qrLastRenderedBadges.length){
-  showToast('Generate student QR badges first before downloading.',{type:'warning',title:'Nothing to download'});
-  return;
- }
- const btn=$('downloadQrBadgesPdfBtn');
- if(btn){btn.disabled=true;btn.textContent='Building PDF…';}
- try{
-  const themeCfg=getActiveQrBadgeThemeSettings();
-  const res=downloadStudentQrBadgesPdf(qrLastRenderedBadges,{
-   schoolName:qrLastRenderedContext.schoolName,
-   sheetTitle:qrLastRenderedContext.sheetTitle,
-   filenameSlug:qrLastRenderedContext.filenameSlug,
-   theme:themeCfg.theme,
-   customColors:themeCfg.customColors,
-   schoolLogoUrl:themeCfg.schoolLogoUrl,
-  });
-  showToast('Downloaded '+res.count+' printable QR badge'+(res.count===1?'':'s')+' ('+res.pages+' page'+(res.pages===1?'':'s')+') as '+res.fileName+'.',{type:'success',title:'PDF downloaded',key:'qr-pdf'});
- }catch(err){
-  showToast(err?.message||'Could not generate QR badges PDF.',{type:'error',title:'PDF export failed'});
- }finally{
-  if(btn){btn.disabled=false;btn.textContent='Download PDF';}
- }
-}
-
-async function downloadRenderedSingleQrBadgePng(index=0){
- const item=qrLastRenderedBadges[index];
- if(!item){
-  showToast('QR badge is not ready to download yet.',{type:'warning',title:'Badge unavailable'});
-  return;
- }
- try{
-  const themeCfg=getActiveQrBadgeThemeSettings();
-  const res=await downloadSingleQrBadgePng(item,{
-   schoolName:qrLastRenderedContext.schoolName,
-   theme:themeCfg.theme,
-   customColors:themeCfg.customColors,
-  });
-  showToast('Downloaded QR badge PNG for '+item.name+' ('+res.fileName+').',{type:'success',title:'PNG downloaded',key:'qr-png'});
- }catch(err){
-  showToast(err?.message||'Could not export PNG badge.',{type:'error',title:'PNG export failed'});
- }
-}
-
-function printRenderedQrBadges(){
- if(!qrLastRenderedBadges.length){
-  showToast('Generate a badge sheet first before printing.',{type:'warning',title:'Nothing to print'});
-  return;
- }
- const themeCfg=getActiveQrBadgeThemeSettings();
- const stylesCss=getQrBadgesPrintCss(themeCfg.theme,themeCfg.customColors);
- const bodyHtml=buildQrBadgesPrintSheetHtml(qrLastRenderedBadges,{
-  sheetTitle:qrLastRenderedContext.schoolName+' — '+qrLastRenderedContext.sheetTitle,
-  subtitle:'Cut along dashed borders & laminate',
- });
- const ok=printHtmlInHiddenIframe(qrLastRenderedContext.schoolName+' - '+qrLastRenderedContext.sheetTitle,stylesCss,bodyHtml);
- if(!ok){
-  showToast('Your browser blocked printing. Try Download PDF instead.',{type:'error',title:'Print unavailable'});
- }
+ openStudentIdCardModal(targetStudents);
 }
 
 $('openQrScannerBtn')?.addEventListener('click',()=>{openQrScannerModal().catch(e=>showToast(e?.message||'Could not open QR scanner.',{type:'error',title:'QR scanner'}))});
-$('openQrBadgesBtn')?.addEventListener('click',()=>{openQrBadgesModal().catch(e=>showToast(e?.message||'Could not open QR badges.',{type:'error',title:'QR badges'}))});
-$('qrOpenBadgesFromScannerBtn')?.addEventListener('click',()=>{openQrBadgesModal().catch(e=>showToast(e?.message||'Could not open QR badges.',{type:'error',title:'QR badges'}))});
+$('openQrBadgesBtn')?.addEventListener('click',()=>{openAttendanceIdCardsModal()});
+$('qrOpenBadgesFromScannerBtn')?.addEventListener('click',()=>{openAttendanceIdCardsModal()});
 $('closeQrScannerBtn')?.addEventListener('click',closeQrScannerModal);
 $('qrDoneBtn')?.addEventListener('click',closeQrScannerModal);
 $('qrScannerBackdrop')?.addEventListener('click',e=>{if(e.target===$('qrScannerBackdrop'))closeQrScannerModal()});
-$('closeQrBadgesBtn')?.addEventListener('click',closeQrBadgesModal);
-document.querySelectorAll('[data-qr-badges-close]').forEach(btn=>btn.addEventListener('click',closeQrBadgesModal));
-$('qrBadgesBackdrop')?.addEventListener('click',e=>{if(e.target===$('qrBadgesBackdrop'))closeQrBadgesModal()});
-$('downloadQrBadgesPdfBtn')?.addEventListener('click',downloadRenderedQrBadgesPdf);
-$('downloadSingleQrBadgePngBtn')?.addEventListener('click',()=>{downloadRenderedSingleQrBadgePng(0).catch(()=>{});});
-$('printQrBadgesBtn')?.addEventListener('click',printRenderedQrBadges);
-$('qrBadgesGrid')?.addEventListener('click',e=>{
- const btn=e.target.closest('button[data-qr-download-png-idx]');
- if(!btn)return;
- const idx=Number(btn.dataset.qrDownloadPngIdx);
- if(Number.isInteger(idx))downloadRenderedSingleQrBadgePng(idx).catch(()=>{});
-});
 
 document.querySelectorAll('[data-qr-scope]').forEach(btn=>{
  btn.addEventListener('click',()=>{
@@ -12358,7 +12146,6 @@ $('qrManualCodeForm')?.addEventListener('submit',async e=>{
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'){
   if(qrScannerOpen)closeQrScannerModal();
-  if($('qrBadgesBackdrop')&&!$('qrBadgesBackdrop').classList.contains('hidden'))closeQrBadgesModal();
  }
 });
 
@@ -13341,7 +13128,7 @@ function renderStudentIdCardModal(){
  if(isSingle){
   const stu=list[0];
   if($('studentIdCardTitle'))$('studentIdCardTitle').textContent=stu.full_name+' — Student ID Card';
-  if($('studentIdCardSub'))$('studentIdCardSub').textContent=(stu.student_code||'Auto barcode ID')+' · '+stu.class_name+' · CR80 standard (85.6 × 53.98 mm)';
+  if($('studentIdCardSub'))$('studentIdCardSub').textContent=(stu.student_code||'Auto barcode ID')+' · '+stu.class_name+' · Includes Gate QR code & Code 128 barcode';
   if(photoThumb){
    photoThumb.innerHTML=stu.photo_url
     ?'<img src="'+esc(stu.photo_url)+'" alt="'+esc(stu.full_name)+'">'
@@ -13351,16 +13138,16 @@ function renderStudentIdCardModal(){
    removeBtn.classList.toggle('hidden',!stu.photo_url);
   }
   if(barcodePreview){
-   barcodePreview.textContent=resolveStudentBarcodeValue(stu);
+   barcodePreview.textContent='QR: '+resolveStudentQrPayload(stu)+' · Barcode: '+resolveStudentBarcodeValue(stu);
   }
   if(printBtn)printBtn.textContent='Print ID card';
   if(pdfBtn)pdfBtn.textContent='Download PDF';
  }else{
   if($('studentIdCardTitle'))$('studentIdCardTitle').textContent='Batch Student ID Cards ('+list.length+')';
-  if($('studentIdCardSub'))$('studentIdCardSub').textContent=list.length+' CR80 student ID cards ready to print on A4 with crop marks.';
+  if($('studentIdCardSub'))$('studentIdCardSub').textContent=list.length+' CR80 student ID cards (each with scannable Gate QR code) ready to download or print on A4.';
   if(barcodePreview){
    const sampleCodes=list.slice(0,3).map(resolveStudentBarcodeValue).join(', ');
-   barcodePreview.textContent=sampleCodes+(list.length>3?' … (+'+(list.length-3)+' more)':'');
+   barcodePreview.textContent='Gate QR (SF1) + Barcodes: '+sampleCodes+(list.length>3?' … (+'+(list.length-3)+' more)':'');
   }
   if(printBtn)printBtn.textContent='Print '+list.length+' ID cards';
   if(pdfBtn)pdfBtn.textContent='Download PDF ('+list.length+')';
@@ -13495,6 +13282,55 @@ async function saveActiveStudentPhoto(dataUrl){
  }
 }
 
+function downloadRosterIdCardsPdfDirect(targetStudents,{filenameSlug='student-id-cards',buttonEl=null}={}){
+ const list=(Array.isArray(targetStudents)?targetStudents:[]).filter(s=>s&&s.id).map(enrichStudentForIdCard);
+ if(!list.length){
+  showToast('Filter or add at least one student before downloading ID cards.',{type:'warning',title:'No students selected'});
+  return;
+ }
+ const origText=buttonEl?.textContent||'';
+ if(buttonEl){
+  buttonEl.disabled=true;
+  buttonEl.textContent='Building PDF…';
+ }
+ try{
+  const savedCfg=loadSchoolIdCardSettings(profile?.school_id);
+  const campus=loadCampusLocation(profile?.school_id);
+  const slug=String(filenameSlug||(list.length===1?list[0].full_name:'batch-'+list.length+'-students'))
+   .toLowerCase()
+   .replace(/[^a-z0-9]+/g,'-')
+   .replace(/^-|-$/g,'')
+   .slice(0,48)||'student-id-cards';
+  const res=downloadStudentIdCardsPdf({
+   students:list,
+   schoolName:(profile?.schools?.name||schoolDisplayName||'SchoolFlow Academy').trim(),
+   schoolAddress:String(campus?.formattedAddress||'').trim(),
+   schoolLogoUrl:getCachedSchoolLogo(profile?.school_id),
+   orientation:'landscape',
+   theme:savedCfg.theme||'navy',
+   customColors:savedCfg.customColors,
+   watermarkUrl:savedCfg.watermarkUrl,
+   watermarkOpacity:savedCfg.watermarkOpacity,
+   watermarkPlacement:savedCfg.watermarkPlacement,
+   emergencyFields:savedCfg.emergencyFields,
+   issueDateConfig:savedCfg.issueDateConfig,
+   signatureConfig:savedCfg.signatureConfig,
+   academicSession:admissionNumberConfigState?.config?.academicYear||getDefaultAcademicYearLabel(),
+   validThru:getDefaultValidThruLabel(),
+   includeBack:list.length===1?Boolean(savedCfg.defaultIncludeBack):false,
+   filename:'schoolflow-id-card-'+slug+'.pdf',
+  });
+  showToast('Downloaded '+res.count+' Student ID Card'+(res.count===1?'':'s')+' with Gate QR codes ('+res.pages+' page'+(res.pages===1?'':'s')+').',{type:'success',title:'ID cards PDF downloaded',key:'idcard-pdf'});
+ }catch(err){
+  showToast(err?.message||'Could not generate Student ID Cards PDF.',{type:'error',title:'PDF export failed'});
+ }finally{
+  if(buttonEl){
+   buttonEl.disabled=false;
+   if(origText)buttonEl.textContent=origText;
+  }
+ }
+}
+
 $('openBatchIdCardsBtn')?.addEventListener('click',()=>{
  const {rows}=getFilteredDirectoryStudents();
  if(!rows.length){
@@ -13504,111 +13340,12 @@ $('openBatchIdCardsBtn')?.addEventListener('click',()=>{
  openStudentIdCardModal(rows);
 });
 
-async function downloadRosterQrBadgesPdfDirect(targetStudents,{title='',filenameSlug='roster-qr-badges',buttonEl=null}={}){
- const list=Array.isArray(targetStudents)?targetStudents.filter(s=>s&&s.id):[];
- if(!list.length){
-  showToast('Filter or add at least one student before downloading QR badges.',{type:'warning',title:'No students in roster'});
-  return;
- }
- const origText=buttonEl?.textContent||'';
- if(buttonEl){
-  buttonEl.disabled=true;
-  buttonEl.textContent='Building PDF…';
- }
- try{
-  const schoolName=schoolDisplayName||'SchoolFlow';
-  const themeCfg=getActiveQrBadgeThemeSettings();
-  const badgeItems=await buildStudentQrBadgeModels(list,{
-   classes,
-   schoolName,
-   academicSession:themeCfg.academicSession,
-   getCachedPhoto:(sid)=>getCachedStudentPhoto(profile?.school_id,sid),
-  });
-  const res=downloadStudentQrBadgesPdf(badgeItems,{
-   schoolName,
-   sheetTitle:title||('Student Roster — ID QR Badges ('+badgeItems.length+')'),
-   filenameSlug:filenameSlug||('roster-qr-badges-'+badgeItems.length),
-   theme:themeCfg.theme,
-   customColors:themeCfg.customColors,
-   schoolLogoUrl:themeCfg.schoolLogoUrl,
-  });
-  showToast('Downloaded '+res.count+' printable QR badge'+(res.count===1?'':'s')+' ('+res.pages+' page'+(res.pages===1?'':'s')+') as '+res.fileName+'.',{type:'success',title:'QR badges PDF downloaded',key:'qr-pdf'});
- }catch(err){
-  showToast(err?.message||'Could not generate QR badges PDF.',{type:'error',title:'PDF export failed'});
- }finally{
-  if(buttonEl){
-   buttonEl.disabled=false;
-   if(origText)buttonEl.textContent=origText;
-  }
- }
-}
-
-async function downloadSingleStudentQrBadgeDirect(stu,buttonEl=null){
- if(!stu||!stu.id)return;
- const origText=buttonEl?.textContent||'';
- if(buttonEl){
-  buttonEl.disabled=true;
-  buttonEl.textContent='Generating…';
- }
- try{
-  const schoolName=schoolDisplayName||'SchoolFlow';
-  const themeCfg=getActiveQrBadgeThemeSettings();
-  const badgeItems=await buildStudentQrBadgeModels([stu],{
-   classes,
-   schoolName,
-   academicSession:themeCfg.academicSession,
-   getCachedPhoto:(sid)=>getCachedStudentPhoto(profile?.school_id,sid),
-  });
-  if(!badgeItems.length)throw new Error('Could not build QR badge for student.');
-  const res=await downloadSingleQrBadgePng(badgeItems[0],{
-   schoolName,
-   theme:themeCfg.theme,
-   customColors:themeCfg.customColors,
-  });
-  showToast('Downloaded printable QR badge for '+(stu.full_name||'Student')+' ('+res.fileName+').',{type:'success',title:'QR badge downloaded',key:'qr-png'});
- }catch(err){
-  showToast(err?.message||'Could not download student QR badge.',{type:'error',title:'QR download failed'});
- }finally{
-  if(buttonEl){
-   buttonEl.disabled=false;
-   if(origText)buttonEl.textContent=origText;
-  }
- }
-}
-
-$('openRosterQrBadgesBtn')?.addEventListener('click',()=>{
- const {rows}=getFilteredDirectoryStudents();
- if(!rows.length){
-  showToast('Filter or add at least one student before generating QR badges.',{type:'warning',title:'No students in roster'});
-  return;
- }
- const selectedClassId=$('directoryClass')?.value||'';
- const selectedClassName=selectedClassId?(classes.find(c=>c.id===selectedClassId)?.name||''):'';
- const title=selectedClassName?(selectedClassName+' — Student ID QR Badges'):('Student Roster — ID QR Badges ('+rows.length+')');
- const slug=selectedClassName?(selectedClassName+'-qr-badges'):('roster-qr-badges-'+rows.length);
- openQrBadgesModal({students:rows,title,filenameSlug:slug}).catch(e=>showToast(e?.message||'Could not generate QR badges.',{type:'error',title:'QR badges'}));
-});
-
-$('downloadRosterQrPdfBtn')?.addEventListener('click',()=>{
+$('downloadBatchIdCardsPdfBtn')?.addEventListener('click',()=>{
  const {rows}=getFilteredDirectoryStudents();
  const selectedClassId=$('directoryClass')?.value||'';
  const selectedClassName=selectedClassId?(classes.find(c=>c.id===selectedClassId)?.name||''):'';
- const title=selectedClassName?(selectedClassName+' — Student ID QR Badges'):('Student Roster — ID QR Badges ('+rows.length+')');
- const slug=selectedClassName?(selectedClassName+'-qr-badges'):('roster-qr-badges-'+rows.length);
- downloadRosterQrBadgesPdfDirect(rows,{title,filenameSlug:slug,buttonEl:$('downloadRosterQrPdfBtn')});
-});
-
-$('openProfileQrBadgeBtn')?.addEventListener('click',()=>{
- const stu=students.find(s=>s.id===activeProfileStudentId);
- if(!stu){
-  showToast('Open a student profile first to generate their QR badge.',{type:'warning',title:'No student selected'});
-  return;
- }
- openQrBadgesModal({
-  students:[stu],
-  title:(stu.full_name||'Student')+' — Student ID QR Badge',
-  filenameSlug:(stu.full_name||'student')+'-qr-badge',
- }).catch(e=>showToast(e?.message||'Could not generate QR badge.',{type:'error',title:'QR badge'}));
+ const slug=selectedClassName?(selectedClassName+'-id-cards'):('roster-id-cards-'+rows.length);
+ downloadRosterIdCardsPdfDirect(rows,{filenameSlug:slug,buttonEl:$('downloadBatchIdCardsPdfBtn')});
 });
 
 $('openProfileIdCardBtn')?.addEventListener('click',()=>{
@@ -14873,7 +14610,7 @@ function renderRosterInlineVerifyResult(report){
      ?'<button type="button" class="btn-sm" data-inline-verify-action="checkin" data-student-id="'+esc(stu.id)+'"'+(alreadyPresent?' disabled':'')+'>'+(alreadyPresent?'Marked present':'Mark present today')+'</button>'
      :'')+
     '<button type="button" class="secondary btn-sm" data-inline-verify-action="roster" data-student-id="'+esc(stu.id)+'">Find in roster</button>'+
-    '<button type="button" class="secondary btn-sm" data-inline-verify-action="download_qr" data-student-id="'+esc(stu.id)+'">Download QR badge</button>'+
+    '<button type="button" class="secondary btn-sm" data-inline-verify-action="download_id_pdf" data-student-id="'+esc(stu.id)+'">Download ID PDF</button>'+
     '<button type="button" class="secondary btn-sm" data-inline-verify-action="profile" data-student-id="'+esc(stu.id)+'">Profile</button>'+
     '<button type="button" class="secondary btn-sm" data-inline-verify-action="id_card" data-student-id="'+esc(stu.id)+'">ID card</button>'+
    '</div>'+
@@ -15088,8 +14825,8 @@ $('rosterInlineResultPanel')?.addEventListener('click',async e=>{
   focusStudentInRoster(stu);
   return;
  }
- if(action==='download_qr'){
-  await downloadSingleStudentQrBadgeDirect(stu,btn);
+ if(action==='download_id_pdf'){
+  downloadRosterIdCardsPdfDirect([stu],{filenameSlug:(stu.full_name||'student')+'-id-card',buttonEl:btn});
   return;
  }
  if(action==='profile'){

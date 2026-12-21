@@ -1,5 +1,6 @@
 import test from "node:test";
 import { normalizeStaffPopulation, calculateTeacherSharePercentage } from "../src/staff-population.js";
+import { countUniqueGuardianContacts, countUniqueLinkedGuardianAccounts } from "../src/guardian-utils.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -4756,5 +4757,20 @@ test("staff population uses active school memberships and calculates bounded tea
     100,
     "The displayed percentage must never exceed 100%"
   );
+});
+
+
+test("guardian population counts unique contacts and linked accounts across siblings", () => {
+  const guardians = [
+    { id: "a", student_id: "child-1", guardian_user_id: "parent-1", guardian_email: "parent@example.com" },
+    { id: "b", student_id: "child-2", guardian_user_id: "parent-1", guardian_email: "parent@example.com" },
+    { id: "c", student_id: "child-1", guardian_email: "other@example.com" },
+    { id: "d", student_id: "child-2", guardian_email: "other@example.com" },
+    { id: "e", student_id: "child-1", guardian_name: "Auntie", guardian_phone: "+234 800 111 2222" },
+    { id: "f", student_id: "child-2", guardian_name: "Auntie", guardian_phone: "+234 800 111 2222" },
+    { id: "g", student_id: "child-1", guardian_name: "Unlisted contact" },
+  ];
+  assert.equal(countUniqueGuardianContacts(guardians), 4);
+  assert.equal(countUniqueLinkedGuardianAccounts(guardians), 1);
 });
 

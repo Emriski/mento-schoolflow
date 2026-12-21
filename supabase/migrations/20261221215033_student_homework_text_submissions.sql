@@ -82,6 +82,7 @@ TO authenticated
 USING (
   schoolflow_student_linked_to_student(student_id, school_id)
   AND score IS NULL
+  AND marked_by IS NULL
   AND teacher_note IS NULL
   AND EXISTS (
     SELECT 1
@@ -99,6 +100,7 @@ USING (
 WITH CHECK (
   status = 'submitted'
   AND score IS NULL
+  AND marked_by IS NULL
   AND teacher_note IS NULL
   AND submission_text IS NOT NULL
   AND char_length(btrim(submission_text)) BETWEEN 1 AND 20000

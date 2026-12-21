@@ -4774,3 +4774,19 @@ test("guardian population counts unique contacts and linked accounts across sibl
   assert.equal(countUniqueLinkedGuardianAccounts(guardians), 1);
 });
 
+
+
+test("student activation resolves the optional signed-in user before password validation", () => {
+  const source = fs.readFileSync(
+    path.resolve("supabase/functions/student-activate/index.ts"),
+    "utf8"
+  );
+  const userDeclaration = source.indexOf("let currentUserId: string | null = null;");
+  const passwordValidation = source.indexOf("(!currentUserId && password.length < 8)");
+  assert.ok(userDeclaration >= 0, "Activation handler must declare the optional current user");
+  assert.ok(passwordValidation >= 0, "Activation handler must validate password requirements");
+  assert.ok(
+    userDeclaration < passwordValidation,
+    "currentUserId must be initialized before password validation reads it"
+  );
+});

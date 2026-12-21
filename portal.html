@@ -1763,12 +1763,20 @@
               <p id="studentProfileSub" class="muted"></p>
             </div>
             <div class="row-tight" style="gap:8px">
+              <button type="button" id="issueStudentActivationCodeBtn" class="secondary btn-sm hidden">Issue student activation code</button>
               <button type="button" id="openProfileIdCardBtn" class="secondary btn-sm">Student ID Card</button>
               <button type="button" id="closeStudentProfile" class="secondary btn-sm">Close profile</button>
             </div>
           </div>
 
           <div id="studentProfileSummary" class="report-kpis"></div>
+          <div id="studentActivationCodePanel" class="message hidden" style="margin-top:12px" role="status" aria-live="polite">
+            <strong>Student activation code</strong>
+            <div id="studentActivationCodeValue" style="font:700 24px 'JetBrains Mono',monospace;letter-spacing:3px;margin:8px 0"></div>
+            <p id="studentActivationCodeExpiry" class="muted"></p>
+            <p class="muted">Give this one-time code to the student. They will use it with the school code and admission number to create their own password.</p>
+            <button id="copyStudentActivationCodeBtn" type="button" class="secondary btn-sm">Copy activation code</button>
+          </div>
 
           <div id="studentProfileGuardians" class="sub-section" style="margin-top:16px"></div>
 

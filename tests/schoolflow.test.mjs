@@ -5112,3 +5112,14 @@ test("fee discount APIs fail closed on Vercel when persistent discount storage i
     else process.env.NODE_ENV = previousNodeEnv;
   }
 });
+
+
+test("full fee waivers may reduce a fee record balance to zero", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221222100_allow_full_fee_waivers.sql"),
+    "utf8"
+  );
+  assert.match(migration, /DROP CONSTRAINT IF EXISTS school_fee_records_amount_due_check/i);
+  assert.match(migration, /CHECK \(amount_due >= 0\)/i);
+  assert.match(migration, /VALIDATE CONSTRAINT school_fee_records_amount_due_nonnegative_check/i);
+});

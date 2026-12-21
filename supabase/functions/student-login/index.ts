@@ -24,9 +24,13 @@ async function hmac(value: string) {
 }
 
 async function record(identifier: string, ip: string, success: boolean) {
-  const identifierHash = await hmac("login|identifier|" + identifier);
-  const ipHash = await hmac("login|ip|" + ip);
-  await admin.rpc("student_auth_rate_limit_record", { p_flow: "login", p_identifier_hash: identifierHash, p_ip_hash: ipHash, p_success: success });
+  try {
+    const identifierHash = await hmac("login|identifier|" + identifier);
+    const ipHash = await hmac("login|ip|" + ip);
+    await admin.rpc("student_auth_rate_limit_record", { p_flow: "login", p_identifier_hash: identifierHash, p_ip_hash: ipHash, p_success: success });
+  } catch (error) {
+    console.error("Could not record student login attempt", error);
+  }
 }
 
 Deno.serve(async (req: Request) => {

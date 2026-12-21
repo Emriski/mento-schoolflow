@@ -4896,3 +4896,14 @@ test("teacher academics reads are limited to assigned classes", () => {
   assert.ok(getBlock.includes("teacherClassIds.includes(item.class_id)"), "Fallback data must use the same class boundary");
   assert.ok(getBlock.includes("hwIds.has(s.homework_id)"), "Teacher submissions must be limited to homework returned for their assigned classes");
 });
+
+
+test("sensitive SECURITY DEFINER functions use an empty search path", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221215630_harden_security_definer_search_paths.sql"),
+    "utf8"
+  );
+  assert.match(migration, /schoolflow_create_invite\(text, text\)[\s\S]*SET search_path = ''/i);
+  assert.match(migration, /schoolflow_staff_can_access_attendance\(uuid, uuid\)[\s\S]*SET search_path = ''/i);
+  assert.match(migration, /schoolflow_staff_can_access_session\(uuid, uuid\)[\s\S]*SET search_path = ''/i);
+});

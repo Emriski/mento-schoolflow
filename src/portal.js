@@ -1554,6 +1554,7 @@ function renderWorkspaceOverview(){
  // Real staff & teacher ratio
  const teacherSharePct=calculateTeacherSharePercentage(staffPopulation);
  const ratioText=teacherCount>0&&activeStudents.length>0?('1:'+Math.max(1,Math.round(activeStudents.length/teacherCount))+' ratio · '+staffCount+' staff members'):(staffCount+' staff members');
+ const teacherShareNote=staffCount>0?(teacherSharePct+'% of active staff are teachers'):'No active staff records';
 
  // Term-scoped real Fees Collection KPI (Admin), with all-term fallback so saved records are never hidden
  const allOverviewFees=getAllOverviewFeeRecords();
@@ -1585,13 +1586,13 @@ function renderWorkspaceOverview(){
 
  const kpis=isTeacher?[
   {label:'My Students',value:classStudents.length,note:assignedClass?assignedClass.name+' roster':'No class assigned',tip:'Active admitted students currently assigned to your homeroom class.',tone:'kpi-solid-blue',icon:icons.students,trend:classStudents.length>0?'up':'neutral',visual:activeStudents.length>0?renderKpiProgressHtml((classStudents.length/activeStudents.length)*100,'blue'):''},
-  {label:'Total Teachers',value:teacherCount,note:staffCount+' active staff members',tip:'Active teaching staff and other staff memberships in your school.',tone:'kpi-solid-green',icon:icons.teachers,trend:'neutral',visual:staffCount>0?renderKpiProgressHtml(teacherSharePct,'green'):''},
+  {label:'Total Teachers',value:teacherCount,note:staffCount+' active staff members · '+teacherShareNote,tip:'The percentage shows active teachers as a share of active staff memberships in your school.',tone:'kpi-solid-green',icon:icons.teachers,trend:'neutral',visual:staffCount>0?renderKpiProgressHtml(teacherSharePct,'green'):''},
   {label:'Attendance Today',value:todayRate,note:todayNote,tip:'Calculated as (Present + Late) ÷ Total students marked today. Target benchmark: ≥90%.',tone:'kpi-solid-royal',icon:icons.attendance,trend:todayTrend,visual:attSparkValues.length>=2?renderKpiSparklineHtml(attSparkValues,'#2563EB'):''},
   {label:'Assigned Class',value:assignedClass?.name||'Unassigned',note:'Active teaching class',tip:'Your primary class for daily attendance, results entry, timetable, and homework.',tone:'kpi-solid-emerald',icon:icons.classes,trend:assignedClass?'up':'neutral',visual:''},
   {label:'Accessible Classes',value:classes.length,note:'Classes in scope',tip:'Classes visible to your staff account based on your role permissions.',tone:'kpi-solid-purple',icon:icons.reports,trend:'neutral',visual:''}
  ]:[
   {label:'Total Students',value:displayedStudentCount,note:studentNote,tip:'Active admitted students across all classes. Pending admissions enter once approved.',tone:'kpi-solid-blue',icon:icons.students,trend:newStudents30d>0?'up':'neutral',visual:studentHasGrowth?renderKpiSparklineHtml(studentMonthBuckets,'#2563EB'):(displayedStudentCount>0?renderKpiProgressHtml(Math.round((activeStudents.length/Math.max(1,students.length))*100),'blue'):'')},
-  {label:'Total Teachers',value:teacherCount,note:ratioText,tip:'Active teachers and student-to-teacher ratio. Invited teachers always use SchoolFlow free.',tone:'kpi-solid-green',icon:icons.teachers,trend:'neutral',visual:staffCount>0?renderKpiProgressHtml(teacherSharePct,'green'):''},
+  {label:'Total Teachers',value:teacherCount,note:ratioText+' · '+teacherShareNote,tip:'Active teachers and student-to-teacher ratio. The percentage shows teachers as a share of active staff memberships.',tone:'kpi-solid-green',icon:icons.teachers,trend:'neutral',visual:staffCount>0?renderKpiProgressHtml(teacherSharePct,'green'):''},
   {label:'Attendance Today',value:todayRate,note:todayNote,tip:'Calculated as (Present + Late) ÷ Total students marked today, compared against your period average (target ≥90%).',tone:'kpi-solid-royal',icon:icons.attendance,trend:todayTrend,visual:attSparkValues.length>=2?renderKpiSparklineHtml(attSparkValues,'#2563EB'):''},
   isAdmin
    ? {label:'Fees Collection',value:money(kpiFeeSummary.collected),note:feeNote,tip:'Total Naira collected divided by total fees billed for the selected term or academic year.',tone:'kpi-solid-emerald',icon:icons.fees,trend:kpiFeeSummary.collected>0?'up':'neutral',visual:kpiFeeSummary.expected>0?renderKpiProgressHtml(kpiFeeSummary.collectionPct,'emerald'):''}

@@ -104,26 +104,37 @@ Deno.serve(async (req: Request) => {
   }
 
   const codeId = String(claim.code_id);
-  let userId = "";
-  let loginAlias = "";
-  let createdAuthUser = false;
-
+  let currentStudentAccount: { login_alias: string } | null = null;
   if (currentUserId) {
     const { data: account, error: accountError } = await admin.rpc("student_auth_get_account", {
       p_user_id: currentUserId,
     });
-    if (accountError || !account?.login_alias) {
+    if (accountError) {
       await release(codeId, claimToken);
       await record(identifier, ip, false);
-      return json(403, { error: "Sign in with a SchoolFlow student account before linking another school." });
+      return json(503, { error: "Student activation is temporarily unavailable. Try again shortly." });
     }
+    if (account?.login_alias) {
+      currentStudentAccount = { login_alias: account.login_alias };
+    } else {
+      // A parent or staff member may be helping on the same browser.
+      // Their session must not become the student's identity.
+      currentUserId = null;
+    }
+  }
+
+  let userId = "";
+  let loginAlias = "";
+  let createdAuthUser = false;
+
+  if (currentUserId && currentStudentAccount) {
     if (claim.existing_user_id && claim.existing_user_id !== currentUserId) {
       await release(codeId, claimToken);
       await record(identifier, ip, false);
       return json(409, { error: "This student record is already linked to a different account. Contact the school." });
     }
     userId = currentUserId;
-    loginAlias = account.login_alias;
+    loginAlias = currentStudentAccount.login_alias;
   } else if (claim.existing_user_id) {
     userId = String(claim.existing_user_id);
     loginAlias = String(claim.existing_login_alias ?? "");

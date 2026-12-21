@@ -1,4 +1,5 @@
 import test from "node:test";
+import { normalizeStaffPopulation, calculateTeacherSharePercentage } from "../src/staff-population.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -4716,4 +4717,44 @@ test("41. Unified Student ID Card embeds scannable Gate QR code across HTML, pri
 
 
 
+
+
+test("staff population uses active school memberships and calculates bounded teacher share percentages", () => {
+  const membershipPopulation = normalizeStaffPopulation(
+    { total_staff: 8, total_teachers: 5 },
+    [
+      { role: "admin" },
+      { role: "teacher" },
+    ]
+  );
+  assert.deepEqual(membershipPopulation, {
+    totalStaff: 8,
+    totalTeachers: 5,
+    source: "school_memberships",
+  });
+  assert.equal(calculateTeacherSharePercentage(membershipPopulation), 63);
+
+  const legacyFallback = normalizeStaffPopulation(
+    { total_staff: "invalid", total_teachers: 3 },
+    [
+      { role: "admin" },
+      { role: "teacher" },
+      { role: "teacher" },
+      { role: "parent" },
+    ]
+  );
+  assert.equal(legacyFallback.totalStaff, 3);
+  assert.equal(legacyFallback.totalTeachers, 2);
+  assert.equal(calculateTeacherSharePercentage(legacyFallback), 67);
+
+  assert.equal(
+    calculateTeacherSharePercentage({ totalStaff: 0, totalTeachers: 0 }),
+    0
+  );
+  assert.equal(
+    calculateTeacherSharePercentage({ totalStaff: 2, totalTeachers: 4 }),
+    100,
+    "The displayed percentage must never exceed 100%"
+  );
+});
 

@@ -1665,7 +1665,7 @@ test("fee discount utilities validate bounds accurately and API enforces staff R
     assert.ok(portalHtml.includes(`id="${id}"`), `portal.html missing discount modal element #${id}`);
   }
 
-  const migrationPath = path.resolve("supabase/migrations/20261214120000_fee_discounts_and_scholarships.sql");
+  const migrationPath = path.resolve("supabase/migrations/20261221221448_fee_discounts_audited_rpc.sql");
   assert.ok(fs.existsSync(migrationPath), "Expected additive fee discounts SQL migration to exist");
   const sql = fs.readFileSync(migrationPath, "utf8").toLowerCase();
   assert.ok(!sql.includes("drop table"), "Migration must not drop tables");
@@ -4969,14 +4969,14 @@ test("fee discount persistence uses a hardened private RPC and school-scoped rea
     path.resolve("supabase/migrations/20261221221448_fee_discounts_audited_rpc.sql"),
     "utf8"
   );
-  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_fee_discounts/i);
-  assert.match(migration, /CREATE OR REPLACE FUNCTION private\\.schoolflow_apply_fee_discount_impl/i);
-  assert.match(migration, /SECURITY DEFINER\\s+SET search_path = ''/i);
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\.school_fee_discounts/i);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION private\.schoolflow_apply_fee_discount_impl/i);
+  assert.match(migration, /SECURITY DEFINER\s+SET search_path = ''/i);
   assert.doesNotMatch(migration, /SET search_path = 'public'/i);
-  assert.match(migration, /private\\.schoolflow_has_school_role/i);
-  assert.match(migration, /public\\.school_finance_permissions/i);
-  assert.match(migration, /public\\.schoolflow_parent_linked_student/i);
-  assert.match(migration, /CREATE OR REPLACE FUNCTION public\\.schoolflow_apply_fee_discount/i);
+  assert.match(migration, /private\.schoolflow_has_school_role/i);
+  assert.match(migration, /public\.school_finance_permissions/i);
+  assert.match(migration, /public\.schoolflow_parent_linked_student/i);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.schoolflow_apply_fee_discount/i);
   assert.match(migration, /SECURITY INVOKER/i);
 });
 
@@ -4986,15 +4986,15 @@ test("custom admission number storage is durable, atomic, school-scoped, and pro
     path.resolve("supabase/migrations/20261221221942_custom_admission_number_config_secure.sql"),
     "utf8"
   );
-  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_admission_number_configs/i);
-  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_admission_number_sequences/i);
-  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_admission_number_allocations/i);
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\.school_admission_number_configs/i);
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\.school_admission_number_sequences/i);
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\.school_admission_number_allocations/i);
   assert.match(migration, /pg_advisory_xact_lock/i);
-  assert.match(migration, /private\\.schoolflow_can_manage_admission_config_impl/i);
-  assert.match(migration, /p_user_id = \\(SELECT auth\\.uid\\(\\)\\)/i);
-  assert.match(migration, /SECURITY DEFINER\\s+SET search_path = ''/i);
+  assert.match(migration, /private\.schoolflow_can_manage_admission_config_impl/i);
+  assert.match(migration, /p_user_id = \(SELECT auth\.uid\(\)\)/i);
+  assert.match(migration, /SECURITY DEFINER\s+SET search_path = ''/i);
   assert.match(migration, /schoolflow_register_student_with_admission_number/i);
-  assert.match(migration, /c\\.archived_at IS NULL/i);
+  assert.match(migration, /c\.archived_at IS NULL/i);
 });
 
 
@@ -5016,7 +5016,7 @@ test("admission-number APIs fail closed on Vercel when atomic database RPCs are 
           getRes
         );
         assert.equal(getRes.out.statusCode, 503);
-        assert.equal(getRes.out.body.code, "ADMISSION_NUMBER_STORAGE_UNAVAILABLE");
+        assert.equal(getRes.out.json.code, "ADMISSION_NUMBER_STORAGE_UNAVAILABLE");
 
         const putRes = makeRes();
         await handleAdmissionNumberConfigRequest(
@@ -5029,7 +5029,7 @@ test("admission-number APIs fail closed on Vercel when atomic database RPCs are 
           putRes
         );
         assert.equal(putRes.out.statusCode, 503);
-        assert.equal(putRes.out.body.code, "ADMISSION_NUMBER_STORAGE_UNAVAILABLE");
+        assert.equal(putRes.out.json.code, "ADMISSION_NUMBER_STORAGE_UNAVAILABLE");
 
         const registerRes = makeRes();
         await handleRegisterStudentRequest(
@@ -5042,7 +5042,7 @@ test("admission-number APIs fail closed on Vercel when atomic database RPCs are 
           registerRes
         );
         assert.equal(registerRes.out.statusCode, 503);
-        assert.equal(registerRes.out.body.code, "ADMISSION_NUMBER_STORAGE_UNAVAILABLE");
+        assert.equal(registerRes.out.json.code, "ADMISSION_NUMBER_STORAGE_UNAVAILABLE");
       }
     );
   } finally {

@@ -4830,3 +4830,24 @@ test("guardian-assisted activation ignores a non-student session on the shared b
   assert.match(source, /else if \(claim\.existing_user_id\)/);
   assert.match(source, /Student activation is temporarily unavailable/);
 });
+
+
+test("students can securely submit written homework and teachers can review the answer", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221220000_student_homework_text_submissions.sql"),
+    "utf8"
+  );
+  const studentJs = fs.readFileSync(path.resolve("src/student.js"), "utf8");
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+
+  assert.match(migration, /submission_text text/i);
+  assert.match(migration, /students_submit_own_homework/i);
+  assert.match(migration, /students_update_own_unmarked_homework/i);
+  assert.match(migration, /schoolflow_student_linked_to_student/i);
+  assert.match(migration, /REVOKE ALL ON TABLE public\.homework_submissions FROM anon/i);
+  assert.match(studentJs, /data-homework-submit/);
+  assert.match(studentJs, /from\("homework_submissions"\)\.insert/);
+  assert.match(studentJs, /from\("homework_submissions"\)\.update/);
+  assert.match(portalJs, /View written answer/);
+  assert.match(portalJs, /cur\?\.teacher_note/);
+});

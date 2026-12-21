@@ -4932,5 +4932,17 @@ test("finance permissions support multi-school staff memberships without legacy 
   assert.ok(migration.includes("sm.role_key IN ('admin','head_teacher','teacher','finance','staff')"));
   assert.ok(migration.includes("private.schoolflow_is_finance_owner(school_id)"));
   assert.ok(portal.includes("Choose staff member"));
-  assert.ok(portal.includes("['admin','head_teacher','teacher'].includes(s.role)"));
+  assert.ok(portal.includes("['admin','head_teacher'].includes(s.role)"));
+});
+
+
+test("finance fee viewers receive read-only access to fee records", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221220705_finance_staff_can_read_fee_records.sql"),
+    "utf8"
+  );
+  assert.ok(migration.includes("FOR SELECT"));
+  assert.ok(migration.includes("finance.fees.view"));
+  assert.ok(migration.includes("finance.fees.record"));
+  assert.ok(!migration.includes("FOR ALL"));
 });

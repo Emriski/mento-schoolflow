@@ -2360,7 +2360,7 @@ test("Custom Admission Number Configuration: formats, validation, reset policies
   assert.ok(portalHtml.includes('id="qaStudentAutoCodePreview"'), "Missing auto preview in #qaStudentForm");
 
   const migrationSql = fs.readFileSync(
-    path.resolve("supabase/migrations/20261214160000_custom_admission_number_config.sql"),
+    path.resolve("supabase/migrations/20261221221600_custom_admission_number_config_secure.sql"),
     "utf8"
   );
   assert.ok(migrationSql.includes("pg_advisory_xact_lock"), "Migration must use advisory transaction lock");
@@ -4977,4 +4977,21 @@ test("fee discount persistence uses a hardened private RPC and school-scoped rea
   assert.match(migration, /public\\.schoolflow_parent_linked_student/i);
   assert.match(migration, /CREATE OR REPLACE FUNCTION public\\.schoolflow_apply_fee_discount/i);
   assert.match(migration, /SECURITY INVOKER/i);
+});
+
+
+test("custom admission number storage is durable, atomic, school-scoped, and protected from identity probing", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221221600_custom_admission_number_config_secure.sql"),
+    "utf8"
+  );
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_admission_number_configs/i);
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_admission_number_sequences/i);
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_admission_number_allocations/i);
+  assert.match(migration, /pg_advisory_xact_lock/i);
+  assert.match(migration, /private\\.schoolflow_can_manage_admission_config_impl/i);
+  assert.match(migration, /p_user_id = \\(SELECT auth\\.uid\\(\\)\\)/i);
+  assert.match(migration, /SECURITY DEFINER\\s+SET search_path = ''/i);
+  assert.match(migration, /schoolflow_register_student_with_admission_number/i);
+  assert.match(migration, /c\\.archived_at IS NULL/i);
 });

@@ -188,7 +188,7 @@ export async function handleFinanceDiscountsRequest(req, res) {
     });
   }
 
-  // First try atomic database RPC (when 20261221221200_fee_discounts_audited_rpc.sql is applied)
+  // First try atomic database RPC (when 20261221221448_fee_discounts_audited_rpc.sql is applied)
   const rpcRes = await fetch(`${url}/rest/v1/rpc/schoolflow_apply_fee_discount`, {
     method: "POST",
     headers,

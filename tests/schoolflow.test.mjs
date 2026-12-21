@@ -4966,7 +4966,7 @@ test("parent recipients resolve membership-only school administrators and enforc
 
 test("fee discount persistence uses a hardened private RPC and school-scoped read access", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261221221200_fee_discounts_audited_rpc.sql"),
+    path.resolve("supabase/migrations/20261221221448_fee_discounts_audited_rpc.sql"),
     "utf8"
   );
   assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_fee_discounts/i);

@@ -4720,13 +4720,9 @@ test("41. Unified Student ID Card embeds scannable Gate QR code across HTML, pri
 
 
 
-test("staff population uses active school memberships and calculates bounded teacher share percentages", () => {
+test("staff population requires the complete secure aggregate and never estimates from a restricted directory", () => {
   const membershipPopulation = normalizeStaffPopulation(
     { total_staff: 8, total_teachers: 5 },
-    [
-      { role: "admin" },
-      { role: "teacher" },
-    ]
   );
   assert.deepEqual(membershipPopulation, {
     totalStaff: 8,
@@ -4735,35 +4731,18 @@ test("staff population uses active school memberships and calculates bounded tea
   });
   assert.equal(calculateTeacherSharePercentage(membershipPopulation), 63);
 
-  const legacyFallback = normalizeStaffPopulation(
-    { total_staff: "invalid", total_teachers: 3 },
-    [
-      { id: "admin-1", role: "admin" },
-      { id: "head-1", role: "head_teacher" },
-      { id: "teacher-1", role: "teacher" },
-      { id: "teacher-2", role: "teacher" },
-      { id: "finance-1", role: "finance" },
-      { id: "staff-1", role: "staff" },
-      { id: "parent-1", role: "parent" },
-      { id: "student-1", role: "student" },
-      { id: "inactive-finance", role: "finance", status: "suspended" },
-      { id: "teacher-1", role: "teacher" },
-    ]
-  );
-  assert.equal(legacyFallback.totalStaff, 6);
-  assert.equal(legacyFallback.totalTeachers, 2);
-  assert.equal(legacyFallback.source, "staff_directory");
-  assert.equal(calculateTeacherSharePercentage(legacyFallback), 33);
-
+  // A restricted directory may expose only the signed-in teacher, not the whole school.
+  // It must never be used to invent a school-wide population or a false 100% share.
   assert.equal(
-    calculateTeacherSharePercentage({ totalStaff: 0, totalTeachers: 0 }),
-    0
+    normalizeStaffPopulation(
+      { total_staff: "invalid", total_teachers: 3 },
+      [{ id: "teacher-1", role: "teacher" }]
+    ),
+    null
   );
-  assert.equal(
-    calculateTeacherSharePercentage({ totalStaff: 2, totalTeachers: 4 }),
-    100,
-    "The displayed percentage must never exceed 100%"
-  );
+  assert.equal(calculateTeacherSharePercentage(null), null);
+  assert.equal(calculateTeacherSharePercentage({ totalStaff: 0, totalTeachers: 0 }), 0);
+  assert.equal(calculateTeacherSharePercentage({ totalStaff: 2, totalTeachers: 4 }), null);
 });
 
 

@@ -129,8 +129,11 @@ BEGIN
         'admin'::text
       FROM linked_schools ls
       JOIN public.schools s ON s.id = ls.school_id
+      JOIN public.organizations o
+        ON o.id = s.organization_id
+       AND o.status = 'active'
       JOIN public.organization_memberships om
-        ON om.organization_id = s.organization_id
+        ON om.organization_id = o.id
        AND om.status = 'active'
        AND om.role_key IN ('organization_owner', 'organization_admin')
       LEFT JOIN public.profiles p ON p.id = om.user_id
@@ -191,7 +194,7 @@ BEGIN
       )
     )
   )
-  ORDER BY full_name;
+  ORDER BY 2;
 END;
 $function$;
 

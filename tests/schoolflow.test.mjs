@@ -4907,3 +4907,15 @@ test("sensitive SECURITY DEFINER functions use an empty search path", () => {
   assert.match(migration, /schoolflow_staff_can_access_attendance\(uuid, uuid\)[\s\S]*SET search_path = ''/i);
   assert.match(migration, /schoolflow_staff_can_access_session\(uuid, uuid\)[\s\S]*SET search_path = ''/i);
 });
+
+
+test("all public and private SECURITY DEFINER functions are pinned to an empty search path", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221215934_empty_search_path_for_all_definer_functions.sql"),
+    "utf8"
+  );
+  assert.ok(migration.includes("n.nspname IN ('public', 'private')"));
+  assert.ok(migration.includes("AND p.prosecdef"));
+  assert.ok(migration.includes("ALTER FUNCTION %s SET search_path = %L"));
+  assert.ok(migration.includes("function_row.signature"));
+});

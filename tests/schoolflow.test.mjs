@@ -5054,3 +5054,54 @@ test("admission-number APIs fail closed on Vercel when atomic database RPCs are 
     else process.env.NODE_ENV = previousNodeEnv;
   }
 });
+
+
+test("fee discount APIs fail closed on Vercel when persistent discount storage is unavailable", async () => {
+  const previousVercelEnv = process.env.VERCEL_ENV;
+  const previousVercel = process.env.VERCEL;
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.VERCEL_ENV = "preview";
+  process.env.VERCEL = "1";
+  process.env.NODE_ENV = "test";
+
+  try {
+    await withMockFetch(
+      createAuthMockFetch({ userId: "u-discount-guard", schoolId: "s-discount-guard", role: "admin" }),
+      async () => {
+        const getRes = makeRes();
+        await handleFinanceDiscountsRequest(
+          makeReq({ method: "GET", url: "/api/finance/discounts", token: "token-admin-discount-guard-123456789" }),
+          getRes
+        );
+        assert.equal(getRes.out.statusCode, 503);
+        assert.equal(getRes.out.json.code, "DISCOUNT_STORAGE_UNAVAILABLE");
+
+        const postRes = makeRes();
+        await handleFinanceDiscountsRequest(
+          makeReq({
+            method: "POST",
+            url: "/api/finance/discounts",
+            token: "token-admin-discount-guard-123456789",
+            body: {
+              feeRecordId: "44444444-4444-4444-8444-444444444444",
+              discountType: "scholarship",
+              calcMode: "fixed",
+              discountValue: 10000,
+              reason: "Approved scholarship support",
+            },
+          }),
+          postRes
+        );
+        assert.equal(postRes.out.statusCode, 503);
+        assert.equal(postRes.out.json.code, "DISCOUNT_STORAGE_UNAVAILABLE");
+      }
+    );
+  } finally {
+    if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = previousVercelEnv;
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
+});

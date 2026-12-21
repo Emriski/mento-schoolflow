@@ -31,6 +31,18 @@ function isMissingRpcOrTableError(status, text) {
   );
 }
 
+function shouldFailClosedOnMissingDiscountStore() {
+  const vercelEnv = String(process.env.VERCEL_ENV || "").toLowerCase();
+  return process.env.VERCEL === "1" || vercelEnv === "preview" || vercelEnv === "production" || process.env.NODE_ENV === "production";
+}
+
+function discountStorageUnavailable(res) {
+  return sendJson(res, 503, {
+    error: "Fee-discount storage is not ready. Please contact the school administrator.",
+    code: "DISCOUNT_STORAGE_UNAVAILABLE",
+  });
+}
+
 function buildCallerHeaders(req) {
   const { url, anonKey } = getSupabaseServerConfig(req);
   const token = extractBearerToken(req);
@@ -116,7 +128,10 @@ export async function handleFinanceDiscountsRequest(req, res) {
 
     const errText = dbRes ? await dbRes.text().catch(() => "") : "";
     if (!dbRes || isMissingRpcOrTableError(dbRes.status, errText)) {
-      // Graceful fallback before 20261214120000 migration is applied: return audit-note waivers from fee records
+      if (shouldFailClosedOnMissingDiscountStore()) {
+        return discountStorageUnavailable(res);
+      }
+      // Local-development fallback before 20261221221448_fee_discounts_audited_rpc.sql is applied: return audit-note waivers from fee records
       const recRes = await fetch(
         `${url}/rest/v1/school_fee_records?select=id,student_id,academic_year,term,amount_due,amount_paid,note,updated_at&school_id=eq.${schoolEnc}&note=ilike.*%5B*:%20-*&order=updated_at.desc&limit=50`,
         { headers }
@@ -225,9 +240,12 @@ export async function handleFinanceDiscountsRequest(req, res) {
     });
   }
 
-  // Safe live database fallback when schoolflow_apply_fee_discount RPC is not yet pushed to Staging:
-  // Verify fee record belongs strictly to caller's active school, calculate validated adjustment,
-  // and persist the updated amount_due + structured audit note directly on school_fee_records.
+  if (shouldFailClosedOnMissingDiscountStore()) {
+    return discountStorageUnavailable(res);
+  }
+
+  // Local-development fallback when the atomic fee discount migration is not applied:
+  // Verify fee record belongs strictly to caller's active school and persist a validated audit note.
   const recRes = await fetch(
     `${url}/rest/v1/school_fee_records?select=id,school_id,student_id,academic_year,term,amount_due,amount_paid,note&id=eq.${encodeURIComponent(
       feeRecordId

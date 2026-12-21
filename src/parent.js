@@ -422,11 +422,8 @@ async function load(){
  if(recoveryMode)return;
  closeParentAttendanceChannel();
  user=(await db.auth.getUser()).data.user;if(!user){showApp(false);await applyParentFeatureFlags();return}showApp(false);
- // Staff accounts must use the staff portal, even if a guardian link exists.
- const staffProfile=await db.from('profiles').select('id,role').eq('id',user.id).maybeSingle();
- if(staffProfile.error)throw staffProfile.error;
- if(staffProfile.data){await db.auth.signOut();user=null;showApp(false);await applyParentFeatureFlags();message('This account is registered as '+staffProfile.data.role.replace('_',' ')+'. Please sign in through the Staff Portal.','error');return}
- // Parent access requires an explicit guardian link for this authenticated account.
+ // A user may be both school staff and a verified guardian. Parent access is
+ // determined by the explicit guardian relationship, not by the legacy profile row.
  const g=await db.from('student_guardians').select('student_id,school_id,guardian_name').eq('guardian_user_id',user.id);
  if(g.error)throw g.error;
  const {data:schoolRows,error:schoolRowsError}=await db.rpc('schoolflow_my_parent_schools');

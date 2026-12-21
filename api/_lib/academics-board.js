@@ -1130,6 +1130,15 @@ export async function handleAcademicsBoardRequest(req, res) {
     if (!check.ok) return sendJson(res, check.status, { error: check.error });
     if (!UUID_RE.test(homeworkId)) return sendJson(res, 400, { error: "Invalid homework ID." });
 
+    const homeworkRes = await fetch(
+      `${url}/rest/v1/class_homework?select=id,school_id,class_id&id=eq.${encodeURIComponent(homeworkId)}&school_id=eq.${encodeURIComponent(actor.schoolId)}&class_id=eq.${encodeURIComponent(classId)}&limit=1`,
+      { headers }
+    ).catch(() => null);
+    const homeworkRows = homeworkRes?.ok ? await homeworkRes.json().catch(() => []) : [];
+    if (!Array.isArray(homeworkRows) || !homeworkRows[0]) {
+      return sendJson(res, 404, { error: "Homework assignment not found in the selected class." });
+    }
+
     const singleEntry = {
       studentId: body?.studentId,
       status: body?.status,

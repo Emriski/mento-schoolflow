@@ -239,8 +239,7 @@ BEGIN
 
   IF FOUND THEN
     IF v_existing_row.guardian_user_id IS NOT NULL
-       AND v_existing_user_id IS NOT NULL
-       AND v_existing_row.guardian_user_id <> v_existing_user_id THEN
+       AND (v_existing_user_id IS NULL OR v_existing_row.guardian_user_id <> v_existing_user_id) THEN
       RAISE EXCEPTION 'This guardian record is already linked to a different account.';
     END IF;
 

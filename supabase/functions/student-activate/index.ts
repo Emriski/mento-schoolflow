@@ -57,7 +57,24 @@ Deno.serve(async (req: Request) => {
   const activationCode = String(body.activation_code ?? "").trim();
   const password = String(body.password ?? "");
 
-  if (!schoolCode || !admissionNumber || !/^\d{8}$/.test(activationCode) || password.length > 128 || (!currentUserId && password.length < 8)) {
+  // Resolve the optional signed-in student before validating password requirements.
+  // Signed-in students may link another school without re-entering their password.
+  let currentUserId: string | null = null;
+  const authorization = req.headers.get("Authorization");
+  if (authorization) {
+    try {
+      const userClient = createClient(url, anonKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+        global: { headers: { Authorization: authorization } },
+      });
+      const { data } = await userClient.auth.getUser();
+      currentUserId = data?.user?.id ?? null;
+    } catch {
+      currentUserId = null;
+    }
+  }
+
+  if (!schoolCode || !admissionNumber || !/^\\d{8}$/.test(activationCode) || password.length > 128 || (!currentUserId && password.length < 8)) {
     return json(400, { error: currentUserId
       ? "Enter a valid school code, admission number and 8-digit activation code."
       : "Enter a valid school code, admission number, 8-digit activation code and password of at least 8 characters." });
@@ -87,21 +104,6 @@ Deno.serve(async (req: Request) => {
   }
 
   const codeId = String(claim.code_id);
-  let currentUserId: string | null = null;
-  const authorization = req.headers.get("Authorization");
-  if (authorization) {
-    try {
-      const userClient = createClient(url, anonKey, {
-        auth: { persistSession: false, autoRefreshToken: false },
-        global: { headers: { Authorization: authorization } },
-      });
-      const { data } = await userClient.auth.getUser();
-      currentUserId = data?.user?.id ?? null;
-    } catch {
-      currentUserId = null;
-    }
-  }
-
   let userId = "";
   let loginAlias = "";
   let createdAuthUser = false;

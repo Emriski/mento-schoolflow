@@ -2951,7 +2951,7 @@ async function loadStaff(){
 
 async function loadGuardians(){
  if(!['admin','head_teacher'].includes(profile?.role)){guardians=[];return []}
- const {rows}=await fetchAllRows(()=>db.from('student_guardians').select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').eq('school_id',profile.school_id).order('guardian_name').order('student_id'));
+ const {rows}=await fetchAllRows(()=>db.from('student_guardians').select('id,school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').eq('school_id',profile.school_id).order('guardian_name').order('student_id'));
  guardians=rows||[];
  return guardians;
 }
@@ -3004,9 +3004,11 @@ function parentLinkMessage(t,type=''){
 
 function selectGuardianForEditing(guardian){
  if(!guardian)return;
- if($('parentLinkGuardianId'))$('parentLinkGuardianId').value=guardian.student_id||'';
+ if($('parentLinkGuardianId'))$('parentLinkGuardianId').value=guardian.id||'';
  if($('parentLinkStudent'))$('parentLinkStudent').value=guardian.student_id||'';
  if($('parentLinkEmail'))$('parentLinkEmail').value=guardian.guardian_email||'';
+ if($('parentLinkGuardianName'))$('parentLinkGuardianName').value=guardian.guardian_name||'';
+ if($('parentLinkGuardianPhone'))$('parentLinkGuardianPhone').value=guardian.guardian_phone||'';
  const st=students.find(s=>s.id===guardian.student_id);
  const cl=st?classes.find(c=>c.id===st.class_id):null;
  const meta=$('parentLinkGuardianMeta');
@@ -3028,7 +3030,7 @@ function syncGuardianSelectionFromStudent(studentId){
  if(matches.length===1){
   selectGuardianForEditing(matches[0]);
  }else if(matches.length>1){
-  const existing=hiddenId?.value?matches.find(g=>g.student_id===hiddenId.value):null;
+  const existing=hiddenId?.value?matches.find(g=>g.id===hiddenId.value):null;
   if(existing){
    selectGuardianForEditing(existing);
   }else{
@@ -3046,7 +3048,7 @@ function syncGuardianSelectionFromStudent(studentId){
 function resolveSelectedGuardianRecord(studentId){
  const selectedId=$('parentLinkGuardianId')?.value||'';
  if(selectedId){
-  const byId=guardians.find(g=>g.student_id===selectedId&&g.student_id===studentId);
+  const byId=guardians.find(g=>g.id===selectedId&&g.student_id===studentId);
   if(byId)return byId;
  }
  const matches=guardians.filter(g=>g.student_id===studentId);
@@ -3127,12 +3129,12 @@ function renderParentLinks(){
   const siblingNote=fam&&fam.count>1?(' · Multi-child household ('+fam.count+' children share this parent email)'):'';
   const studentLine=(st?.full_name||'Student record')+(st?.student_code?' · '+st.student_code:'')+(cl?' · '+cl.name:'');
   const inlineEmailForm=isAdmin&&!hasEmail
-   ?'<form class="sf-inline-email-form" data-quick-email-form="'+esc(g.student_id)+'"><input type="email" name="email" required placeholder="Enter parent email…" aria-label="Guardian email for '+esc(g.guardian_name||'guardian')+'"><button type="submit" class="btn-sm">Save email</button></form>'
+   ?'<form class="sf-inline-email-form" data-quick-email-form="'+esc(g.id)+'"><input type="email" name="email" required placeholder="Enter parent email…" aria-label="Guardian email for '+esc(g.guardian_name||'guardian')+'"><button type="submit" class="btn-sm">Save email</button></form>'
    :'';
   const actionBtn=hasExistingParentAccount&&canLinkExisting
-   ?'<button type="button" class="btn-sm" data-parent-link-existing="'+esc(g.student_id)+'">Link to existing account</button>'
-   :(isAdmin&&hasEmail&&!isLinked?'<button type="button" class="btn-sm" data-parent-invite="'+esc(g.student_id)+'">Invite parent</button>':'');
-  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong> <small class="muted">· Guardian of '+esc(studentLine)+'</small><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+esc(siblingNote)+'</small><br><span class="status">'+esc(badge)+'</span>'+inlineEmailForm+'</div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(isAdmin?'<button type="button" class="secondary btn-sm" data-parent-select="'+esc(g.student_id)+'">'+(hasEmail?'Edit email':'Select')+'</button>':'')+actionBtn+'<button type="button" class="secondary btn-sm" data-parent-whatsapp="'+esc(g.student_id)+'">Copy WhatsApp msg</button>'+(st?'<button type="button" class="secondary btn-sm" data-parent-view-student="'+esc(st.id)+'">View student</button>':'')+'</div></div>';
+   ?'<button type="button" class="btn-sm" data-parent-link-existing="'+esc(g.id)+'">Link to existing account</button>'
+   :(isAdmin&&hasEmail&&!isLinked?'<button type="button" class="btn-sm" data-parent-invite="'+esc(g.id)+'">Invite parent</button>':'');
+  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong> <small class="muted">· Guardian of '+esc(studentLine)+'</small><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+esc(siblingNote)+'</small><br><span class="status">'+esc(badge)+'</span>'+inlineEmailForm+'</div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(isAdmin?'<button type="button" class="secondary btn-sm" data-parent-select="'+esc(g.id)+'">'+(hasEmail?'Edit email':'Select')+'</button>':'')+actionBtn+'<button type="button" class="secondary btn-sm" data-parent-whatsapp="'+esc(g.id)+'">Copy WhatsApp msg</button>'+(st?'<button type="button" class="secondary btn-sm" data-parent-view-student="'+esc(st.id)+'">View student</button>':'')+'</div></div>';
  }).join('')||'<p class="muted">'+(total?'No guardian records match your current search or filter.':'No guardian records found for this school.')+'</p>';
  const bulkBtn=$('bulkInviteParentsBtn');
  if(bulkBtn){
@@ -3152,6 +3154,25 @@ async function loadParentLinks(){
 }
 
 $('parentLinkStudent')?.addEventListener('change',()=>syncGuardianSelectionFromStudent($('parentLinkStudent').value));
+$('addGuardianRecordBtn')?.addEventListener('click',async()=>{
+ const button=$('addGuardianRecordBtn');button.disabled=true;
+ try{
+  if(!['admin','head_teacher'].includes(profile?.role))throw new Error('Only school leadership can add guardian records.');
+  const studentId=$('parentLinkStudent').value;
+  const email=String($('parentLinkEmail').value||'').trim().toLowerCase();
+  const guardianName=String($('parentLinkGuardianName').value||'').trim();
+  const guardianPhone=String($('parentLinkGuardianPhone').value||'').trim();
+  if(!studentId||!email||!guardianName||!guardianPhone)throw new Error('Choose a student and enter the guardian name, phone and email.');
+  if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email))throw new Error('Enter a valid guardian email address.');
+  const {data,error}=await db.rpc('schoolflow_link_sibling_guardian',{p_student_id:studentId,p_guardian_email:email,p_guardian_name:guardianName,p_guardian_phone:guardianPhone});
+  if(error)throw error;
+  await loadParentLinks();
+  const added=guardians.find(g=>g.id===data?.guardian_id);
+  if(added)selectGuardianForEditing(added);
+  parentLinkMessage(data?.linked_existing_account?'Guardian added and linked to the existing verified account.':'Guardian record added. You can now send a Parent Portal invitation.','success');
+ }catch(error){parentLinkMessage(error.message||'Could not add guardian record.','error');}
+ finally{button.disabled=false;}
+});
 $('parentSearch')?.addEventListener('input',renderParentLinks);
 $('parentLinkFilter')?.addEventListener('change',renderParentLinks);
 
@@ -3178,9 +3199,9 @@ async function sendParentInviteFlow({studentId,email,guardianRecord}){
  }
  const storedEmail=String(target.guardian_email||'').trim().toLowerCase();
  if(storedEmail!==cleanEmail){
-  const {data:updated,error:updErr}=await db.from('student_guardians').update({guardian_email:cleanEmail}).eq('student_id',target.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
+  const {data:updated,error:updErr}=await db.from('student_guardians').update({guardian_email:cleanEmail}).eq('id',target.id).eq('school_id',profile.school_id).select('id,school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
   if(updErr)throw updErr;
-  guardians=guardians.map(g=>g.student_id===updated.student_id?updated:g);
+  guardians=guardians.map(g=>g.id===updated.id?updated:g);
  }
  // Reuse an already-verified parent account if this email is linked to a sibling in this school!
  const existingSiblingLink=guardians.find(g=>g.guardian_user_id&&String(g.guardian_email||'').trim().toLowerCase()===cleanEmail);
@@ -3203,7 +3224,7 @@ async function sendParentInviteFlow({studentId,email,guardianRecord}){
 $('parentLinksList')?.addEventListener('click',async e=>{
  const selectBtn=e.target.closest('[data-parent-select]');
  if(selectBtn){
-  const g=guardians.find(x=>x.student_id===selectBtn.dataset.parentSelect);
+  const g=guardians.find(x=>x.id===selectBtn.dataset.parentSelect);
   if(g){
    selectGuardianForEditing(g);
    parentLinkMessage('');
@@ -3214,7 +3235,7 @@ $('parentLinksList')?.addEventListener('click',async e=>{
  }
  const linkExistingBtn=e.target.closest('[data-parent-link-existing]');
  if(linkExistingBtn){
-  const g=guardians.find(x=>x.student_id===linkExistingBtn.dataset.parentLinkExisting);
+  const g=guardians.find(x=>x.id===linkExistingBtn.dataset.parentLinkExisting);
   if(!g)return;
   linkExistingBtn.disabled=true;
   try{
@@ -3229,7 +3250,7 @@ $('parentLinksList')?.addEventListener('click',async e=>{
  }
  const inviteBtn=e.target.closest('[data-parent-invite]');
  if(inviteBtn){
-  const g=guardians.find(x=>x.student_id===inviteBtn.dataset.parentInvite);
+  const g=guardians.find(x=>x.id===inviteBtn.dataset.parentInvite);
   if(!g)return;
   selectGuardianForEditing(g);
   inviteBtn.disabled=true;
@@ -3251,7 +3272,7 @@ $('parentLinksList')?.addEventListener('click',async e=>{
  }
  const waBtn=e.target.closest('[data-parent-whatsapp]');
  if(waBtn){
-  const g=guardians.find(x=>x.student_id===waBtn.dataset.parentWhatsapp);
+  const g=guardians.find(x=>x.id===waBtn.dataset.parentWhatsapp);
   if(g&&typeof copyParentWhatsappMessage==='function')await copyParentWhatsappMessage(g);
  }
 });
@@ -3261,7 +3282,7 @@ $('parentLinksList')?.addEventListener('submit',async e=>{
  if(!form)return;
  e.preventDefault();
  if(profile?.role!=='admin'){parentLinkMessage('Only the school administrator can update guardian contact details.','error');return}
- const g=guardians.find(x=>x.student_id===form.dataset.quickEmailForm);
+ const g=guardians.find(x=>x.id===form.dataset.quickEmailForm);
  if(!g)return;
  const input=form.querySelector('input[name="email"]');
  const btn=form.querySelector('button[type="submit"]');
@@ -3269,9 +3290,9 @@ $('parentLinksList')?.addEventListener('submit',async e=>{
  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){parentLinkMessage('Enter a valid guardian email address.','error');input?.focus();return}
  if(btn)btn.disabled=true;
  try{
-  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('student_id',g.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
+  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('id',g.id).eq('school_id',profile.school_id).select('id,school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
   if(error)throw error;
-  guardians=guardians.map(item=>item.student_id===data.student_id?data:item);
+  guardians=guardians.map(item=>item.id===data.id?data:item);
   selectGuardianForEditing(data);
   parentLinkMessage('Saved email '+email+' for '+(data.guardian_name||'guardian')+'. Click "Invite parent" whenever you are ready to send their Parent Portal invitation.','success');
   renderParentLinks();
@@ -3305,9 +3326,9 @@ $('saveGuardianEmail')?.addEventListener('click',async()=>{
    });
    if(!confirmed)return;
   }
-  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('student_id',target.student_id).eq('school_id',profile.school_id).select('school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
+  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('id',target.id).eq('school_id',profile.school_id).select('id,school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
   if(error)throw error;
-  guardians=guardians.map(g=>g.student_id===data.student_id?data:g);
+  guardians=guardians.map(g=>g.id===data.id?data:g);
   selectGuardianForEditing(data);
   parentLinkMessage('Guardian email saved for '+(data.guardian_name||'guardian')+'. You can now send a parent invitation using this email.','success');
   renderParentLinks();

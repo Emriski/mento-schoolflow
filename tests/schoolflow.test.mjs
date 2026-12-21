@@ -4996,3 +4996,61 @@ test("custom admission number storage is durable, atomic, school-scoped, and pro
   assert.match(migration, /schoolflow_register_student_with_admission_number/i);
   assert.match(migration, /c\\.archived_at IS NULL/i);
 });
+
+
+test("admission-number APIs fail closed on Vercel when atomic database RPCs are missing", async () => {
+  const previousVercelEnv = process.env.VERCEL_ENV;
+  const previousVercel = process.env.VERCEL;
+  const previousNodeEnv = process.env.NODE_ENV;
+  process.env.VERCEL_ENV = "preview";
+  process.env.VERCEL = "1";
+  process.env.NODE_ENV = "test";
+
+  try {
+    await withMockFetch(
+      createAuthMockFetch({ userId: "u-admission-guard", schoolId: "s-admission-guard", role: "admin" }),
+      async () => {
+        const getRes = makeRes();
+        await handleAdmissionNumberConfigRequest(
+          makeReq({ method: "GET", url: "/api/settings/admission-numbers", token: "token-admin-admission-guard-123456789" }),
+          getRes
+        );
+        assert.equal(getRes.out.statusCode, 503);
+        assert.equal(getRes.out.body.code, "ADMISSION_NUMBER_STORAGE_UNAVAILABLE");
+
+        const putRes = makeRes();
+        await handleAdmissionNumberConfigRequest(
+          makeReq({
+            method: "PUT",
+            url: "/api/settings/admission-numbers",
+            token: "token-admin-admission-guard-123456789",
+            body: { prefix: "SF", includeYear: true, yearFormat: "YYYY", startingNumber: 1, numberLength: 3, separator: "/", resetPolicy: "academic_year", academicYear: "2026/2027" },
+          }),
+          putRes
+        );
+        assert.equal(putRes.out.statusCode, 503);
+        assert.equal(putRes.out.body.code, "ADMISSION_NUMBER_STORAGE_UNAVAILABLE");
+
+        const registerRes = makeRes();
+        await handleRegisterStudentRequest(
+          makeReq({
+            method: "POST",
+            url: "/api/admissions/register-student",
+            token: "token-admin-admission-guard-123456789",
+            body: { classId: "44444444-4444-4444-8444-444444444444", fullName: "Test Student" },
+          }),
+          registerRes
+        );
+        assert.equal(registerRes.out.statusCode, 503);
+        assert.equal(registerRes.out.body.code, "ADMISSION_NUMBER_STORAGE_UNAVAILABLE");
+      }
+    );
+  } finally {
+    if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = previousVercelEnv;
+    if (previousVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = previousVercel;
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
+  }
+});

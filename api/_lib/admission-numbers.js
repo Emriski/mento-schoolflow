@@ -73,6 +73,18 @@ function isMissingRpcOrTableError(status, text) {
   );
 }
 
+function shouldFailClosedOnMissingAdmissionRpc() {
+  const vercelEnv = String(process.env.VERCEL_ENV || "").toLowerCase();
+  return process.env.VERCEL === "1" || vercelEnv === "preview" || vercelEnv === "production" || process.env.NODE_ENV === "production";
+}
+
+function admissionStorageUnavailable(res) {
+  return sendJson(res, 503, {
+    error: "Admission-number storage is not ready. Please contact the school administrator.",
+    code: "ADMISSION_NUMBER_STORAGE_UNAVAILABLE",
+  });
+}
+
 function parsePgErrorMessage(errText, fallbackMsg) {
   try {
     const parsed = JSON.parse(errText);
@@ -292,7 +304,11 @@ export async function handleAdmissionNumberConfigRequest(req, res) {
       });
     }
 
-    // Pre-migration fallback: read school's existing students and combine with school-scoped state
+    if (shouldFailClosedOnMissingAdmissionRpc()) {
+    return admissionStorageUnavailable(res);
+  }
+
+  // Pre-migration fallback: read school's existing students and combine with school-scoped state
     const config = getFallbackConfigForSchool(auth.schoolId);
     const activeAcademicYear = normalizeAcademicYearLabel(requestedAy || config.academicYear);
     const seqKey = computeSequenceKey(config, activeAcademicYear);
@@ -397,6 +413,10 @@ export async function handleAdmissionNumberConfigRequest(req, res) {
     const isConflict = rpcRes.status === 409 || errText.includes("23505") || /already assigned/i.test(msg);
     const status = rpcRes.status === 403 ? 403 : isConflict ? 409 : 400;
     return sendJson(res, status, { error: msg, conflict: isConflict });
+  }
+
+  if (shouldFailClosedOnMissingAdmissionRpc()) {
+    return admissionStorageUnavailable(res);
   }
 
   // Pre-migration fallback: validate against existing students + permanent allocations under per-school lock
@@ -579,6 +599,10 @@ export async function handleRegisterStudentRequest(req, res) {
     const isConflict = rpcRes.status === 409 || errText.includes("23505");
     const status = rpcRes.status === 403 ? 403 : isConflict ? 409 : 400;
     return sendJson(res, status, { error: msg });
+  }
+
+  if (shouldFailClosedOnMissingAdmissionRpc()) {
+    return admissionStorageUnavailable(res);
   }
 
   // 2. Pre-migration serialized per-school atomic fallback

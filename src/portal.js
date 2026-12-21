@@ -11629,13 +11629,15 @@ $('hwCloseSubmissionsBtn')?.addEventListener('click',()=>{activeSubmissionsHwId=
 $('hwSubmissionsRows')?.addEventListener('change',async e=>{
  const sel=e.target.closest('select[data-hw-sub-student]');
  if(!sel||!activeSubmissionsHwId)return;
+ const hw=acadHomework.find(x=>x.id===activeSubmissionsHwId);
+ if(!hw)return;
  const studentId=sel.dataset.hwSubStudent;
  const status=sel.value;
  sel.disabled=true;
  try{
   await academicsApiFetch('/api/academics/board',{
    method:'POST',
-   body:{action:'save_homework_submission',homeworkId:activeSubmissionsHwId,studentId,status}
+   body:{action:'save_homework_submission',classId:hw.class_id,homeworkId:activeSubmissionsHwId,studentId,status}
   });
   const idx=acadHomeworkSubmissions.findIndex(x=>x.homework_id===activeSubmissionsHwId&&x.student_id===studentId);
   const updated={homework_id:activeSubmissionsHwId,student_id:studentId,status,submitted_at:status==='submitted'?new Date().toISOString():null};
@@ -11655,7 +11657,12 @@ $('hwBulkSubmitBtn')?.addEventListener('click',async()=>{
  try{
   await academicsApiFetch('/api/academics/board',{
    method:'POST',
-   body:{action:'bulk_homework_submissions',homeworkId:hw.id,studentIds:classStudents.map(s=>s.id),status:'submitted'}
+   body:{
+    action:'bulk_homework_submissions',
+    classId:hw.class_id,
+    homeworkId:hw.id,
+    entries:classStudents.map(s=>({studentId:s.id,status:'submitted'}))
+   }
   });
   await loadAcademicsBoard();
   msg('Marked all '+classStudents.length+' students as submitted.','success');

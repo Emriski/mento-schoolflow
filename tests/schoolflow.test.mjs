@@ -4790,3 +4790,16 @@ test("student activation resolves the optional signed-in user before password va
     "currentUserId must be initialized before password validation reads it"
   );
 });
+
+
+test("staff population migration preserves all staff roles and invoker-only public wrapper", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221220000_schoolflow_staff_population_rpc.sql"),
+    "utf8"
+  );
+  assert.match(migration, /SECURITY INVOKER/i);
+  assert.match(migration, /SELECT private\\.schoolflow_get_staff_population\\(\\)/i);
+  assert.match(migration, /'finance'/i);
+  assert.match(migration, /'staff'/i);
+  assert.doesNotMatch(migration, /SECURITY DEFINER/i);
+});

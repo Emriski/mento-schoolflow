@@ -4861,6 +4861,8 @@ test("teacher homework status updates include class scope, support bulk entries,
   const block = api.slice(start, end);
 
   assert.ok(block.includes("Array.isArray(body?.studentIds)"), "Bulk status updates must accept the portal's studentIds payload");
+  assert.ok(block.includes("&class_id=eq."), "The homework assignment must belong to the authorised class");
+  assert.ok(block.includes("&school_id=eq."), "The homework assignment must belong to the actor's school");
   assert.ok(block.includes('Object.prototype.hasOwnProperty.call(entry || {}, "score")'), "Status-only updates must not overwrite scores");
   assert.ok(block.includes('Object.prototype.hasOwnProperty.call(entry || {}, "teacherNote")'), "Status-only updates must not overwrite teacher feedback");
   assert.ok(!block.includes("id: crypto.randomUUID()"), "Upserts must preserve the existing submission ID");

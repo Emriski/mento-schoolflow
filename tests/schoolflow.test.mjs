@@ -4972,6 +4972,7 @@ test("fee discount persistence uses a hardened private RPC and school-scoped rea
   assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_fee_discounts/i);
   assert.match(migration, /CREATE OR REPLACE FUNCTION private\\.schoolflow_apply_fee_discount_impl/i);
   assert.match(migration, /SECURITY DEFINER\\s+SET search_path = ''/i);
+  assert.doesNotMatch(migration, /SET search_path = 'public'/i);
   assert.match(migration, /private\\.schoolflow_has_school_role/i);
   assert.match(migration, /public\\.school_finance_permissions/i);
   assert.match(migration, /public\\.schoolflow_parent_linked_student/i);

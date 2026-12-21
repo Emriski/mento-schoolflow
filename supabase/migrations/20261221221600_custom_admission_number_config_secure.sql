@@ -847,7 +847,7 @@ CREATE OR REPLACE FUNCTION public.schoolflow_submit_public_admission(
 RETURNS TABLE(student_id uuid, student_code text, class_name text, school_name text)
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = 'public', 'pg_temp'
+SET search_path = ''
 AS $function$
 DECLARE
   v_school_name text;

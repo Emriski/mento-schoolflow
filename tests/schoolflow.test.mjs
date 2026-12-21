@@ -4946,3 +4946,19 @@ test("finance fee viewers receive read-only access to fee records", () => {
   assert.ok(migration.includes("finance.fees.record"));
   assert.ok(!migration.includes("FOR ALL"));
 });
+
+
+test("parent recipients resolve membership-only school administrators and enforce guardian school integrity", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221221000_parent_message_recipients_membership_access.sql"),
+    "utf8"
+  );
+  assert.match(migration, /FOREIGN KEY \(school_id, student_id\)/i);
+  assert.match(migration, /REFERENCES public\.students \(school_id, id\)/i);
+  assert.match(migration, /JOIN public\.school_memberships sm/i);
+  assert.match(migration, /LEFT JOIN public\.profiles p ON p\.id = sm\.user_id/i);
+  assert.match(migration, /JOIN public\.organization_memberships om/i);
+  assert.match(migration, /g\.school_id = st\.school_id/i);
+  assert.match(migration, /SECURITY DEFINER/i);
+  assert.match(migration, /SET search_path = ''/i);
+});

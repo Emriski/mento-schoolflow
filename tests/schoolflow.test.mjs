@@ -5102,3 +5102,17 @@ test("full fee waivers may reduce a fee record balance to zero", () => {
   assert.match(migration, /CHECK \(amount_due >= 0\)/i);
   assert.match(migration, /VALIDATE CONSTRAINT school_fee_records_amount_due_nonnegative_check/i);
 });
+
+
+test("admission-number RPCs keep public invoker wrappers and private definer implementations", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221223000_admission_rpc_private_impl_wrappers.sql"),
+    "utf8"
+  );
+  assert.match(migration, /ALTER FUNCTION public\.schoolflow_get_admission_number_config\(text\) SET SCHEMA private/i);
+  assert.match(migration, /ALTER FUNCTION public\.schoolflow_save_admission_number_config/i);
+  assert.match(migration, /ALTER FUNCTION public\.schoolflow_register_student_with_admission_number/i);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.schoolflow_get_admission_number_config[\s\S]*?SECURITY INVOKER/i);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.schoolflow_save_admission_number_config[\s\S]*?SECURITY INVOKER/i);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.schoolflow_register_student_with_admission_number[\s\S]*?SECURITY INVOKER/i);
+});

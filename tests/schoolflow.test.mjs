@@ -4834,7 +4834,7 @@ test("guardian-assisted activation ignores a non-student session on the shared b
 
 test("students can securely submit written homework and teachers can review the answer", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261221220000_student_homework_text_submissions.sql"),
+    path.resolve("supabase/migrations/20261221215033_student_homework_text_submissions.sql"),
     "utf8"
   );
   const studentJs = fs.readFileSync(path.resolve("src/student.js"), "utf8");

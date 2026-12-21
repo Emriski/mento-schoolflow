@@ -4882,3 +4882,17 @@ test("students may update their own ungraded homework after teacher status-only 
   assert.ok(!updatePolicy.includes("marked_by IS NULL"), "Teacher status marking alone must not lock an ungraded answer");
   assert.ok(updatePolicy.includes("score IS NULL") && updatePolicy.includes("teacher_note IS NULL"));
 });
+
+
+test("teacher academics reads are limited to assigned classes", () => {
+  const api = fs.readFileSync(path.resolve("api/_lib/academics-board.js"), "utf8");
+  const getStart = api.indexOf('if (req.method === "GET")');
+  const postStart = api.indexOf("const action =", getStart);
+  const getBlock = api.slice(getStart, postStart > getStart ? postStart : api.length);
+
+  assert.ok(getBlock.includes("assertClassAccess(classId)"), "A requested class must be authorised");
+  assert.ok(getBlock.includes("teacherClassIds"), "Teacher class access must be derived server-side");
+  assert.ok(getBlock.includes("class_id=in.("), "Teacher queries must be filtered to assigned classes");
+  assert.ok(getBlock.includes("teacherClassIds.includes(item.class_id)"), "Fallback data must use the same class boundary");
+  assert.ok(getBlock.includes("hwIds.has(s.homework_id)"), "Teacher submissions must be limited to homework returned for their assigned classes");
+});

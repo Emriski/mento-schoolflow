@@ -1130,35 +1130,54 @@ export async function handleAcademicsBoardRequest(req, res) {
     if (!check.ok) return sendJson(res, check.status, { error: check.error });
     if (!UUID_RE.test(homeworkId)) return sendJson(res, 400, { error: "Invalid homework ID." });
 
+    const singleEntry = {
+      studentId: body?.studentId,
+      status: body?.status,
+    };
+    if (Object.prototype.hasOwnProperty.call(body || {}, "score")) {
+      singleEntry.score = body.score;
+    }
+    if (Object.prototype.hasOwnProperty.call(body || {}, "teacherNote")) {
+      singleEntry.teacherNote = body.teacherNote;
+    }
+
     const rawEntries =
       action === "bulk_homework_submissions"
-        ? Array.isArray(body?.entries) ? body.entries.slice(0, 150) : []
-        : [
-            {
-              studentId: body?.studentId,
-              status: body?.status,
-              score: body?.score,
-              teacherNote: body?.teacherNote,
-            },
-          ];
+        ? Array.isArray(body?.entries)
+          ? body.entries.slice(0, 150)
+          : Array.isArray(body?.studentIds)
+            ? body.studentIds.slice(0, 150).map((studentId) => ({
+                studentId,
+                status: body?.status,
+              }))
+            : []
+        : [singleEntry];
 
     const now = new Date().toISOString();
     const records = [];
     for (const entry of rawEntries) {
       const studentId = String(entry?.studentId || "").trim();
       if (!UUID_RE.test(studentId)) continue;
-      const numScore = entry?.score === "" || entry?.score === null || entry?.score === undefined ? null : Number(entry.score);
-      records.push({
-        id: crypto.randomUUID(),
+      const record = {
         school_id: actor.schoolId,
         homework_id: homeworkId,
         student_id: studentId,
         status: normalizeHomeworkStatus(entry?.status),
-        score: Number.isFinite(numScore) && numScore >= 0 ? Math.round(numScore * 100) / 100 : null,
-        teacher_note: String(entry?.teacherNote || "").trim().slice(0, 300) || null,
         marked_by: auth.userId,
         updated_at: now,
-      });
+      };
+      if (Object.prototype.hasOwnProperty.call(entry || {}, "score")) {
+        const numScore = entry.score === "" || entry.score === null || entry.score === undefined
+          ? null
+          : Number(entry.score);
+        record.score = Number.isFinite(numScore) && numScore >= 0
+          ? Math.round(numScore * 100) / 100
+          : null;
+      }
+      if (Object.prototype.hasOwnProperty.call(entry || {}, "teacherNote")) {
+        record.teacher_note = String(entry.teacherNote || "").trim().slice(0, 300) || null;
+      }
+      records.push(record);
     }
     if (!records.length) return sendJson(res, 400, { error: "Provide at least one valid student submission status." });
 

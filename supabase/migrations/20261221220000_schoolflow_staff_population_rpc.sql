@@ -3,7 +3,9 @@
 -- Count all active staff roles in the denominator, not only administrators/teachers.
 BEGIN;
 
-CREATE INDEX IF NOT EXISTS idx_school_memberships_active_staff_population
+DROP INDEX IF EXISTS public.idx_school_memberships_active_staff_population;
+
+CREATE INDEX idx_school_memberships_active_staff_population
   ON public.school_memberships (school_id, role_key, user_id)
   WHERE status = 'active'
     AND role_key IN ('admin', 'head_teacher', 'teacher', 'finance', 'staff');

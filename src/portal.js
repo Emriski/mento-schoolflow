@@ -7001,6 +7001,14 @@ async function openStudentProfile(studentId){
  const cl=classes.find(x=>x.id===s.class_id);
  activeProfileStudentId=studentId;studentAttendanceExport=null;
  $('exportStudentAttendanceCsv').disabled=true;
+ $('studentActivationCodePanel')?.classList.add('hidden');
+ const activationBtn=$('issueStudentActivationCodeBtn');
+ if(activationBtn){
+  const eligible=['admin','head_teacher'].includes(profile?.role)&&Boolean(s.student_code)&&s.active!==false&&(s.admission_status||'admitted')==='admitted';
+  activationBtn.classList.toggle('hidden',!eligible);
+  activationBtn.dataset.studentId=s.id;
+  activationBtn.disabled=false;
+ }
  $('studentProfilePanel').classList.remove('hidden');
  $('studentProfileTitle').textContent=s.full_name;
  $('studentProfileSub').textContent=(s.student_code||'No admission number')+' · '+(cl?.name||'Class unavailable')+' · '+((s.admission_status||'admitted')==='pending'?'Pending admission':(s.admission_status||'admitted')==='rejected'?'Admission rejected':s.active?'Active enrollment':'Archived');
@@ -7013,6 +7021,31 @@ async function openStudentProfile(studentId){
  $('studentProfilePanel').scrollIntoView({behavior:'smooth',block:'start'});
  await Promise.allSettled([loadStudentProfileAttendance(studentId),refreshStudentProfileScoreTrend(studentId,s.full_name)]);
 }
+$('issueStudentActivationCodeBtn')?.addEventListener('click',async()=>{
+ const btn=$('issueStudentActivationCodeBtn');
+ const studentId=activeProfileStudentId||btn?.dataset.studentId;
+ if(!studentId||!profile?.school_id)return;
+ btn.disabled=true;
+ try{
+  const {data,error}=await db.functions.invoke('student-create-activation',{body:{school_id:profile.school_id,student_id:studentId,method:'school_managed'}});
+  if(error)throw error;
+  if(!data?.activation_code)throw new Error(data?.error||'Could not issue a student activation code.');
+  $('studentActivationCodeValue').textContent=data.activation_code;
+  $('studentActivationCodeExpiry').textContent='Expires '+new Date(data.expires_at).toLocaleString();
+  $('studentActivationCodePanel').classList.remove('hidden');
+  msg('Student activation code generated. Share it securely with the student or guardian.','success');
+ }catch(error){
+  msg(error?.context?.body?.error||error.message||'Could not issue a student activation code.','error');
+ }finally{
+  btn.disabled=false;
+ }
+});
+$('copyStudentActivationCodeBtn')?.addEventListener('click',async()=>{
+ const value=$('studentActivationCodeValue')?.textContent||'';
+ if(!value)return;
+ try{await navigator.clipboard.writeText(value);msg('Student activation code copied.','success');}
+ catch(_e){msg('Select and copy the activation code manually.','error');}
+});
 $('studentDirectory').addEventListener('click',async e=>{const b=e.target.closest('button[data-student-action]');if(!b)return;const s=students.find(x=>x.id===b.dataset.studentId);if(!s)return;try{if(b.dataset.studentAction==='download_id_pdf'){downloadRosterIdCardsPdfDirect([s],{filenameSlug:(s.full_name||'student')+'-id-card',buttonEl:b});return}if(b.dataset.studentAction==='id_card'){openStudentIdCardModal([s]);return}if(b.dataset.studentAction==='view'){await openStudentProfile(s.id);return}if(b.dataset.studentAction==='toggle'){const next=!s.active;const confirmedToggle=await openConfirmModal({title:next?'Restore student?':'Archive student?',message:(next?'Restore ':'Archive ')+s.full_name+'? '+(next?'The student will appear in active lists again.':'The student will be hidden from active lists, but their attendance history will be preserved.'),confirmLabel:next?'Restore student':'Archive student',danger:!next});if(!confirmedToggle)return;b.disabled=true;const {error}=await db.from('students').update({active:next}).eq('id',s.id);if(error)throw error;await loadStudents();renderClasses();renderRegister();msg('Student '+(next?'restored':'archived')+'. Attendance history was preserved.','success');return}
 if(b.dataset.studentAction==='edit'){const row=b.closest('[data-student-row]');const hasAssignedCode=Boolean(String(s.student_code||'').trim());row.innerHTML='<form data-student-edit="'+esc(s.id)+'" class="grid" style="width:100%"><div class="field"><label>Full name</label><input name="full_name" required maxlength="160" value="'+esc(s.full_name)+'"></div><div class="field"><label>Admission number'+(hasAssignedCode?' (permanent)':' (legacy blank)')+'</label><input name="student_code" maxlength="80" value="'+esc(s.student_code||'')+'"'+(hasAssignedCode?' readonly aria-readonly="true" title="Assigned admission numbers are permanent and cannot be modified"':' placeholder="Leave blank unless assigning manually"')+'></div><div class="field"><label>Class</label><select name="class_id" required>'+classes.map(cl=>'<option value="'+esc(cl.id)+'" '+(cl.id===s.class_id?'selected':'')+'>'+esc(cl.name)+'</option>').join('')+'</select></div><div class="row"><button type="submit">Save changes</button><button type="button" class="secondary" data-student-action="cancel" data-student-id="'+esc(s.id)+'">Cancel</button></div></form>';return}
 if(b.dataset.studentAction==='cancel'){renderStudentDirectory()}

@@ -4801,6 +4801,7 @@ test("staff population migration preserves all staff roles and invoker-only publ
   assert.match(migration, /SELECT private\.schoolflow_get_staff_population\(\)/i);
   assert.match(migration, /'finance'/i);
   assert.match(migration, /'staff'/i);
+  assert.match(migration, /DROP INDEX IF EXISTS public\\.idx_school_memberships_active_staff_population/i);
   assert.doesNotMatch(migration, /SECURITY DEFINER/i);
 });
 

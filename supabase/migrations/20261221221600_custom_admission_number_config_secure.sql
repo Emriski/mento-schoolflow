@@ -295,10 +295,6 @@ BEGIN
     RAISE EXCEPTION 'School subscription access is required.' USING ERRCODE = '42501';
   END IF;
 
-  IF NOT private.schoolflow_current_user_subscription_access_allowed(v_school_id) THEN
-    RAISE EXCEPTION 'School subscription access is required.' USING ERRCODE = '42501';
-  END IF;
-
   v_can_edit := public.schoolflow_can_manage_admission_config(v_school_id, v_uid);
   v_can_view := v_can_edit OR EXISTS (
     SELECT 1 FROM public.profiles p
@@ -417,6 +413,10 @@ DECLARE
 BEGIN
   IF v_uid IS NULL OR v_school_id IS NULL THEN
     RAISE EXCEPTION 'Authentication and active school workspace required.' USING ERRCODE = '42501';
+  END IF;
+
+  IF NOT private.schoolflow_current_user_subscription_access_allowed(v_school_id) THEN
+    RAISE EXCEPTION 'School subscription access is required.' USING ERRCODE = '42501';
   END IF;
 
   IF NOT public.schoolflow_can_manage_admission_config(v_school_id, v_uid) THEN

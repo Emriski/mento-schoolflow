@@ -71,6 +71,7 @@ async function fileExists(p) {
 const bundles = [
   build({ ...commonBuildOptions, entryPoints: ["src/portal.js"], outfile: "dist/assets/portal.js" }),
   build({ ...commonBuildOptions, entryPoints: ["src/parent.js"], outfile: "dist/assets/parent.js" }),
+  build({ ...commonBuildOptions, entryPoints: ["src/student.js"], outfile: "dist/assets/student.js" }),
 ];
 if (await fileExists("src/apply.js")) {
   bundles.push(build({ ...commonBuildOptions, entryPoints: ["src/apply.js"], outfile: "dist/assets/apply.js" }));
@@ -80,7 +81,7 @@ if (await fileExists("src/landing.js")) {
 }
 await Promise.all(bundles);
 
-for (const file of ["index.html", "portal.html", "parent.html", "apply.html", "privacy.html", "terms.html"]) {
+for (const file of ["index.html", "portal.html", "parent.html", "student.html", "apply.html", "privacy.html", "terms.html"]) {
   if (await fileExists(file)) await cp(file, "dist/" + file);
 }
 await cp("src/schoolflow.css", "dist/assets/schoolflow.css");

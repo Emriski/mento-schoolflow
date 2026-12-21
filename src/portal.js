@@ -1116,7 +1116,7 @@ async function loadOverviewAnalytics(){
  const [sessRes,convRes,guardRes,resultsRes,feesRes,staffPopulationRes]=await Promise.allSettled([
   db.from('attendance_sessions').select('id,attendance_date,class_id,status,submitted_at,classes(name)').eq('school_id',activeSchoolId).gte('attendance_date',fromIso).order('attendance_date',{ascending:false}).limit(300),
   db.from('school_conversations').select('id,subject,conversation_type,updated_at').eq('school_id',activeSchoolId).order('updated_at',{ascending:false}).limit(6),
-  canViewGuardians?fetchAllRows(()=>db.from('student_guardians').select('student_id,guardian_user_id,guardian_email').eq('school_id',activeSchoolId).order('student_id')):Promise.resolve({rows:null}),
+  canViewGuardians?fetchAllRows(()=>db.from('student_guardians').select('id,student_id,guardian_user_id,guardian_email,guardian_name,guardian_phone').eq('school_id',activeSchoolId).order('student_id')):Promise.resolve({rows:null}),
   db.from('student_results').select('id,student_id,class_id,subject,academic_year,term,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks,updated_at').eq('school_id',activeSchoolId).order('updated_at',{ascending:false}).limit(1500),
   isAdmin?fetchAllRows(()=>db.from('school_fee_records').select('id,student_id,academic_year,term,amount_due,amount_paid,payment_status,note,updated_at').eq('school_id',activeSchoolId).order('id')):Promise.resolve({rows:null}),
   db.rpc('schoolflow_get_staff_population')

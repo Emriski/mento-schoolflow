@@ -4,6 +4,7 @@ import { createAudioRecorder, attachMicDictationButton, mountGeminiAssistant, se
 import { mountPwaInstallPrompt } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
 import { normalizeStaffPopulation, calculateTeacherSharePercentage } from "./staff-population.js";
+import { countUniqueGuardianContacts, countUniqueLinkedGuardianAccounts } from "./guardian-utils.js";
 import { openConfirmModal, openPromptModal, printHtmlDocument } from "./dialog-helpers.js";
 import {
  DEFAULT_GATE_LATE_CUTOFF,
@@ -1139,8 +1140,8 @@ async function loadOverviewAnalytics(){
  }
  if(canViewGuardians&&guardRes.status==='fulfilled'&&Array.isArray(guardRes.value?.rows)){
   const rows=guardRes.value.rows;
-  overviewState.parentCount=rows.length;
-  overviewState.linkedParentCount=rows.filter(g=>g.guardian_user_id).length;
+  overviewState.parentCount=countUniqueGuardianContacts(rows);
+  overviewState.linkedParentCount=countUniqueLinkedGuardianAccounts(rows);
  }
  if(resultsRes.status==='fulfilled'&&!resultsRes.value.error&&Array.isArray(resultsRes.value.data)){
   overviewState.results=resultsRes.value.data;

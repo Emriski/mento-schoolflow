@@ -11126,13 +11126,18 @@ function renderHomeworkSubmissionsPanel(){
   rowsEl.innerHTML='<p class="muted">No active students in this class yet.</p>';
   return;
  }
- rowsEl.innerHTML='<table class="report-table"><thead><tr><th>Student</th><th>Admission ID</th><th>Status</th><th>Teacher note</th></tr></thead><tbody>'
+ rowsEl.innerHTML='<table class="report-table"><thead><tr><th>Student</th><th>Admission ID</th><th>Student response</th><th>Status</th><th>Submitted at</th><th>Teacher feedback</th></tr></thead><tbody>'
   +classStudents.map(s=>{
    const cur=subMap.get(s.id);
    const status=normalizeHomeworkStatus(cur?.status||'pending');
-   return '<tr><td><strong>'+esc(s.full_name)+'</strong></td><td>'+esc(s.student_code||'—')+'</td><td><select data-hw-sub-student="'+esc(s.id)+'" aria-label="Homework status for '+esc(s.full_name)+'">'
+   const response=String(cur?.submission_text||'').trim();
+   const responseHtml=response
+    ? '<details><summary>View written answer</summary><p style="white-space:pre-wrap;max-width:420px">'+esc(response)+'</p></details>'
+    : '<small class="muted">No written answer</small>';
+   const submittedAt=cur?.submitted_at?new Date(cur.submitted_at).toLocaleString('en-GB'):'—';
+   return '<tr><td><strong>'+esc(s.full_name)+'</strong></td><td>'+esc(s.student_code||'—')+'</td><td>'+responseHtml+'</td><td><select data-hw-sub-student="'+esc(s.id)+'" aria-label="Homework status for '+esc(s.full_name)+'">'
     +['pending','submitted','missing','excused'].map(opt=>'<option value="'+opt+'"'+(status===opt?' selected':'')+'>'+opt[0].toUpperCase()+opt.slice(1)+'</option>').join('')
-    +'</select></td><td><small class="muted">'+esc(cur?.submitted_at?('Updated '+new Date(cur.submitted_at).toLocaleDateString('en-GB')):'Not marked')+'</small></td></tr>';
+    +'</select></td><td><small class="muted">'+esc(submittedAt)+'</small></td><td><small>'+esc(cur?.teacher_note||'—')+'</small></td></tr>';
   }).join('')
   +'</tbody></table>';
 }

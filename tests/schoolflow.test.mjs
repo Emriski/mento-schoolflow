@@ -4958,7 +4958,7 @@ test("parent recipients resolve membership-only school administrators and enforc
   assert.match(migration, /JOIN public\.school_memberships sm/i);
   assert.match(migration, /LEFT JOIN public\.profiles p ON p\.id = sm\.user_id/i);
   assert.match(migration, /JOIN public\.organization_memberships om/i);
-  assert.match(migration, /g\.school_id = st\.school_id/i);
+  assert.match(migration, /(?:g\.school_id = st\.school_id|st\.school_id = g\.school_id)/i);
   assert.match(migration, /SECURITY DEFINER/i);
   assert.match(migration, /SET search_path = ''/i);
 });

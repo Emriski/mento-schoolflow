@@ -241,7 +241,7 @@ async function renderStudentDashboard(context) {
   const homeworkHtml = homework.map((row) => {
     const submission = submissionMap.get(row.id);
     const answer = String(submission?.submission_text || "");
-    const locked = Boolean(submission && (submission.score != null || submission.teacher_note || submission.marked_by));
+    const locked = Boolean(submission && (submission.score != null || submission.teacher_note));
     const state = answer.trim()
       ? "Submitted"
       : submission?.status === "submitted" ? "Marked submitted" : "Not submitted";

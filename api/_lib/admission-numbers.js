@@ -5,7 +5,7 @@
 //   that allocates the next unique admission number for the school and writes to public.students (+ optional guardian).
 //
 // Primary persistence uses PostgreSQL transactional RPCs from migration
-// 20261221221600_custom_admission_number_config_secure.sql. If that migration has not yet been applied on
+// 20261221221942_custom_admission_number_config_secure.sql. If that migration has not yet been applied on
 // the target database (PostgREST PGRST202/PGRST205/404), requests automatically use a per-school
 // serialized async lock backed by real Supabase queries against public.students so concurrency safety,
 // non-reuse, tenant isolation, and idempotency remain intact until the SQL migration is pushed.

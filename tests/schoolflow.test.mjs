@@ -2360,7 +2360,7 @@ test("Custom Admission Number Configuration: formats, validation, reset policies
   assert.ok(portalHtml.includes('id="qaStudentAutoCodePreview"'), "Missing auto preview in #qaStudentForm");
 
   const migrationSql = fs.readFileSync(
-    path.resolve("supabase/migrations/20261221221600_custom_admission_number_config_secure.sql"),
+    path.resolve("supabase/migrations/20261221221942_custom_admission_number_config_secure.sql"),
     "utf8"
   );
   assert.ok(migrationSql.includes("pg_advisory_xact_lock"), "Migration must use advisory transaction lock");
@@ -4983,7 +4983,7 @@ test("fee discount persistence uses a hardened private RPC and school-scoped rea
 
 test("custom admission number storage is durable, atomic, school-scoped, and protected from identity probing", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261221221600_custom_admission_number_config_secure.sql"),
+    path.resolve("supabase/migrations/20261221221942_custom_admission_number_config_secure.sql"),
     "utf8"
   );
   assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_admission_number_configs/i);

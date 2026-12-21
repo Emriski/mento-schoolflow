@@ -1876,15 +1876,18 @@
         <div class="report-kpi">Linked accounts<strong id="parentKpiLinked">0</strong></div>
       </div>
       <div class="sub-section" style="margin-top:0">
-        <h3>Update guardian email, invite, or verify &amp; link</h3>
+        <h3>Manage guardian contacts and invitations</h3>
         <input id="parentLinkGuardianId" type="hidden" value="">
         <div class="grid">
           <div class="field"><label for="parentLinkStudent">Student</label><select id="parentLinkStudent"><option value="">Choose a student</option></select></div>
-          <div class="field"><label for="parentLinkEmail">Verified guardian email</label><input id="parentLinkEmail" type="email" placeholder="parent@example.com" required></div>
+          <div class="field"><label for="parentLinkGuardianName">Guardian name</label><input id="parentLinkGuardianName" type="text" maxlength="120" placeholder="Parent or guardian name"></div>
+          <div class="field"><label for="parentLinkGuardianPhone">Guardian phone</label><input id="parentLinkGuardianPhone" type="tel" maxlength="40" placeholder="Phone number"></div>
+          <div class="field"><label for="parentLinkEmail">Guardian email</label><input id="parentLinkEmail" type="email" placeholder="parent@example.com"></div>
         </div>
-        <p id="parentLinkGuardianMeta" class="muted" style="margin:0 0 10px;font-size:13px">Select a guardian from the list below or choose a student to update their guardian email.</p>
+        <p id="parentLinkGuardianMeta" class="muted" style="margin:0 0 10px;font-size:13px">Select a guardian from the directory to edit that exact record, or choose a student and add another guardian.</p>
         <div class="row-tight" style="flex-wrap:wrap;gap:8px">
-          <button id="saveGuardianEmail" type="button">Save guardian email</button>
+          <button id="addGuardianRecordBtn" type="button">Add another guardian</button>
+          <button id="saveGuardianEmail" type="button" class="secondary">Save guardian email</button>
           <button id="sendParentInviteFromTab" type="button" class="secondary">Send parent invitation</button>
           <button id="linkParentAccount" type="button" class="secondary">Verify &amp; link confirmed account</button>
           <button id="refreshParentLinks" class="secondary" type="button">Refresh list</button>

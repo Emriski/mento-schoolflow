@@ -64,7 +64,7 @@ Deno.serve(async (req: Request) => {
 
   const code = createCode();
   const tokenHash = await hmac("activation|" + code);
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const expiresAt = new Date(Date.now() + 23 * 60 * 60 * 1000 + 59 * 60 * 1000).toISOString();
   const { data: issued, error: issueError } = await admin.rpc("student_activation_issue_code", {
     p_school_id: schoolId,
     p_student_id: studentId,

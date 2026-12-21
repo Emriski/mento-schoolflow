@@ -2944,9 +2944,14 @@ async function loadStudents(){
 }
 
 async function loadStaff(){
- const {data,error}=await db.from('profiles').select('id,full_name,role').eq('school_id',profile.school_id).order('full_name');
- if(error)throw error;
- staff=data||[];
+ const {data:membershipStaff,error:membershipError}=await db.rpc('schoolflow_list_school_staff');
+ if(!membershipError&&Array.isArray(membershipStaff)){
+  staff=membershipStaff;
+ }else{
+  const {data,error}=await db.from('profiles').select('id,full_name,role').eq('school_id',profile.school_id).order('full_name');
+  if(error)throw error;
+  staff=data||[];
+ }
  overviewState.staffPopulation=null;
 }
 

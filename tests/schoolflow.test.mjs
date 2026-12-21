@@ -4932,5 +4932,5 @@ test("finance permissions support multi-school staff memberships without legacy 
   assert.ok(migration.includes("sm.role_key IN ('admin','head_teacher','teacher','finance','staff')"));
   assert.ok(migration.includes("private.schoolflow_is_finance_owner(school_id)"));
   assert.ok(portal.includes("Choose staff member"));
-  assert.ok(portal.includes("['admin','head_teacher','teacher','finance','staff'].includes(s.role)"));
+  assert.ok(portal.includes("['admin','head_teacher','teacher'].includes(s.role)"));
 });

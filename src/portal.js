@@ -3169,7 +3169,7 @@ $('addGuardianRecordBtn')?.addEventListener('click',async()=>{
   const guardianName=String($('parentLinkGuardianName').value||'').trim();
   const guardianPhone=String($('parentLinkGuardianPhone').value||'').trim();
   if(!studentId||!email||!guardianName||!guardianPhone)throw new Error('Choose a student and enter the guardian name, phone and email.');
-  if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email))throw new Error('Enter a valid guardian email address.');
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new Error('Enter a valid guardian email address.');
   const {data,error}=await db.rpc('schoolflow_link_sibling_guardian',{p_student_id:studentId,p_guardian_email:email,p_guardian_name:guardianName,p_guardian_phone:guardianPhone});
   if(error)throw error;
   await loadParentLinks();

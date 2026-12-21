@@ -92,7 +92,7 @@ CREATE POLICY school_social_links_manage_update
     )
   );
 
-REVOKE ALL ON TABLE public.school_social_links FROM PUBLIC, anon;
+REVOKE ALL ON TABLE public.school_social_links FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.school_social_links TO authenticated;
 
 COMMIT;

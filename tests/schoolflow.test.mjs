@@ -5106,7 +5106,7 @@ test("full fee waivers may reduce a fee record balance to zero", () => {
 
 test("admission-number RPCs keep public invoker wrappers and private definer implementations", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261221223000_admission_rpc_private_impl_wrappers.sql"),
+    path.resolve("supabase/migrations/20261221223251_admission_rpc_private_impl_wrappers.sql"),
     "utf8"
   );
   assert.match(migration, /ALTER FUNCTION public\.schoolflow_get_admission_number_config\(text\) SET SCHEMA private/i);

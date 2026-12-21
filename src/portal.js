@@ -594,7 +594,7 @@ function show(view){
   applyStaffFeatureFlags().catch(()=>{});
 }
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','academics','classes','staff','parents','reports','messages','meetings','finance','billing','settings'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));if(typeof loadAbsentAlertState==='function')loadAbsentAlertState().catch(()=>{});}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='meetings'){prepareStaffMeetingForm();loadStaffMeetings().catch(e=>msg(e.message||'Unable to load meetings.','error'));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'&&['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'));if(tab==='settings')loadAdmissionNumberConfig().catch(e=>admCfgStatusMsg(e.message||'Unable to load admission number configuration.','error'))}
+function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','academics','classes','staff','parents','reports','messages','meetings','finance','billing','settings'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));if(typeof loadAbsentAlertState==='function')loadAbsentAlertState().catch(()=>{});}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='meetings'){prepareStaffMeetingForm();loadStaffMeetings().catch(e=>msg(e.message||'Unable to load meetings.','error'));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'&&['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'));if(tab==='settings'){loadAdmissionNumberConfig().catch(e=>admCfgStatusMsg(e.message||'Unable to load admission number configuration.','error'));loadStudentLoginCode().catch(()=>{});}}
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
 
 let staffActiveConversation=null,staffActiveConversationMeta=null,staffChatChannel=null,staffPendingMessageId=null,staffChatComposeMode='staff';
@@ -13102,6 +13102,22 @@ function populateAdmissionNumberSettingsUi(data){
  updateAdmissionNumberLivePreview();
 }
 
+async function loadStudentLoginCode(){
+ const card=$('studentLoginCodeCard');
+ const input=$('studentLoginCodeInput');
+ const status=$('studentLoginCodeStatus');
+ if(!card||!input||!profile?.school_id||!['admin','head_teacher'].includes(profile.role))return;
+ try{
+  const {data,error}=await db.from('schools').select('student_login_code').eq('id',profile.school_id).single();
+  if(error)throw error;
+  input.value=data?.student_login_code||'';
+  card.classList.toggle('hidden',!input.value);
+  if(status)status.textContent=input.value?'Give this code to students for the Student Portal sign-in page.':'No student login code has been generated for this school yet.';
+ }catch(error){
+  card.classList.add('hidden');
+  if(status)status.textContent='Student login code is available in the staging version while this feature is being prepared for release.';
+ }
+}
 async function loadAdmissionNumberConfig({silent=false}={}){
  if(!profile||!['admin','head_teacher'].includes(profile.role)){
   syncAutoAdmissionPreviews();
@@ -13114,6 +13130,18 @@ async function loadAdmissionNumberConfig({silent=false}={}){
  return data;
 }
 
+$('refreshStudentLoginCodeBtn')?.addEventListener('click',()=>loadStudentLoginCode().catch(()=>{}));
+$('copyStudentLoginCodeBtn')?.addEventListener('click',async()=>{
+ const value=$('studentLoginCodeInput')?.value||'';
+ if(!value)return;
+ try{
+  await navigator.clipboard.writeText(value);
+  if($('studentLoginCodeStatus'))$('studentLoginCodeStatus').textContent='School login code copied.';
+ }catch(_e){
+  $('studentLoginCodeInput')?.select();
+  if($('studentLoginCodeStatus'))$('studentLoginCodeStatus').textContent='Select and copy the code manually.';
+ }
+});
 $('admissionNumberConfigForm')?.addEventListener('input',e=>{
  if(e.target?.id==='admCfgPrefix'){
   const cleaned=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,12);

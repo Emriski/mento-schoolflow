@@ -4851,3 +4851,32 @@ test("students can securely submit written homework and teachers can review the 
   assert.match(portalJs, /View written answer/);
   assert.match(portalJs, /cur\?\.teacher_note/);
 });
+
+
+test("teacher homework status updates include class scope, support bulk entries, and preserve grades", () => {
+  const api = fs.readFileSync(path.resolve("api/_lib/academics-board.js"), "utf8");
+  const portal = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const start = api.indexOf('if (action === "save_homework_submission" || action === "bulk_homework_submissions")');
+  const end = api.indexOf('return sendJson(res, 400, { error: "Unsupported academics board action." });', start);
+  const block = api.slice(start, end);
+
+  assert.ok(block.includes("Array.isArray(body?.studentIds)"), "Bulk status updates must accept the portal's studentIds payload");
+  assert.ok(block.includes('Object.prototype.hasOwnProperty.call(entry || {}, "score")'), "Status-only updates must not overwrite scores");
+  assert.ok(block.includes('Object.prototype.hasOwnProperty.call(entry || {}, "teacherNote")'), "Status-only updates must not overwrite teacher feedback");
+  assert.ok(!block.includes("id: crypto.randomUUID()"), "Upserts must preserve the existing submission ID");
+  assert.ok(portal.includes("classId:hw.class_id"), "Teacher status changes must include the homework class ID");
+  assert.ok(portal.includes("entries:classStudents.map(s=>({studentId:s.id,status:'submitted'}))"), "Bulk submission requests must send entries in the API's expected shape");
+});
+
+
+test("students may update their own ungraded homework after teacher status-only changes", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221215213_allow_student_homework_submission_after_status_marking.sql"),
+    "utf8"
+  );
+  const updateStart = migration.indexOf("CREATE POLICY students_update_own_unmarked_homework");
+  assert.ok(updateStart >= 0);
+  const updatePolicy = migration.slice(updateStart);
+  assert.ok(!updatePolicy.includes("marked_by IS NULL"), "Teacher status marking alone must not lock an ungraded answer");
+  assert.ok(updatePolicy.includes("score IS NULL") && updatePolicy.includes("teacher_note IS NULL"));
+});

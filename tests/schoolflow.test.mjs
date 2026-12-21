@@ -4798,7 +4798,7 @@ test("staff population migration preserves all staff roles and invoker-only publ
     "utf8"
   );
   assert.match(migration, /SECURITY INVOKER/i);
-  assert.match(migration, /SELECT private\\.schoolflow_get_staff_population\\(\\)/i);
+  assert.match(migration, /SELECT private\.schoolflow_get_staff_population\(\)/i);
   assert.match(migration, /'finance'/i);
   assert.match(migration, /'staff'/i);
   assert.doesNotMatch(migration, /SECURITY DEFINER/i);
@@ -4810,10 +4810,10 @@ test("multi-school admission and student lookup migration scopes access to the a
     path.resolve("supabase/migrations/20261221230000_harden_multischool_admission_and_student_lookup.sql"),
     "utf8"
   );
-  assert.match(migration, /public\\.schoolflow_my_school_id\\(\\)/i);
-  assert.match(migration, /private\\.schoolflow_has_school_role/i);
-  assert.match(migration, /s\\.school_id = v_school_id/i);
-  assert.match(migration, /p\\.school_id = v_school_id/i);
+  assert.match(migration, /public\.schoolflow_my_school_id\(\)/i);
+  assert.match(migration, /private\.schoolflow_has_school_role/i);
+  assert.match(migration, /s\.school_id = v_school_id/i);
+  assert.match(migration, /p\.school_id = v_school_id/i);
   assert.match(migration, /schoolflow_current_user_subscription_access_allowed/i);
-  assert.match(migration, /p\\.role = 'admin'/i);
+  assert.match(migration, /p\.role = 'admin'/i);
 });

@@ -4962,3 +4962,19 @@ test("parent recipients resolve membership-only school administrators and enforc
   assert.match(migration, /SECURITY DEFINER/i);
   assert.match(migration, /SET search_path = ''/i);
 });
+
+
+test("fee discount persistence uses a hardened private RPC and school-scoped read access", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261221221200_fee_discounts_audited_rpc.sql"),
+    "utf8"
+  );
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS public\\.school_fee_discounts/i);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION private\\.schoolflow_apply_fee_discount_impl/i);
+  assert.match(migration, /SECURITY DEFINER\\s+SET search_path = ''/i);
+  assert.match(migration, /private\\.schoolflow_has_school_role/i);
+  assert.match(migration, /public\\.school_finance_permissions/i);
+  assert.match(migration, /public\\.schoolflow_parent_linked_student/i);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\\.schoolflow_apply_fee_discount/i);
+  assert.match(migration, /SECURITY INVOKER/i);
+});

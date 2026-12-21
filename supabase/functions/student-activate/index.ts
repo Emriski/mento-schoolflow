@@ -122,13 +122,29 @@ Deno.serve(async (req: Request) => {
     }
     userId = currentUserId;
     loginAlias = account.login_alias;
-  } else {
-    if (claim.existing_user_id) {
-      await release(codeId, claimToken);
-      await record(identifier, ip, false);
-      return json(409, { error: "This student already has an account. Sign in with the existing student account before linking another school." });
+  } else if (claim.existing_user_id) {
+    userId = String(claim.existing_user_id);
+    loginAlias = String(claim.existing_login_alias ?? "");
+    if (!loginAlias) {
+      const { data: account, error: accountError } = await admin.rpc("student_auth_get_account", {
+        p_user_id: userId,
+      });
+      if (accountError || !account?.login_alias) {
+        await release(codeId, claimToken);
+        await record(identifier, ip, false);
+        return json(409, { error: "This student account needs school support before it can be recovered." });
+      }
+      loginAlias = account.login_alias;
     }
 
+    const { error: resetError } = await admin.auth.admin.updateUserById(userId, { password });
+    if (resetError) {
+      console.error("Could not reset student password", resetError);
+      await release(codeId, claimToken);
+      await record(identifier, ip, false);
+      return json(500, { error: "Could not recover this student account. Request a new code or contact the school." });
+    }
+  } else {
     loginAlias = "sf-" + crypto.randomUUID() + "@students.schoolflow.invalid";
     const { data: created, error: createError } = await admin.auth.admin.createUser({
       email: loginAlias,
@@ -167,7 +183,7 @@ Deno.serve(async (req: Request) => {
 
   await record(identifier, ip, true);
 
-  if (!createdAuthUser) {
+  if (currentUserId) {
     return json(200, { activated: true, linked_existing_account: true, student: completed });
   }
 

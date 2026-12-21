@@ -3,6 +3,7 @@ import { schoolFlowSupabaseClientOptions } from "./supabase-preview-guard.js";
 import { createAudioRecorder, attachMicDictationButton, mountGeminiAssistant, setAiAuthTokenProvider, fetchFeatureFlags } from "./ai-helpers.js";
 import { mountPwaInstallPrompt } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
+import { normalizeStaffPopulation, calculateTeacherSharePercentage } from "./staff-population.js";
 import { openConfirmModal, openPromptModal, printHtmlDocument } from "./dialog-helpers.js";
 import {
  DEFAULT_GATE_LATE_CUTOFF,
@@ -792,6 +793,7 @@ const overviewState={
  feeRecords:[],
  feeYear:'',
  conversations:[],
+ staffPopulation:null,
  parentCount:null,
  linkedParentCount:null,
  periodDays:14,
@@ -849,6 +851,7 @@ function resetWorkspaceState(){
  overviewState.feeRecords=[];
  overviewState.feeYear='';
  overviewState.conversations=[];
+ overviewState.staffPopulation=null;
  overviewState.parentCount=null;
  overviewState.linkedParentCount=null;
  overviewState.perfClassId='';
@@ -1106,12 +1109,13 @@ async function loadOverviewAnalytics(){
  const canViewGuardians=['admin','head_teacher'].includes(profile.role);
  const isAdmin=profile.role==='admin';
 
- const [sessRes,convRes,guardRes,resultsRes,feesRes]=await Promise.allSettled([
+ const [sessRes,convRes,guardRes,resultsRes,feesRes,staffPopulationRes]=await Promise.allSettled([
   db.from('attendance_sessions').select('id,attendance_date,class_id,status,submitted_at,classes(name)').eq('school_id',activeSchoolId).gte('attendance_date',fromIso).order('attendance_date',{ascending:false}).limit(300),
   db.from('school_conversations').select('id,subject,conversation_type,updated_at').eq('school_id',activeSchoolId).order('updated_at',{ascending:false}).limit(6),
   canViewGuardians?fetchAllRows(()=>db.from('student_guardians').select('student_id,guardian_user_id,guardian_email').eq('school_id',activeSchoolId).order('student_id')):Promise.resolve({rows:null}),
   db.from('student_results').select('id,student_id,class_id,subject,academic_year,term,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks,updated_at').eq('school_id',activeSchoolId).order('updated_at',{ascending:false}).limit(1500),
-  isAdmin?fetchAllRows(()=>db.from('school_fee_records').select('id,student_id,academic_year,term,amount_due,amount_paid,payment_status,note,updated_at').eq('school_id',activeSchoolId).order('id')):Promise.resolve({rows:null})
+  isAdmin?fetchAllRows(()=>db.from('school_fee_records').select('id,student_id,academic_year,term,amount_due,amount_paid,payment_status,note,updated_at').eq('school_id',activeSchoolId).order('id')):Promise.resolve({rows:null}),
+  db.rpc('schoolflow_get_staff_population')
  ]);
 
  if(!profile||profile.school_id!==activeSchoolId)return;
@@ -1138,6 +1142,9 @@ async function loadOverviewAnalytics(){
  if(resultsRes.status==='fulfilled'&&!resultsRes.value.error&&Array.isArray(resultsRes.value.data)){
   overviewState.results=resultsRes.value.data;
  }
+ overviewState.staffPopulation=staffPopulationRes.status==='fulfilled'&&!staffPopulationRes.value.error
+  ?normalizeStaffPopulation(staffPopulationRes.value.data,staff)
+  :normalizeStaffPopulation(null,staff);
  if(isAdmin&&feesRes.status==='fulfilled'&&Array.isArray(feesRes.value?.rows)){
   overviewState.feeRecords=feesRes.value.rows;
   overviewState.feeYear='all';
@@ -1445,7 +1452,9 @@ function renderWorkspaceOverview(){
  const activeStudents=students.filter(s=>s.active!==false&&(s.admission_status||'admitted')==='admitted');
  const pendingAdmissions=students.filter(s=>(s.admission_status||'admitted')==='pending').length;
  const archivedStudents=students.filter(s=>s.active===false&&(s.admission_status||'admitted')==='admitted').length;
- const teacherCount=staff.filter(s=>s.role==='teacher').length;
+ const staffPopulation=overviewState.staffPopulation||normalizeStaffPopulation(null,staff);
+ const teacherCount=staffPopulation.totalTeachers;
+ const staffCount=staffPopulation.totalStaff;
  const isTeacher=profile?.role==='teacher',isAdmin=profile?.role==='admin';
  const assignedClass=classes.find(c=>c.teacher_id===user?.id);
  const classStudents=assignedClass?activeStudents.filter(s=>s.class_id===assignedClass.id):[];
@@ -1539,8 +1548,8 @@ function renderWorkspaceOverview(){
  }
 
  // Real staff & teacher ratio
- const teacherSharePct=staff.length>0?Math.round((teacherCount/staff.length)*100):0;
- const ratioText=teacherCount>0&&activeStudents.length>0?('1:'+Math.max(1,Math.round(activeStudents.length/teacherCount))+' ratio · '+staff.length+' staff'):(staff.length+' staff profiles');
+ const teacherSharePct=calculateTeacherSharePercentage(staffPopulation);
+ const ratioText=teacherCount>0&&activeStudents.length>0?('1:'+Math.max(1,Math.round(activeStudents.length/teacherCount))+' ratio · '+staffCount+' staff members'):(staffCount+' staff members');
 
  // Term-scoped real Fees Collection KPI (Admin), with all-term fallback so saved records are never hidden
  const allOverviewFees=getAllOverviewFeeRecords();
@@ -1572,13 +1581,13 @@ function renderWorkspaceOverview(){
 
  const kpis=isTeacher?[
   {label:'My Students',value:classStudents.length,note:assignedClass?assignedClass.name+' roster':'No class assigned',tip:'Active admitted students currently assigned to your homeroom class.',tone:'kpi-solid-blue',icon:icons.students,trend:classStudents.length>0?'up':'neutral',visual:activeStudents.length>0?renderKpiProgressHtml((classStudents.length/activeStudents.length)*100,'blue'):''},
-  {label:'Total Teachers',value:teacherCount,note:staff.length+' staff profiles',tip:'Teaching staff with active SchoolFlow profiles in your school.',tone:'kpi-solid-green',icon:icons.teachers,trend:'neutral',visual:staff.length>0?renderKpiProgressHtml(teacherSharePct,'green'):''},
+  {label:'Total Teachers',value:teacherCount,note:staffCount+' active staff members',tip:'Active teaching staff and other staff memberships in your school.',tone:'kpi-solid-green',icon:icons.teachers,trend:'neutral',visual:staffCount>0?renderKpiProgressHtml(teacherSharePct,'green'):''},
   {label:'Attendance Today',value:todayRate,note:todayNote,tip:'Calculated as (Present + Late) ÷ Total students marked today. Target benchmark: ≥90%.',tone:'kpi-solid-royal',icon:icons.attendance,trend:todayTrend,visual:attSparkValues.length>=2?renderKpiSparklineHtml(attSparkValues,'#2563EB'):''},
   {label:'Assigned Class',value:assignedClass?.name||'Unassigned',note:'Active teaching class',tip:'Your primary class for daily attendance, results entry, timetable, and homework.',tone:'kpi-solid-emerald',icon:icons.classes,trend:assignedClass?'up':'neutral',visual:''},
   {label:'Accessible Classes',value:classes.length,note:'Classes in scope',tip:'Classes visible to your staff account based on your role permissions.',tone:'kpi-solid-purple',icon:icons.reports,trend:'neutral',visual:''}
  ]:[
   {label:'Total Students',value:displayedStudentCount,note:studentNote,tip:'Active admitted students across all classes. Pending admissions enter once approved.',tone:'kpi-solid-blue',icon:icons.students,trend:newStudents30d>0?'up':'neutral',visual:studentHasGrowth?renderKpiSparklineHtml(studentMonthBuckets,'#2563EB'):(displayedStudentCount>0?renderKpiProgressHtml(Math.round((activeStudents.length/Math.max(1,students.length))*100),'blue'):'')},
-  {label:'Total Teachers',value:teacherCount,note:ratioText,tip:'Active teachers and student-to-teacher ratio. Invited teachers always use SchoolFlow free.',tone:'kpi-solid-green',icon:icons.teachers,trend:'neutral',visual:staff.length>0?renderKpiProgressHtml(teacherSharePct,'green'):''},
+  {label:'Total Teachers',value:teacherCount,note:ratioText,tip:'Active teachers and student-to-teacher ratio. Invited teachers always use SchoolFlow free.',tone:'kpi-solid-green',icon:icons.teachers,trend:'neutral',visual:staffCount>0?renderKpiProgressHtml(teacherSharePct,'green'):''},
   {label:'Attendance Today',value:todayRate,note:todayNote,tip:'Calculated as (Present + Late) ÷ Total students marked today, compared against your period average (target ≥90%).',tone:'kpi-solid-royal',icon:icons.attendance,trend:todayTrend,visual:attSparkValues.length>=2?renderKpiSparklineHtml(attSparkValues,'#2563EB'):''},
   isAdmin
    ? {label:'Fees Collection',value:money(kpiFeeSummary.collected),note:feeNote,tip:'Total Naira collected divided by total fees billed for the selected term or academic year.',tone:'kpi-solid-emerald',icon:icons.fees,trend:kpiFeeSummary.collected>0?'up':'neutral',visual:kpiFeeSummary.expected>0?renderKpiProgressHtml(kpiFeeSummary.collectionPct,'emerald'):''}
@@ -2933,6 +2942,7 @@ async function loadStaff(){
  const {data,error}=await db.from('profiles').select('id,full_name,role').eq('school_id',profile.school_id).order('full_name');
  if(error)throw error;
  staff=data||[];
+ overviewState.staffPopulation=null;
 }
 
 async function loadGuardians(){

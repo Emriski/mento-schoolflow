@@ -572,6 +572,7 @@ function show(view){
  $('topSearchWrap')?.classList.toggle('hidden',!inApp);
  $('quickAddBtn')?.classList.toggle('hidden',!inApp);
  $('schoolBrandBtn')?.classList.toggle('hidden',!(inApp&&['admin','head_teacher'].includes(profile?.role)));
+ $('schoolSocialLinksBtn')?.classList.toggle('hidden',!(inApp&&['admin','head_teacher'].includes(profile?.role)));
  $('sessionDebugBtn')?.classList.toggle('hidden',!(signedIn&&(Boolean(billingState?.isPlatformOwner)||hasDebugQueryFlag())));
  $('topNotificationsBtn')?.classList.toggle('hidden',!inApp);
  $('topMessagesBtn')?.classList.toggle('hidden',!inApp);
@@ -786,6 +787,7 @@ $('staffConversationList').addEventListener('click',e=>{const b=e.target.closest
 $('staffSendMessage').addEventListener('click',sendStaffMessage);
 $('staffChatBody').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendStaffMessage()}});
 
+let schoolSocialLinks=[];
 const overviewState={
  sessions:[],
  records:[],
@@ -852,6 +854,7 @@ function resetWorkspaceState(){
  overviewState.feeYear='';
  overviewState.conversations=[];
  overviewState.staffPopulation=null;
+ schoolSocialLinks=[];
  overviewState.parentCount=null;
  overviewState.linkedParentCount=null;
  overviewState.perfClassId='';
@@ -2667,6 +2670,7 @@ async function loadWorkspace(){
  $('demoWorkspaceBadge')?.classList.toggle('hidden',!Boolean(school?.is_demo));
  const canManageLeadership=['admin','head_teacher'].includes(profile.role);
  $('schoolBrandBtn')?.classList.toggle('hidden',!canManageLeadership);
+ $('schoolSocialLinksBtn')?.classList.toggle('hidden',!canManageLeadership);
  loadAndApplySchoolBrandLogo().catch(()=>{});
  document.querySelector('[data-tab="admissions"]').classList.toggle('hidden',!canManageLeadership);
  document.querySelector('[data-tab="intake"]').classList.toggle('hidden',profile.role!=='teacher');
@@ -8816,6 +8820,65 @@ function closeSchoolBrandModal(){
  $('schoolBrandBackdrop')?.classList.add('hidden');
  $('schoolBrandBackdrop')?.setAttribute('aria-hidden','true');
 }
+
+function schoolSocialLinksStatus(text,type='info'){
+ const el=$('schoolSocialLinksStatus');if(!el)return;
+ el.textContent=text||'';el.className='message'+(text?' '+type:' hidden');
+}
+function normalizeSchoolSocialUrl(value){
+ try{const url=new URL(String(value||'').trim());if(url.protocol!=='https:'||!url.hostname||url.username||url.password)return '';return url.toString();}
+ catch(_error){return '';}
+}
+function schoolSocialPlatformLabel(platform){
+ return ({facebook:'Facebook',instagram:'Instagram',youtube:'YouTube',tiktok:'TikTok',x:'X',linkedin:'LinkedIn',whatsapp:'WhatsApp',website:'School website',custom:'Other link'})[platform]||'School link';
+}
+function renderSchoolSocialLinksAdmin(){
+ const host=$('schoolSocialLinksList');if(!host)return;
+ if(!schoolSocialLinks.length){host.innerHTML='<p class="muted" style="margin:4px 0">No social links added yet. Add your school\'s official pages above.</p>';return;}
+ host.innerHTML='<div style="display:flex;flex-direction:column;gap:9px">'+schoolSocialLinks.map(link=>{
+  const label=link.display_name||schoolSocialPlatformLabel(link.platform),active=link.is_active!==false;
+  return '<article class="overview-block" style="padding:12px 14px;margin:0;display:flex;align-items:center;justify-content:space-between;gap:12px"><div style="min-width:0"><strong style="display:block">'+esc(label)+'</strong><small class="muted">'+esc(schoolSocialPlatformLabel(link.platform))+' · '+(active?'Visible to portal users':'Hidden from portal users')+'</small><a href="'+esc(link.url)+'" target="_blank" rel="noopener noreferrer" style="display:block;overflow-wrap:anywhere;font-size:12px;margin-top:3px">'+esc(link.url)+'</a></div><button type="button" class="secondary btn-sm" data-toggle-school-social="'+esc(link.id)+'" data-next-active="'+String(!active)+'">'+(active?'Hide':'Show')+'</button></article>';
+ }).join('')+'</div>';
+}
+async function loadSchoolSocialLinks(){
+ if(!profile?.school_id)return;
+ const {data,error}=await db.from('school_social_links').select('id,school_id,platform,url,display_name,is_active,display_order,created_at').eq('school_id',profile.school_id).order('display_order',{ascending:true}).order('created_at',{ascending:true});
+ if(error)throw error;schoolSocialLinks=data||[];renderSchoolSocialLinksAdmin();
+}
+async function openSchoolSocialLinksModal(){
+ closeTopUserMenu();schoolSocialLinksStatus('');
+ $('schoolSocialLinksBackdrop')?.classList.remove('hidden');$('schoolSocialLinksBackdrop')?.setAttribute('aria-hidden','false');
+ try{await loadSchoolSocialLinks();}catch(error){schoolSocialLinksStatus(error.message||'Could not load school social links.','error');}
+}
+function closeSchoolSocialLinksModal(){
+ $('schoolSocialLinksBackdrop')?.classList.add('hidden');$('schoolSocialLinksBackdrop')?.setAttribute('aria-hidden','true');
+}
+$('schoolSocialLinksBtn')?.addEventListener('click',openSchoolSocialLinksModal);
+$('closeSchoolSocialLinksBtn')?.addEventListener('click',closeSchoolSocialLinksModal);
+document.querySelectorAll('[data-school-social-close]').forEach(el=>el.addEventListener('click',closeSchoolSocialLinksModal));
+$('schoolSocialLinksBackdrop')?.addEventListener('click',e=>{if(e.target===$('schoolSocialLinksBackdrop'))closeSchoolSocialLinksModal()});
+$('schoolSocialLinkForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();const button=$('schoolSocialSaveBtn');button.disabled=true;
+ try{
+  const url=normalizeSchoolSocialUrl($('schoolSocialUrl')?.value);if(!url)throw new Error('Enter a valid HTTPS page URL.');
+  const payload={school_id:profile.school_id,platform:$('schoolSocialPlatform').value,url,display_name:$('schoolSocialDisplayName').value.trim()||null,is_active:true,display_order:schoolSocialLinks.length,updated_at:new Date().toISOString()};
+  const {error}=await db.from('school_social_links').insert(payload);
+  if(error){if(error.code==='23505')throw new Error('That URL has already been added for this school.');throw error;}
+  $('schoolSocialUrl').value='';$('schoolSocialDisplayName').value='';await loadSchoolSocialLinks();
+  schoolSocialLinksStatus('School link added. It is now visible in the Parent Portal.','success');
+ }catch(error){schoolSocialLinksStatus(error.message||'Could not add the school link.','error');}
+ finally{button.disabled=false;}
+});
+$('schoolSocialLinksList')?.addEventListener('click',async e=>{
+ const button=e.target.closest('[data-toggle-school-social]');if(!button)return;button.disabled=true;
+ try{
+  const nextActive=button.dataset.nextActive==='true';
+  const {error}=await db.from('school_social_links').update({is_active:nextActive,updated_at:new Date().toISOString()}).eq('id',button.dataset.toggleSchoolSocial).eq('school_id',profile.school_id);
+  if(error)throw error;await loadSchoolSocialLinks();
+  schoolSocialLinksStatus(nextActive?'School link is visible to portal users.':'School link hidden from portal users.','success');
+ }catch(error){schoolSocialLinksStatus(error.message||'Could not update the school link.','error');}
+ finally{button.disabled=false;}
+});
 $('schoolBrandBtn')?.addEventListener('click',openSchoolBrandModal);
 $('closeSchoolBrandBtn')?.addEventListener('click',closeSchoolBrandModal);
 document.querySelectorAll('[data-school-brand-close]').forEach(el=>el.addEventListener('click',closeSchoolBrandModal));
@@ -8842,6 +8905,7 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape'){
   if(!$('expenseReceiptBackdrop')?.classList.contains('hidden')){e.preventDefault();closeExpenseReceiptModal();}
   else if(!$('schoolBrandBackdrop')?.classList.contains('hidden')){e.preventDefault();closeSchoolBrandModal();}
+  else if(!$('schoolSocialLinksBackdrop')?.classList.contains('hidden')){e.preventDefault();closeSchoolSocialLinksModal();}
   else if(!$('editClassBackdrop')?.classList.contains('hidden')){e.preventDefault();closeEditClassModal();}
   else if(!$('deleteClassBackdrop')?.classList.contains('hidden')){e.preventDefault();closeDeleteClassModal();}
  }

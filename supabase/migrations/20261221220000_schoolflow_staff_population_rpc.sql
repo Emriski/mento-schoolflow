@@ -1,5 +1,5 @@
 -- Keep the exposed staff-population RPC as SECURITY INVOKER.
--- The private SECURITY DEFINER helper owns the aggregate query and role checks.
+-- The private helper owns the aggregate query and role checks.
 -- Count all active staff roles in the denominator, not only administrators/teachers.
 BEGIN;
 

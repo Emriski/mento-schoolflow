@@ -74,7 +74,7 @@ Deno.serve(async (req: Request) => {
     }
   }
 
-  if (!schoolCode || !admissionNumber || !/^\\d{8}$/.test(activationCode) || password.length > 128 || (!currentUserId && password.length < 8)) {
+  if (!schoolCode || !admissionNumber || !/^\d{8}$/.test(activationCode) || password.length > 128 || (!currentUserId && password.length < 8)) {
     return json(400, { error: currentUserId
       ? "Enter a valid school code, admission number and 8-digit activation code."
       : "Enter a valid school code, admission number, 8-digit activation code and password of at least 8 characters." });

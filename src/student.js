@@ -190,7 +190,7 @@ async function renderStudentDashboard(context) {
       .eq("school_id", schoolId).eq("class_id", classId).order("day_of_week").order("start_time"),
     db.from("class_homework").select("id,title,subject,instructions,due_date,created_at")
       .eq("school_id", schoolId).eq("class_id", classId).order("due_date", { ascending: true }).limit(8),
-    db.from("homework_submissions").select("homework_id,status,score,teacher_note,updated_at")
+    db.from("homework_submissions").select("id,homework_id,status,score,teacher_note,updated_at,submission_text,submitted_at,marked_by")
       .eq("school_id", schoolId).eq("student_id", studentId),
     db.from("student_results").select("id,academic_year,term,subject,total_score,total_max,percentage,grade,remarks,created_at")
       .eq("school_id", schoolId).eq("student_id", studentId).order("created_at", { ascending: false }).limit(8),
@@ -240,11 +240,29 @@ async function renderStudentDashboard(context) {
   const submissionMap = new Map(submissions.map((row) => [row.homework_id, row]));
   const homeworkHtml = homework.map((row) => {
     const submission = submissionMap.get(row.id);
-    const state = submission ? (submission.score !== null ? "Marked" : "Submitted") : "Not submitted";
+    const answer = String(submission?.submission_text || "");
+    const locked = Boolean(submission && (submission.score != null || submission.teacher_note || submission.marked_by));
+    const state = answer.trim()
+      ? "Submitted"
+      : submission?.status === "submitted" ? "Marked submitted" : "Not submitted";
+    const answerForm = locked
+      ? (answer.trim()
+          ? "<small>Your answer has been received and marked by your teacher.</small>"
+          : "<small>Your teacher has already marked this homework.</small>")
+      : '<form class="student-homework-submit" data-homework-submit="' + escapeHtml(row.id) +
+        '" data-submission-id="' + escapeHtml(submission?.id || "") + '">' +
+        '<label class="student-muted" for="homework-response-' + escapeHtml(row.id) + '">Your written answer</label>' +
+        '<textarea id="homework-response-' + escapeHtml(row.id) + '" name="response" maxlength="20000" required rows="4" ' +
+        'style="display:block;width:100%;min-height:110px;margin:8px 0;padding:10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit;resize:vertical">' +
+        escapeHtml(answer) + '</textarea>' +
+        '<button type="submit" style="padding:9px 14px;border:0;border-radius:8px;cursor:pointer">' +
+        (answer.trim() ? "Update answer" : "Submit answer") + '</button></form>';
     return '<div class="student-list-item"><strong>' + escapeHtml(row.title) + "</strong><small>" +
       escapeHtml(row.subject || "Subject") + " · Due " + escapeHtml(fmtDate(row.due_date)) +
       (row.instructions ? "<br>" + escapeHtml(row.instructions) : "") +
       "</small><span class='student-pill'>" + escapeHtml(state) + "</span>" +
+      (submission?.submitted_at ? "<small>Submitted: " + escapeHtml(fmtDate(submission.submitted_at)) + "</small>" : "") +
+      answerForm +
       (submission?.teacher_note ? "<small>Teacher feedback: " + escapeHtml(submission.teacher_note) + "</small>" : "") +
       "</div>";
   }).join("");
@@ -400,6 +418,54 @@ async function handleActivation(event) {
     setBusy(button, false);
   }
 }
+
+$("studentHomeworkList")?.addEventListener("submit", async (event) => {
+  const form = event.target.closest("form[data-homework-submit]");
+  if (!form) return;
+  event.preventDefault();
+
+  const textarea = form.querySelector('textarea[name="response"]');
+  const answer = String(textarea?.value || "").trim();
+  if (!answer) {
+    showMessage("studentDashboardMessage", "Write your answer before submitting.", "error");
+    return;
+  }
+  if (answer.length > 20000) {
+    showMessage("studentDashboardMessage", "Your answer is too long. Keep it under 20,000 characters.", "error");
+    return;
+  }
+
+  const schoolId = activeContext?.link?.school_id;
+  const studentId = activeContext?.student?.id;
+  const homeworkId = form.dataset.homeworkSubmit;
+  if (!schoolId || !studentId || !homeworkId) {
+    showMessage("studentDashboardMessage", "Your student session could not be verified. Sign in again.", "error");
+    return;
+  }
+
+  const button = form.querySelector('button[type="submit"]');
+  if (button) setBusy(button, true, "Submitting…");
+  try {
+    const payload = { status: "submitted", submission_text: answer };
+    const request = form.dataset.submissionId
+      ? db.from("homework_submissions").update(payload)
+          .eq("id", form.dataset.submissionId).eq("school_id", schoolId).eq("student_id", studentId)
+      : db.from("homework_submissions").insert({
+          ...payload,
+          school_id: schoolId,
+          homework_id: homeworkId,
+          student_id: studentId,
+        });
+    const { error } = await request;
+    if (error) throw error;
+    await renderStudentDashboard(activeContext);
+    showMessage("studentDashboardMessage", "Your written answer has been submitted.", "success");
+  } catch (error) {
+    showMessage("studentDashboardMessage", error.message || "Your answer could not be submitted. Please try again.", "error");
+  } finally {
+    if (button) setBusy(button, false);
+  }
+});
 
 async function boot() {
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {

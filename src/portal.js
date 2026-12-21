@@ -2748,8 +2748,10 @@ function renderClassDuplicateBanner(){
  const totalExtra=classDuplicateGroups.reduce((sum,g)=>sum+g.duplicates.length,0);
  const sampleNames=classDuplicateGroups.slice(0,4).map(g=>g.keep.name+' ('+g.duplicates.map(d=>d.name).join(', ')+')').join(' · ');
  if($('classDuplicateBannerText')){
-  $('classDuplicateBannerText').textContent=totalExtra+' duplicate class record'+(totalExtra===1?'':'s')+' detected ('+sampleNames+(classDuplicateGroups.length>4?'…':'')+') and hidden from dropdowns. Click to merge them permanently.';
+  $('classDuplicateBannerText').textContent=totalExtra+' possible duplicate class record'+(totalExtra===1?'':'s')+' detected ('+sampleNames+(classDuplicateGroups.length>4?'…':'')+'). Review these manually; automatic merging is disabled to protect historical records and class sections.';
  }
+ const mergeBtn=$('cleanDuplicateClassesBtn');
+ if(mergeBtn)mergeBtn.classList.add('hidden');
  banner.classList.remove('hidden');
 }
 async function manageClassViaApi(payload){
@@ -2774,14 +2776,16 @@ async function manageClassViaApi(payload){
  return json;
 }
 function syncAllClassDropdowns(){
- const opts='<option value="">Choose a class</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+ const assignableClasses=classes.filter(c=>!c.archived_at);
+ const opts='<option value="">Choose a class</option>'+assignableClasses.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
  const allOpts='<option value="">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
- const preserveSelect=(id,html,fallback='')=>{
+ const preserveSelect=(id,html,fallback='',allowArchived=false)=>{
   const el=$(id);
   if(!el)return;
   const prev=el.value;
   el.innerHTML=html;
-  if(prev&&classes.some(c=>c.id===prev))el.value=prev;
+  const selectable=allowArchived?classes:assignableClasses;
+  if(prev&&selectable.some(c=>c.id===prev))el.value=prev;
   else if(fallback)el.value=fallback;
  };
  const prevRegClass=$('registerClass')?.value||'';
@@ -2796,22 +2800,22 @@ function syncAllClassDropdowns(){
   $('classTeacher').innerHTML='<option value="">Unassigned</option>'+staff.filter(p=>p.role==='teacher').map(p=>'<option value="'+esc(p.id)+'">'+esc(p.full_name)+'</option>').join('');
   if(prevT)$('classTeacher').value=prevT;
  }
- preserveSelect('reportClass','<option value="">All accessible classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''));
- preserveSelect('attendanceHistoryClass',allOpts);
- preserveSelect('directoryClass',allOpts);
- preserveSelect('mapClassFilter',allOpts);
- preserveSelect('studentCsvDefaultClass','<option value="">Require class_name in CSV</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''));
+ preserveSelect('reportClass','<option value="">All accessible classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''),'',true);
+ preserveSelect('attendanceHistoryClass',allOpts,'',true);
+ preserveSelect('directoryClass',allOpts,'',true);
+ preserveSelect('mapClassFilter',allOpts,'',true);
+ preserveSelect('studentCsvDefaultClass','<option value="">Require class_name in CSV</option>'+classes.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''));
  if($('acadClassSelect')){
   const prevAcad=$('acadClassSelect').value;
   $('acadClassSelect').innerHTML=opts;
-  if(prevAcad&&classes.some(c=>c.id===prevAcad))$('acadClassSelect').value=prevAcad;
-  else if(classes.length)$('acadClassSelect').value=classes[0].id;
+  if(prevAcad&&assignableClasses.some(c=>c.id===prevAcad))$('acadClassSelect').value=prevAcad;
+  else if(assignableClasses.length)$('acadClassSelect').value=assignableClasses[0].id;
  }
  if($('resultClass')){
   const prevRes=$('resultClass').value;
   $('resultClass').innerHTML=opts;
-  if(prevRes&&classes.some(c=>c.id===prevRes))$('resultClass').value=prevRes;
-  else if(classes.length)$('resultClass').value=classes[0].id;
+  if(prevRes&&assignableClasses.some(c=>c.id===prevRes))$('resultClass').value=prevRes;
+  else if(assignableClasses.length)$('resultClass').value=assignableClasses[0].id;
  }
  if($('histAttClass')){
   const prevHistCls=$('histAttClass').value;
@@ -2838,7 +2842,7 @@ function syncAllClassDropdowns(){
  }
  if($('bulkFeeClass')){
   const prevBulkClass=$('bulkFeeClass').value;
-  $('bulkFeeClass').innerHTML='<option value="all">All active classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+  $('bulkFeeClass').innerHTML='<option value="all">All active classes</option>'+classes.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
   if(prevBulkClass&&(prevBulkClass==='all'||classes.some(c=>c.id===prevBulkClass)))$('bulkFeeClass').value=prevBulkClass;
   if(typeof updateBulkFeePreview==='function')updateBulkFeePreview();
  }
@@ -2855,7 +2859,7 @@ function syncAllClassDropdowns(){
 async function loadClasses({allowInitialSeed=true}={}){
  const activeProfile=profile;
  if(!activeProfile?.role||!activeProfile?.school_id)throw new Error('Your staff session or school is no longer available while classes are loading. Please sign in again.');
- let {data:existingClasses,error:loadError}=await db.from('classes').select('id,name,teacher_id').eq('school_id',activeProfile.school_id).order('name');
+ let {data:existingClasses,error:loadError}=await db.from('classes').select('id,name,teacher_id,archived_at,archived_by').eq('school_id',activeProfile.school_id).order('name');
  if(loadError)throw loadError;
  existingClasses=existingClasses||[];
  if(existingClasses.length>0){
@@ -2867,7 +2871,7 @@ async function loadClasses({allowInitialSeed=true}={}){
    const {error:seedError}=await db.from('classes').upsert(missingClasses.map(name=>({school_id:activeProfile.school_id,name,teacher_id:null})),{onConflict:'school_id,name',ignoreDuplicates:true});
    if(seedError)throw seedError;
    markClassesInitialized(activeProfile.school_id);
-   const {data:refreshedClasses,error:refreshError}=await db.from('classes').select('id,name,teacher_id').eq('school_id',activeProfile.school_id).order('name');
+   const {data:refreshedClasses,error:refreshError}=await db.from('classes').select('id,name,teacher_id,archived_at,archived_by').eq('school_id',activeProfile.school_id).order('name');
    if(refreshError)throw refreshError;
    existingClasses=refreshedClasses||[];
   }
@@ -3377,7 +3381,7 @@ async function loadAdmissions(){
  if(!profile)return;
  const canReview=['admin','head_teacher'].includes(profile.role);
  $('admissionForm').classList.toggle('hidden',profile.role!=='admin');
- $('admissionClass').innerHTML='<option value="">Choose a class</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+ $('admissionClass').innerHTML='<option value="">Choose a class</option>'+classes.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
  if(canReview)await loadGuardians();
  else guardians=[];
  renderAdmissions();
@@ -3935,34 +3939,41 @@ $('intakeList').addEventListener('click',async e=>{const b=e.target.closest('but
 function renderClasses(){
  const teachers=staff.filter(p=>p.role==='teacher');
  const canManage=['admin','head_teacher'].includes(profile?.role);
- if($('classesListCount'))$('classesListCount').textContent=classes.length+' '+(classes.length===1?'class':'classes');
+ const activeClasses=classes.filter(c=>!c.archived_at);
+ const archivedClasses=classes.filter(c=>!!c.archived_at);
+ if($('classesListCount'))$('classesListCount').textContent=activeClasses.length+' active · '+archivedClasses.length+' archived';
  renderClassDuplicateBanner();
- if(!classes.length){
-  $('classesList').innerHTML=canManage
-   ? '<div class="sf-class-empty-card"><div><strong>No classes created yet</strong><br><small class="muted">Add your own classes above, or load the standard Nigerian school levels (Pre-Nursery through SS 3) in one click.</small></div><button type="button" class="secondary btn-sm" data-seed-starter-classes="1">Add starter classes (Pre-Nursery – SS 3)</button></div>'
-   : '<p class="muted">No classes created yet.</p>';
-  if(typeof populateClassPromotionOptions==='function')populateClassPromotionOptions();
-  analyticsCentre.renderModuleStrips('classes');
-  return;
- }
- $('classesList').innerHTML=classes.map(c=>{
+ const renderClassRow=(c,isArchived=false)=>{
   const assigned=staff.find(p=>p.id===c.teacher_id);
   const activeCount=countStudentsInClass(c.id,{activeOnly:true});
   const totalCount=countStudentsInClass(c.id,{activeOnly:false});
   const countLabel=activeCount+' active student'+(activeCount===1?'':'s')+(totalCount>activeCount?' ('+totalCount+' total)':'');
   const options='<option value="">Unassigned</option>'+teachers.map(p=>'<option value="'+esc(p.id)+'" '+(p.id===c.teacher_id?'selected':'')+'>'+esc(p.full_name)+'</option>').join('');
   const manageBtns=canManage
-   ? '<div class="sf-class-item-actions"><button type="button" class="secondary btn-sm" data-edit-class="'+esc(c.id)+'">Edit</button><button type="button" class="sf-btn-danger-ghost btn-sm" data-delete-class="'+esc(c.id)+'">Delete</button></div>'
-   : '<span class="status">Active</span>';
-  const teacherControls=canManage
+   ? (isArchived
+      ? '<div class="sf-class-item-actions"><span class="status">Archived</span><button type="button" class="secondary btn-sm" data-restore-class="'+esc(c.id)+'">Restore</button></div>'
+      : '<div class="sf-class-item-actions"><button type="button" class="secondary btn-sm" data-edit-class="'+esc(c.id)+'">Edit</button><button type="button" class="secondary btn-sm" data-archive-class="'+esc(c.id)+'">Archive</button></div>')
+   : '<span class="status">'+(isArchived?'Archived':'Active')+'</span>';
+  const teacherControls=canManage&&!isArchived
    ? '<div class="row" style="flex:1;min-width:220px;gap:8px;align-items:end"><div class="field" style="flex:1;margin:0"><label for="teacher-'+esc(c.id)+'">Assigned teacher</label><select id="teacher-'+esc(c.id)+'" data-class-teacher="'+esc(c.id)+'">'+options+'</select></div><button type="button" class="secondary btn-sm" data-assign-class-teacher="'+esc(c.id)+'">Save teacher</button></div>'
    : '';
   const assignedSubjectsCount=(typeof acadSubjectAssignments!=='undefined'&&Array.isArray(acadSubjectAssignments))
    ?acadSubjectAssignments.filter(a=>a.class_id===c.id).length
    :0;
   const subjectSuffix=assignedSubjectsCount>0?(' · '+assignedSubjectsCount+' subject'+(assignedSubjectsCount===1?'':'s')):'';
-  return '<div class="item"><div style="flex:1;min-width:200px"><strong>'+esc(c.name)+'</strong><br><small>'+esc(countLabel+subjectSuffix)+' · '+esc(assigned?.full_name||'Teacher unassigned')+'</small></div>'+teacherControls+manageBtns+'</div>';
- }).join('');
+  const archivedNote=isArchived?' · Archived '+esc(String(c.archived_at||'').slice(0,10)):'';
+  return '<div class="item"><div style="flex:1;min-width:200px"><strong>'+esc(c.name)+'</strong><br><small>'+esc(countLabel+subjectSuffix)+' · '+esc(assigned?.full_name||'Teacher unassigned')+archivedNote+'</small></div>'+teacherControls+manageBtns+'</div>';
+ };
+ if(!activeClasses.length){
+  $('classesList').innerHTML=canManage
+   ? '<div class="sf-class-empty-card"><div><strong>No active classes</strong><br><small class="muted">Add a class or restore an archived class. The standard starter list contains 16 levels from Pre-Nursery through SS3.</small></div><button type="button" class="secondary btn-sm" data-seed-starter-classes="1">Add starter classes</button></div>'
+   : '<p class="muted">No active classes currently available.</p>';
+ }else{
+  $('classesList').innerHTML=activeClasses.map(c=>renderClassRow(c,false)).join('');
+ }
+ if(archivedClasses.length){
+  $('classesList').innerHTML+='<div class="sf-class-archive-heading" style="margin:18px 0 8px;font-weight:700">Archived classes ('+archivedClasses.length+')</div>'+archivedClasses.map(c=>renderClassRow(c,true)).join('');
+ }
  if(typeof populateClassPromotionOptions==='function')populateClassPromotionOptions();
  analyticsCentre.renderModuleStrips('classes');
 }
@@ -4108,12 +4119,7 @@ $('deleteClassForm')?.addEventListener('submit',async e=>{
   if(!apiRes){
    const rpcRes=await db.rpc('schoolflow_delete_class',{p_class_id:classId,p_reassign_class_id:reassignClassId||null});
    if(rpcRes.error){
-    if(reassignClassId){
-     const {error:mvErr}=await db.from('students').update({class_id:reassignClassId}).eq('school_id',profile.school_id).eq('class_id',classId);
-     if(mvErr)throw mvErr;
-    }
-    const {error:delErr}=await db.from('classes').delete().eq('id',classId).eq('school_id',profile.school_id);
-    if(delErr)throw delErr;
+    throw new Error('Class deletion was stopped because the protected server-side deletion function is unavailable or rejected the request. No class or student records were deleted or reassigned. Please contact support; do not delete the class directly.');
    }
   }
   await loadStudents();
@@ -4153,14 +4159,7 @@ $('cleanDuplicateClassesBtn')?.addEventListener('click',async e=>{
    if(!rpcRes.error){
     removed=Number(rpcRes.data?.removed_duplicates||0);
    }else{
-    for(const group of classDuplicateGroups){
-     for(const dup of group.duplicates){
-      await db.from('students').update({class_id:group.keep.id}).eq('school_id',profile.school_id).eq('class_id',dup.id);
-      const {error:delErr}=await db.from('classes').delete().eq('id',dup.id).eq('school_id',profile.school_id);
-      if(delErr)throw delErr;
-      removed+=1;
-     }
-    }
+    throw new Error('Duplicate merging was stopped because the protected server-side merge function is unavailable or rejected the request. No classes or student records were changed. Please contact support; do not merge classes manually.');
    }
   }
   await loadStudents();
@@ -4202,10 +4201,39 @@ $('classesList').addEventListener('click',async e=>{
   }
   return;
  }
+ const archiveBtn=e.target.closest('button[data-archive-class],button[data-restore-class]');
+ if(archiveBtn){
+  if(!['admin','head_teacher'].includes(profile?.role)){msg('Only school leadership can archive or restore classes.','error');return}
+  const classId=archiveBtn.dataset.archiveClass||archiveBtn.dataset.restoreClass;
+  const target=classes.find(c=>c.id===classId);
+  if(!target)return;
+  const restoring=!!archiveBtn.dataset.restoreClass;
+  const confirmed=await openConfirmModal({
+   title:restoring?'Restore class?':'Archive class?',
+   message:restoring
+    ? 'Restore "'+target.name+'" so it can be selected for new students and class activities? Existing student and academic history remains linked.'
+    : 'Archive "'+target.name+'"? It will be removed from new class-assignment lists, but students, results, attendance, homework, timetables and historical records will remain linked and accessible.',
+   confirmLabel:restoring?'Restore class':'Archive class'
+  });
+  if(!confirmed)return;
+  archiveBtn.disabled=true;
+  try{
+   const {error}=await db.rpc('schoolflow_set_class_archived',{p_class_id:classId,p_archived:!restoring});
+   if(error)throw error;
+   await loadClasses({allowInitialSeed:false});
+   renderClasses();
+   renderStudentDirectory();
+   renderRegister();
+   renderWorkspaceOverview();
+   msg(restoring?'Class restored.':'Class archived. No student or historical records were deleted or moved.','success');
+  }catch(err){msg(err.message||'Could not update class archive status.','error')}
+  finally{archiveBtn.disabled=false}
+  return;
+ }
  const editBtn=e.target.closest('button[data-edit-class]');
  if(editBtn){openEditClassModal(editBtn.dataset.editClass);return}
  const delBtn=e.target.closest('button[data-delete-class]');
- if(delBtn){openDeleteClassModal(delBtn.dataset.deleteClass);return}
+ if(delBtn){msg('Permanent class deletion is disabled. Archive the class instead to preserve its history.','error');return}
  const b=e.target.closest('button[data-assign-class-teacher]');if(!b)return;
  const classId=b.dataset.assignClassTeacher;
  const select=[...$('classesList').querySelectorAll('select[data-class-teacher]')].find(x=>x.dataset.classTeacher===classId);
@@ -7491,7 +7519,7 @@ function populateQuickAddStudents(){
 }
 
 function populateQuickAddOptions(){
- const classOpts='<option value="">Choose a class</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
+ const classOpts='<option value="">Choose a class</option>'+classes.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join('');
  const stuClass=$('qaStudentClass');
  if(stuClass){
   const prev=stuClass.value;
@@ -10374,7 +10402,7 @@ function syncPromoteDestinationOptions(preferred=''){
  const keep=preferred||toSel.value;
  const otherClasses=classes.filter(c=>c.id!==fromId);
  toSel.innerHTML='<option value="">Choose destination class or graduation</option>'
-  +otherClasses.map(c=>'<option value="'+esc(c.id)+'">Move to '+esc(c.name)+'</option>').join('')
+  +otherClasses.filter(c=>!c.archived_at).map(c=>'<option value="'+esc(c.id)+'">Move to '+esc(c.name)+'</option>').join('')
   +'<option value="__graduate__">Graduate &amp; archive students (keep all history)</option>';
  if(keep&&(keep==='__graduate__'||otherClasses.some(c=>c.id===keep)))toSel.value=keep;
  updateClassPromotionPreview();

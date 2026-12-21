@@ -4923,7 +4923,7 @@ test("all public and private SECURITY DEFINER functions are pinned to an empty s
 
 test("finance permissions support multi-school staff memberships without legacy profile foreign keys", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261221220000_finance_permissions_support_school_memberships.sql"),
+    path.resolve("supabase/migrations/20261221220231_finance_permissions_support_school_memberships.sql"),
     "utf8"
   );
   const portal = fs.readFileSync(path.resolve("src/portal.js"), "utf8");

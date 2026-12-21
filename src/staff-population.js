@@ -1,8 +1,10 @@
 /**
  * Normalize school staff population data from the secure school-membership RPC.
- * Falls back to legacy profiles while older staging environments are migrated.
+ * Falls back to the loaded staff directory if the aggregate RPC is unavailable.
  */
-export function normalizeStaffPopulation(data, legacyProfiles = []) {
+const STAFF_ROLES = new Set(["admin", "head_teacher", "teacher", "finance", "staff"]);
+
+export function normalizeStaffPopulation(data, staffDirectory = []) {
   const rawStaff = Number(data?.total_staff ?? data?.totalStaff);
   const rawTeachers = Number(data?.total_teachers ?? data?.totalTeachers);
 
@@ -20,16 +22,22 @@ export function normalizeStaffPopulation(data, legacyProfiles = []) {
     };
   }
 
-  const profiles = Array.isArray(legacyProfiles)
-    ? legacyProfiles.filter((person) =>
-        ["admin", "head_teacher", "teacher"].includes(person?.role)
-      )
-    : [];
+  const seen = new Set();
+  const staff = [];
+  for (const person of Array.isArray(staffDirectory) ? staffDirectory : []) {
+    if (!STAFF_ROLES.has(person?.role)) continue;
+    if (person?.status && String(person.status).toLowerCase() !== "active") continue;
+    if (person?.id) {
+      if (seen.has(person.id)) continue;
+      seen.add(person.id);
+    }
+    staff.push(person);
+  }
 
   return {
-    totalStaff: profiles.length,
-    totalTeachers: profiles.filter((person) => person.role === "teacher").length,
-    source: "legacy_profiles",
+    totalStaff: staff.length,
+    totalTeachers: staff.filter((person) => person.role === "teacher").length,
+    source: "staff_directory",
   };
 }
 

@@ -4738,15 +4738,22 @@ test("staff population uses active school memberships and calculates bounded tea
   const legacyFallback = normalizeStaffPopulation(
     { total_staff: "invalid", total_teachers: 3 },
     [
-      { role: "admin" },
-      { role: "teacher" },
-      { role: "teacher" },
-      { role: "parent" },
+      { id: "admin-1", role: "admin" },
+      { id: "head-1", role: "head_teacher" },
+      { id: "teacher-1", role: "teacher" },
+      { id: "teacher-2", role: "teacher" },
+      { id: "finance-1", role: "finance" },
+      { id: "staff-1", role: "staff" },
+      { id: "parent-1", role: "parent" },
+      { id: "student-1", role: "student" },
+      { id: "inactive-finance", role: "finance", status: "suspended" },
+      { id: "teacher-1", role: "teacher" },
     ]
   );
-  assert.equal(legacyFallback.totalStaff, 3);
+  assert.equal(legacyFallback.totalStaff, 6);
   assert.equal(legacyFallback.totalTeachers, 2);
-  assert.equal(calculateTeacherSharePercentage(legacyFallback), 67);
+  assert.equal(legacyFallback.source, "staff_directory");
+  assert.equal(calculateTeacherSharePercentage(legacyFallback), 33);
 
   assert.equal(
     calculateTeacherSharePercentage({ totalStaff: 0, totalTeachers: 0 }),

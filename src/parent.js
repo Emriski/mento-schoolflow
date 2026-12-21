@@ -96,7 +96,7 @@ setAiAuthTokenProvider(getSessionAccessToken);
 setMapsAuthTokenProvider(getSessionAccessToken);
 let featureFlags={aiChat:false,aiChatReady:false,aiTranscribe:false,maps:false};
 const $=id=>document.getElementById(id);let user=null,children=[],results=[],affectiveRatings=[],fees=[],feePayments=[],feeProofs=[],attendance=[],timetables=[],homework=[],homeworkSubmissions=[],gradeWeightings=[],parentGradingScale=normalizeGradingScale(DEFAULT_GRADING_SCALE),academicsStorageMode='supabase',parentMeetings=[],parentMeetingsStorage='supabase',parentAnnouncements=[],parentAnnouncementsFilter='active',selectedChildId='all',classNameById=new Map(),schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],parentConversationsCache=[],pendingChatMessageId=null,recoveryMode=false,activeProofFeeId=null,pendingPaymentBreakdown=null;
-let parentSchools=[],preferredParentSchoolId=null,parentSchoolCurrency={code:'NGN',symbol:'₦'};
+let parentSchools=[],preferredParentSchoolId=null,parentSchoolCurrency={code:'NGN',symbol:'₦'},parentSocialLinks=[];
 let parentPushSubscribed=false,parentPushVapidKey='',parentPushAlertsCache=[],parentPushPollTimer=null;
 const parentShownPushAlertIds=new Set();
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -186,7 +186,7 @@ function setParentTab(tab){
  if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=PARENT_TAB_LABELS[targetTab]||'Parent Portal';}
  if(targetTab==='meetings'){prepareParentBookForm();loadParentMeetings().catch(e=>message(e.message||'Could not load meetings.','error'));}
  if(targetTab==='announcements'){loadParentAnnouncements().then(()=>render()).catch(()=>{});}
- if(targetTab==='campus'){renderParentSchoolInfo();initParentCampusMap();}
+ if(targetTab==='campus'){renderParentSchoolInfo();renderParentSocialLinks();initParentCampusMap();}
  window.scrollTo({top:0,behavior:'instant'});
 }
 $('parentMessagesShortcut')?.addEventListener('click',()=>setParentTab('messages'));
@@ -471,14 +471,17 @@ async function load(){
   }
   return withPhoto;
  };
- const [s,r,f,a]=await Promise.all([
+ const [s,r,f,a,socialRes]=await Promise.all([
   fetchLinkedStudents(),
   db.from('student_results').select('id,student_id,academic_year,term,subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks,created_at').eq('school_id',schoolId).in('student_id',ids).order('created_at',{ascending:false}),
   db.from('school_fee_records').select('id,student_id,academic_year,term,amount_due,amount_paid,payment_status,updated_at').eq('school_id',schoolId).in('student_id',ids).order('updated_at',{ascending:false}),
-  db.from('attendance_records').select('id,student_id,status,marked_at,session_id').in('student_id',ids).order('marked_at',{ascending:false})
+  db.from('attendance_records').select('id,student_id,status,marked_at,session_id').in('student_id',ids).order('marked_at',{ascending:false}),
+  db.from('school_social_links').select('id,platform,url,display_name,display_order').eq('school_id',schoolId).eq('is_active',true).order('display_order',{ascending:true}).order('created_at',{ascending:true})
  ]);
  for(const x of [s,r,f,a])if(x.error)throw x.error;
+ parentSocialLinks=socialRes.error?[]:(socialRes.data||[]);
  children=s.data||[];results=r.data||[];fees=f.data||[];attendance=a.data||[];affectiveRatings=[];feePayments=[];classNameById=new Map();pendingPaymentBreakdown=null;
+ renderParentSocialLinks();
  const linkedClassIds=[...new Set(children.map(c=>c.class_id).filter(Boolean))];
  if(linkedClassIds.length){
   try{
@@ -1278,6 +1281,13 @@ function renderParentSchoolInfo(){
   +'<article class="sf-school-info-card"><span>Active Academic Term</span><strong>'+esc(sessionStr)+'</strong><small>Grading scale: '+esc(parentGradingScale.scaleName||'Standard')+'</small></article>'
   +'<article class="sf-school-info-card"><span>Linked Children</span><strong class="sf-num">'+children.length+'</strong><small>'+esc(children.map(c=>c.full_name).join(', ')||'Pending school office link')+'</small></article>'
   +'<article class="sf-school-info-card"><span>Billing Currency</span><strong class="sf-num">'+esc(parentSchoolCurrency.code)+' ('+esc(parentSchoolCurrency.symbol)+')</strong><small>100% free parent access</small></article>';
+}
+function renderParentSocialLinks(){
+ const host=$('parentSchoolSocialLinks');if(!host)return;
+ if(!parentSocialLinks.length){host.innerHTML='<strong style="display:block;margin-bottom:4px">Follow your school</strong><p class="muted" style="margin:0">Your school has not shared any social media or website links yet.</p>';return;}
+ const names={facebook:'Facebook',instagram:'Instagram',youtube:'YouTube',tiktok:'TikTok',x:'X',linkedin:'LinkedIn',whatsapp:'WhatsApp',website:'School website',custom:'School link'};
+ const links=parentSocialLinks.filter(link=>{try{return new URL(link.url).protocol==='https:';}catch(_error){return false;}});
+ host.innerHTML='<strong style="display:block;margin-bottom:8px">Follow your school</strong><div style="display:flex;flex-wrap:wrap;gap:8px">'+links.map(link=>'<a class="secondary btn-sm" href="'+esc(link.url)+'" target="_blank" rel="noopener noreferrer">'+esc(link.display_name||names[link.platform]||'School link')+'</a>').join('')+'</div>';
 }
 function renderParentAnnouncementsSection(){
  const el=$('announcements');

@@ -24,15 +24,23 @@ async function hmac(value: string) {
 }
 
 async function record(identifier: string, ip: string, success: boolean) {
-  const identifierHash = await hmac("activation|identifier|" + identifier);
-  const ipHash = await hmac("activation|ip|" + ip);
-  await admin.rpc("student_auth_rate_limit_record", {
-    p_flow: "activation", p_identifier_hash: identifierHash, p_ip_hash: ipHash, p_success: success,
-  });
+  try {
+    const identifierHash = await hmac("activation|identifier|" + identifier);
+    const ipHash = await hmac("activation|ip|" + ip);
+    await admin.rpc("student_auth_rate_limit_record", {
+      p_flow: "activation", p_identifier_hash: identifierHash, p_ip_hash: ipHash, p_success: success,
+    });
+  } catch (error) {
+    console.error("Could not record student activation attempt", error);
+  }
 }
 
 async function release(codeId: string, claimToken: string) {
-  await admin.rpc("student_activation_release_code", { p_code_id: codeId, p_claim_token: claimToken });
+  try {
+    await admin.rpc("student_activation_release_code", { p_code_id: codeId, p_claim_token: claimToken });
+  } catch (error) {
+    console.error("Could not release student activation claim", error);
+  }
 }
 
 Deno.serve(async (req: Request) => {
@@ -49,8 +57,10 @@ Deno.serve(async (req: Request) => {
   const activationCode = String(body.activation_code ?? "").trim();
   const password = String(body.password ?? "");
 
-  if (!schoolCode || !admissionNumber || !/^\d{8}$/.test(activationCode) || password.length < 8 || password.length > 128) {
-    return json(400, { error: "Enter a valid school code, admission number, 8-digit activation code and password of at least 8 characters." });
+  if (!schoolCode || !admissionNumber || !/^\d{8}$/.test(activationCode) || password.length > 128 || (!currentUserId && password.length < 8)) {
+    return json(400, { error: currentUserId
+      ? "Enter a valid school code, admission number and 8-digit activation code."
+      : "Enter a valid school code, admission number, 8-digit activation code and password of at least 8 characters." });
   }
 
   const ip = ipOf(req);

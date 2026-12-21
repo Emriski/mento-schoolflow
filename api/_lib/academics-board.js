@@ -235,6 +235,34 @@ export async function handleAcademicsBoardRequest(req, res) {
       return sendJson(res, 400, { error: "Invalid class ID." });
     }
 
+    if (actor.type === "staff" && classId) {
+      const access = await assertClassAccess(classId);
+      if (!access.ok) return sendJson(res, access.status, { error: access.error });
+    }
+
+    let teacherClassIds = [];
+    if (actor.type === "staff" && actor.role === "teacher") {
+      const [homeroomRes, subjectRes] = await Promise.all([
+        fetch(
+          `${url}/rest/v1/classes?select=id&school_id=eq.${encodeURIComponent(actor.schoolId)}&teacher_id=eq.${encodeURIComponent(auth.userId)}&limit=500`,
+          { headers }
+        ).catch(() => null),
+        fetch(
+          `${url}/rest/v1/class_subject_assignments?select=class_id&school_id=eq.${encodeURIComponent(actor.schoolId)}&teacher_id=eq.${encodeURIComponent(auth.userId)}&limit=1000`,
+          { headers }
+        ).catch(() => null),
+      ]);
+      const homeroomRows = homeroomRes?.ok ? await homeroomRes.json().catch(() => []) : [];
+      const subjectRows = subjectRes?.ok ? await subjectRes.json().catch(() => []) : [];
+      const fallbackAssignments = fallbackAssignmentsBySchool.get(actor.schoolId) || [];
+      teacherClassIds = [...new Set([
+        ...(Array.isArray(homeroomRows) ? homeroomRows.map((row) => row.id) : []),
+        ...(Array.isArray(subjectRows) ? subjectRows.map((row) => row.class_id) : []),
+        ...fallbackAssignments.filter((row) => row.teacher_id === auth.userId).map((row) => row.class_id),
+      ].filter(Boolean))];
+      if (classId && !teacherClassIds.includes(classId)) teacherClassIds.push(classId);
+    }
+
     if (actor.type === "parent" && (!actor.allowedClassIds || !actor.allowedClassIds.length)) {
       return sendJson(res, 200, {
         timetables: [],
@@ -256,13 +284,18 @@ export async function handleAcademicsBoardRequest(req, res) {
       filterParts.push(`class_id=in.(${actor.allowedClassIds.map(encodeURIComponent).join(",")})`);
     } else if (classId) {
       filterParts.push(`class_id=eq.${encodeURIComponent(classId)}`);
+    } else if (actor.type === "staff" && actor.role === "teacher") {
+      const allowed = teacherClassIds.length ? teacherClassIds : ["00000000-0000-0000-0000-000000000000"];
+      filterParts.push(`class_id=in.(${allowed.map(encodeURIComponent).join(",")})`);
     }
     const q = filterParts.join("&");
 
     const weightingsFilter =
       actor.type === "parent"
         ? `${schoolFilter}&class_id=in.(${actor.allowedClassIds.map(encodeURIComponent).join(",")})`
-        : schoolFilter;
+        : actor.type === "staff" && actor.role === "teacher"
+          ? `${schoolFilter}&class_id=in.(${(teacherClassIds.length ? teacherClassIds : ["00000000-0000-0000-0000-000000000000"]).map(encodeURIComponent).join(",")})`
+          : schoolFilter;
 
     const submissionsFilter =
       actor.type === "parent"
@@ -272,6 +305,7 @@ export async function handleAcademicsBoardRequest(req, res) {
     const filterFallbackByClass = (arr) =>
       arr.filter((item) => {
         if (actor.type === "parent") return actor.allowedClassIds.includes(item.class_id);
+        if (actor.type === "staff" && actor.role === "teacher") return teacherClassIds.includes(item.class_id);
         if (classId) return item.class_id === classId;
         return true;
       });
@@ -282,7 +316,7 @@ export async function handleAcademicsBoardRequest(req, res) {
       }).catch(() => null),
       actor.type === "staff"
         ? fetch(
-            `${url}/rest/v1/class_timetables?select=*&${schoolFilter}&order=start_time.asc&limit=500`,
+            `${url}/rest/v1/class_timetables?select=*&${actor.role === "teacher" ? `${schoolFilter}&class_id=in.(${(teacherClassIds.length ? teacherClassIds : ["00000000-0000-0000-0000-000000000000"]).map(encodeURIComponent).join(",")})` : schoolFilter}&order=start_time.asc&limit=500`,
             { headers }
           ).catch(() => null)
         : Promise.resolve(null),
@@ -355,8 +389,11 @@ export async function handleAcademicsBoardRequest(req, res) {
       }
     }
 
-    const filterByParentClasses = (arr) =>
-      actor.type === "parent" ? arr.filter((x) => actor.allowedClassIds.includes(x.class_id)) : arr;
+    const filterByParentClasses = (arr) => {
+      if (actor.type === "parent") return arr.filter((x) => actor.allowedClassIds.includes(x.class_id));
+      if (actor.type === "staff" && actor.role === "teacher") return arr.filter((x) => teacherClassIds.includes(x.class_id));
+      return arr;
+    };
 
     let weightings = [];
     let weightingsStorage = "supabase";
@@ -394,7 +431,9 @@ export async function handleAcademicsBoardRequest(req, res) {
         return arr.filter((s) => (actor.allowedStudentIds || []).includes(s.student_id));
       }
       const hwIds = new Set(homework.map((h) => h.id));
-      return classId ? arr.filter((s) => hwIds.has(s.homework_id)) : arr;
+      return actor.type === "staff" && actor.role === "teacher"
+        ? arr.filter((s) => hwIds.has(s.homework_id))
+        : classId ? arr.filter((s) => hwIds.has(s.homework_id)) : arr;
     };
     if (subOut?.ok) {
       const dbSubs = await subOut.json().catch(() => []);

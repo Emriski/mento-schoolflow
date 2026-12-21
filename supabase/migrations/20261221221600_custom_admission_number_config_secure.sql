@@ -113,11 +113,113 @@ ALTER TABLE public.school_admission_number_configs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.school_admission_number_sequences ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.school_admission_number_allocations ENABLE ROW LEVEL SECURITY;
 
-school_adm_cfg_select_staff
+DROP POLICY IF EXISTS school_adm_cfg_select_staff ON public.school_admission_number_configs;
+CREATE POLICY school_adm_cfg_select_staff
+  ON public.school_admission_number_configs
+  FOR SELECT TO authenticated
+  USING (
+    private.schoolflow_current_user_subscription_access_allowed(public.school_admission_number_configs.school_id)
+    AND public.school_admission_number_configs.school_id = public.schoolflow_my_school_id()
+    AND (
+      EXISTS (
+        SELECT 1 FROM public.profiles p
+        WHERE p.id = (SELECT auth.uid()) AND p.school_id = public.school_admission_number_configs.school_id
+          AND p.role IN ('admin', 'head_teacher')
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.school_memberships m
+        WHERE m.user_id = (SELECT auth.uid()) AND m.school_id = public.school_admission_number_configs.school_id
+          AND m.role_key IN ('admin', 'head_teacher') AND m.status = 'active'
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.school_ownership_history oh
+        WHERE oh.school_id = public.school_admission_number_configs.school_id
+          AND oh.owner_user_id = (SELECT auth.uid())
+          AND oh.is_current = true AND oh.effective_to IS NULL
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.schools s
+        JOIN public.organizations o ON o.id = s.organization_id AND o.status = 'active'
+        JOIN public.organization_memberships om
+          ON om.organization_id = o.id AND om.user_id = (SELECT auth.uid())
+         AND om.status = 'active'
+         AND om.role_key IN ('organization_owner', 'organization_admin')
+        WHERE s.id = public.school_admission_number_configs.school_id
+      )
+    )
+  );
 
-school_adm_seq_select_staff
+DROP POLICY IF EXISTS school_adm_seq_select_staff ON public.school_admission_number_sequences;
+CREATE POLICY school_adm_seq_select_staff
+  ON public.school_admission_number_sequences
+  FOR SELECT TO authenticated
+  USING (
+    private.schoolflow_current_user_subscription_access_allowed(public.school_admission_number_sequences.school_id)
+    AND public.school_admission_number_sequences.school_id = public.schoolflow_my_school_id()
+    AND (
+      EXISTS (
+        SELECT 1 FROM public.profiles p
+        WHERE p.id = (SELECT auth.uid()) AND p.school_id = public.school_admission_number_sequences.school_id
+          AND p.role IN ('admin', 'head_teacher')
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.school_memberships m
+        WHERE m.user_id = (SELECT auth.uid()) AND m.school_id = public.school_admission_number_sequences.school_id
+          AND m.role_key IN ('admin', 'head_teacher') AND m.status = 'active'
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.school_ownership_history oh
+        WHERE oh.school_id = public.school_admission_number_sequences.school_id
+          AND oh.owner_user_id = (SELECT auth.uid())
+          AND oh.is_current = true AND oh.effective_to IS NULL
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.schools s
+        JOIN public.organizations o ON o.id = s.organization_id AND o.status = 'active'
+        JOIN public.organization_memberships om
+          ON om.organization_id = o.id AND om.user_id = (SELECT auth.uid())
+         AND om.status = 'active'
+         AND om.role_key IN ('organization_owner', 'organization_admin')
+        WHERE s.id = public.school_admission_number_sequences.school_id
+      )
+    )
+  );
 
-school_adm_alloc_select_staff
+DROP POLICY IF EXISTS school_adm_alloc_select_staff ON public.school_admission_number_allocations;
+CREATE POLICY school_adm_alloc_select_staff
+  ON public.school_admission_number_allocations
+  FOR SELECT TO authenticated
+  USING (
+    private.schoolflow_current_user_subscription_access_allowed(public.school_admission_number_allocations.school_id)
+    AND public.school_admission_number_allocations.school_id = public.schoolflow_my_school_id()
+    AND (
+      EXISTS (
+        SELECT 1 FROM public.profiles p
+        WHERE p.id = (SELECT auth.uid()) AND p.school_id = public.school_admission_number_allocations.school_id
+          AND p.role IN ('admin', 'head_teacher')
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.school_memberships m
+        WHERE m.user_id = (SELECT auth.uid()) AND m.school_id = public.school_admission_number_allocations.school_id
+          AND m.role_key IN ('admin', 'head_teacher') AND m.status = 'active'
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.school_ownership_history oh
+        WHERE oh.school_id = public.school_admission_number_allocations.school_id
+          AND oh.owner_user_id = (SELECT auth.uid())
+          AND oh.is_current = true AND oh.effective_to IS NULL
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.schools s
+        JOIN public.organizations o ON o.id = s.organization_id AND o.status = 'active'
+        JOIN public.organization_memberships om
+          ON om.organization_id = o.id AND om.user_id = (SELECT auth.uid())
+         AND om.status = 'active'
+         AND om.role_key IN ('organization_owner', 'organization_admin')
+        WHERE s.id = public.school_admission_number_allocations.school_id
+      )
+    )
+  );
 
 REVOKE ALL ON public.school_admission_number_configs FROM PUBLIC, anon;
 REVOKE ALL ON public.school_admission_number_sequences FROM PUBLIC, anon;
@@ -188,51 +290,36 @@ $$;
 
 -- Helper: verify caller is admin or current school owner for a school
 CREATE OR REPLACE FUNCTION private.schoolflow_can_manage_admission_config_impl(
-  p_school_id uuid,
-  p_user_id uuid
+  p_school_id uuid, p_user_id uuid
 )
 RETURNS boolean
-LANGUAGE sql
-STABLE
-SECURITY DEFINER
+LANGUAGE sql STABLE SECURITY DEFINER
 SET search_path = ''
 AS $$
   SELECT p_user_id IS NOT NULL
     AND p_school_id IS NOT NULL
-    AND (
-      p_user_id = (SELECT auth.uid())
-      OR (SELECT auth.role()) = 'service_role'
-    )
+    AND (p_user_id = (SELECT auth.uid()) OR (SELECT auth.role()) = 'service_role')
     AND (
       EXISTS (
         SELECT 1 FROM public.profiles p
-        WHERE p.id = p_user_id
-          AND p.school_id = p_school_id
-          AND p.role = 'admin'
+        WHERE p.id = p_user_id AND p.school_id = p_school_id AND p.role = 'admin'
       )
       OR EXISTS (
         SELECT 1 FROM public.school_memberships m
-        WHERE m.user_id = p_user_id
-          AND m.school_id = p_school_id
-          AND m.role_key = 'admin'
-          AND m.status = 'active'
+        WHERE m.user_id = p_user_id AND m.school_id = p_school_id
+          AND m.role_key = 'admin' AND m.status = 'active'
       )
       OR EXISTS (
         SELECT 1 FROM public.school_ownership_history oh
-        WHERE oh.school_id = p_school_id
-          AND oh.owner_user_id = p_user_id
-          AND oh.is_current = true
-          AND oh.effective_to IS NULL
+        WHERE oh.school_id = p_school_id AND oh.owner_user_id = p_user_id
+          AND oh.is_current = true AND oh.effective_to IS NULL
       )
       OR EXISTS (
         SELECT 1
         FROM public.schools s
-        JOIN public.organizations o
-          ON o.id = s.organization_id
-         AND o.status = 'active'
+        JOIN public.organizations o ON o.id = s.organization_id AND o.status = 'active'
         JOIN public.organization_memberships om
-          ON om.organization_id = o.id
-         AND om.user_id = p_user_id
+          ON om.organization_id = o.id AND om.user_id = p_user_id
          AND om.status = 'active'
          AND om.role_key IN ('organization_owner', 'organization_admin')
         WHERE s.id = p_school_id
@@ -244,13 +331,10 @@ REVOKE ALL ON FUNCTION private.schoolflow_can_manage_admission_config_impl(uuid,
 GRANT EXECUTE ON FUNCTION private.schoolflow_can_manage_admission_config_impl(uuid, uuid) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.schoolflow_can_manage_admission_config(
-  p_school_id uuid,
-  p_user_id uuid
+  p_school_id uuid, p_user_id uuid
 )
 RETURNS boolean
-LANGUAGE sql
-STABLE
-SECURITY INVOKER
+LANGUAGE sql STABLE SECURITY INVOKER
 SET search_path = ''
 AS $$
   SELECT private.schoolflow_can_manage_admission_config_impl($1, $2);
@@ -763,7 +847,7 @@ CREATE OR REPLACE FUNCTION public.schoolflow_submit_public_admission(
 RETURNS TABLE(student_id uuid, student_code text, class_name text, school_name text)
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = ''
+SET search_path = 'public', 'pg_temp'
 AS $function$
 DECLARE
   v_school_name text;

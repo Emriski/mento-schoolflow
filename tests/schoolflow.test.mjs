@@ -4794,7 +4794,7 @@ test("student activation resolves the optional signed-in user before password va
 
 test("staff population migration preserves all staff roles and invoker-only public wrapper", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261221220000_schoolflow_staff_population_rpc.sql"),
+    path.resolve("supabase/migrations/20261221214559_schoolflow_staff_population_rpc.sql"),
     "utf8"
   );
   assert.match(migration, /SECURITY INVOKER/i);
@@ -4808,7 +4808,7 @@ test("staff population migration preserves all staff roles and invoker-only publ
 
 test("multi-school admission and student lookup migration scopes access to the active school", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261221230000_harden_multischool_admission_and_student_lookup.sql"),
+    path.resolve("supabase/migrations/20261221214606_harden_multischool_admission_and_student_lookup.sql"),
     "utf8"
   );
   assert.match(migration, /public\.schoolflow_my_school_id\(\)/i);

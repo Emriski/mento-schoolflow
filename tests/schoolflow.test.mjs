@@ -4950,7 +4950,7 @@ test("finance fee viewers receive read-only access to fee records", () => {
 
 test("parent recipients resolve membership-only school administrators and enforce guardian school integrity", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261221221000_parent_message_recipients_membership_access.sql"),
+    path.resolve("supabase/migrations/20261221221122_parent_message_recipients_membership_access.sql"),
     "utf8"
   );
   assert.match(migration, /FOREIGN KEY \(school_id, student_id\)/i);

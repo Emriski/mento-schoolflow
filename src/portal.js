@@ -3023,7 +3023,9 @@ function syncGuardianSelectionFromStudent(studentId){
  if(!studentId){
   if(hiddenId)hiddenId.value='';
   if($('parentLinkEmail'))$('parentLinkEmail').value='';
-  if(meta)meta.textContent='Select a guardian from the list below or choose a student to update their guardian email.';
+  if($('parentLinkGuardianName'))$('parentLinkGuardianName').value='';
+  if($('parentLinkGuardianPhone'))$('parentLinkGuardianPhone').value='';
+  if(meta)meta.textContent='Choose a student, then select a guardian record or add another guardian.';
   return;
  }
  const matches=guardians.filter(g=>g.student_id===studentId);
@@ -3036,12 +3038,16 @@ function syncGuardianSelectionFromStudent(studentId){
   }else{
    if(hiddenId)hiddenId.value='';
    if($('parentLinkEmail'))$('parentLinkEmail').value='';
-   if(meta)meta.textContent='This student has '+matches.length+' guardian records. Select the exact guardian from the directory below to edit their email safely.';
+   if($('parentLinkGuardianName'))$('parentLinkGuardianName').value='';
+   if($('parentLinkGuardianPhone'))$('parentLinkGuardianPhone').value='';
+   if(meta)meta.textContent='This student has '+matches.length+' guardian records. Select the exact guardian from the directory below to edit it safely.';
   }
  }else{
   if(hiddenId)hiddenId.value='';
   if($('parentLinkEmail'))$('parentLinkEmail').value='';
-  if(meta)meta.textContent='No existing guardian record found for this student yet. Guardian records are created via Admissions.';
+  if($('parentLinkGuardianName'))$('parentLinkGuardianName').value='';
+  if($('parentLinkGuardianPhone'))$('parentLinkGuardianPhone').value='';
+  if(meta)meta.textContent='No guardian record exists yet. Enter the guardian details above and choose Add another guardian.';
  }
 }
 
@@ -3317,7 +3323,7 @@ $('saveGuardianEmail')?.addEventListener('click',async()=>{
   if(target.guardian_user_id&&prevEmail&&prevEmail!==email){
    const confirmed=await openConfirmModal({
     title:'Update linked guardian email?',
-    message:'This guardian already has a linked parent account. The existing linked user ID will remain unchanged until re-linked.',
+    message:'Changing this email will revoke the current Parent Portal link. The new email must be verified and linked again.',
     details:[
      {label:'Current email',value:prevEmail},
      {label:'New email',value:email}
@@ -3326,11 +3332,11 @@ $('saveGuardianEmail')?.addEventListener('click',async()=>{
    });
    if(!confirmed)return;
   }
-  const {data,error}=await db.from('student_guardians').update({guardian_email:email}).eq('id',target.id).eq('school_id',profile.school_id).select('id,school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
+  const {data,error}=await db.from('student_guardians').update({guardian_email:email,guardian_user_id:target.guardian_user_id&&prevEmail!==email?null:target.guardian_user_id}).eq('id',target.id).eq('school_id',profile.school_id).select('id,school_id,student_id,date_of_birth,guardian_name,guardian_phone,guardian_email,guardian_user_id').single();
   if(error)throw error;
   guardians=guardians.map(g=>g.id===data.id?data:g);
   selectGuardianForEditing(data);
-  parentLinkMessage('Guardian email saved for '+(data.guardian_name||'guardian')+'. You can now send a parent invitation using this email.','success');
+  parentLinkMessage('Guardian email saved. If the previous account was linked, its access was revoked; invite or link the new email.','success');
   renderParentLinks();
   renderStudentDirectory();
   refreshParentInviteStudents();
@@ -3359,6 +3365,8 @@ $('linkParentAccount')?.addEventListener('click',async()=>{
   if(!['admin','head_teacher'].includes(profile?.role))throw new Error('Only school leadership can link parent accounts.');
   const studentId=$('parentLinkStudent').value,email=$('parentLinkEmail').value.trim().toLowerCase();
   if(!studentId||!email)throw new Error('Choose a student and enter the guardian email.');
+  const selectedGuardian=resolveSelectedGuardianRecord(studentId);
+  if(String(selectedGuardian.guardian_email||'').trim().toLowerCase()!==email)throw new Error('Select the exact guardian record whose email you want to link.');
   const {data,error}=await db.rpc('schoolflow_link_parent_account',{p_student_id:studentId,p_parent_email:email});
   if(error)throw error;
   parentLinkMessage('Parent account verified and linked successfully. Guardian records linked: '+data+'.','success');
@@ -3370,8 +3378,9 @@ $('linkParentAccount')?.addEventListener('click',async()=>{
 function renderAdmissions(){
  const q=$('admissionSearch').value.trim().toLowerCase(),filter=$('admissionStatusFilter').value;
  const rows=students.filter(s=>{
-  const g=guardians.find(x=>x.student_id===s.id);
-  return (!q||s.full_name.toLowerCase().includes(q)||(s.student_code||'').toLowerCase().includes(q)||(g?.guardian_name||'').toLowerCase().includes(q)||(g?.guardian_phone||'').toLowerCase().includes(q)||(g?.guardian_email||'').toLowerCase().includes(q))&&(filter==='all'||(s.admission_status||'admitted')===filter);
+  const gs=guardians.filter(x=>x.student_id===s.id);
+  const guardianSearch=gs.some(g=>[g.guardian_name,g.guardian_phone,g.guardian_email].filter(Boolean).join(' ').toLowerCase().includes(q));
+  return (!q||s.full_name.toLowerCase().includes(q)||(s.student_code||'').toLowerCase().includes(q)||guardianSearch)&&(filter==='all'||(s.admission_status||'admitted')===filter);
  });
  const pending=students.filter(s=>(s.admission_status||'admitted')==='pending').length;
  $('admissionCount').textContent=pending+' pending · '+students.length+' total';
@@ -3379,8 +3388,10 @@ function renderAdmissions(){
  $('admissionsList').innerHTML=rows.map(s=>{
   const cl=classes.find(c=>c.id===s.class_id);
   const status=s.admission_status||'admitted';
-  const g=guardians.find(x=>x.student_id===s.id);
-  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(s.full_name)+'</strong><br><small>'+esc(s.student_code||'Admission number pending')+' · '+esc(cl?.name||'Class unavailable')+'</small><br><small>Admission date: '+esc(s.admission_date||'Not set')+' · Guardian: '+esc(g?.guardian_name||'Not provided')+' · '+esc(g?.guardian_phone||'No phone')+(g?.guardian_email?' · '+esc(g.guardian_email):'')+'</small>'+(g?.date_of_birth?'<br><small>Date of birth: '+esc(g.date_of_birth)+'</small>':'')+'<br><span class="status">'+esc(status)+'</span></div>'+(canReview&&status==='pending'?'<div class="row"><button type="button" data-admission-action="approve" data-student-id="'+esc(s.id)+'">Approve</button><button type="button" class="danger" data-admission-action="reject" data-student-id="'+esc(s.id)+'">Reject</button></div>':'')+'</div>';
+  const gs=guardians.filter(x=>x.student_id===s.id);
+  const guardianText=gs.length?gs.map(g=>(g.guardian_name||'Unnamed guardian')+' · '+(g.guardian_phone||'No phone')+(g.guardian_email?' · '+g.guardian_email:'')).join(' | '):'Not provided';
+  const dob=gs.find(g=>g.date_of_birth)?.date_of_birth;
+  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(s.full_name)+'</strong><br><small>'+esc(s.student_code||'Admission number pending')+' · '+esc(cl?.name||'Class unavailable')+'</small><br><small>Admission date: '+esc(s.admission_date||'Not set')+' · Guardians: '+esc(guardianText)+'</small>'+(dob?'<br><small>Date of birth: '+esc(dob)+'</small>':'')+'<br><span class="status">'+esc(status)+'</span></div>'+(canReview&&status==='pending'?'<div class="row"><button type="button" data-admission-action="approve" data-student-id="'+esc(s.id)+'">Approve</button><button type="button" class="danger" data-admission-action="reject" data-student-id="'+esc(s.id)+'">Reject</button></div>':'')+'</div>';
  }).join('')||'<p class="muted">No applications match this filter.</p>';
  syncPublicAdmissionLinkCard();
  analyticsCentre.renderModuleStrips('admissions');
@@ -6956,14 +6967,14 @@ function renderStudentProfileGuardians(studentId){
  box.innerHTML='<div class="row-tight" style="justify-content:space-between;margin-bottom:8px"><h4 style="margin:0">Parents &amp; guardians</h4><span class="status">'+gs.length+(gs.length===1?' guardian':' guardians')+'</span></div>'+(gs.length
   ?gs.map(g=>{
    const badge=g.guardian_user_id?'Parent account linked':g.guardian_email?'Email saved · ready to invite':'Email needed';
-   return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+'</small>'+(g.date_of_birth?'<br><small>Student DOB: '+esc(g.date_of_birth)+'</small>':'')+'<br><span class="status">'+esc(badge)+'</span></div><button type="button" class="secondary btn-sm" data-profile-manage-guardian="'+esc(g.student_id)+'">Manage in Parents &amp; guardians</button></div>';
+   return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(g.guardian_name||'Unnamed guardian')+'</strong><br><small>Phone: '+esc(g.guardian_phone||'No phone recorded')+' · Email: '+esc(g.guardian_email||'No email recorded')+'</small>'+(g.date_of_birth?'<br><small>Student DOB: '+esc(g.date_of_birth)+'</small>':'')+'<br><span class="status">'+esc(badge)+'</span></div><button type="button" class="secondary btn-sm" data-profile-manage-guardian="'+esc(g.id)+'">Manage in Parents &amp; guardians</button></div>';
   }).join('')
   :'<p class="muted">No guardian record is attached to this student yet.</p>');
 }
 $('studentProfileGuardians')?.addEventListener('click',e=>{
  const btn=e.target.closest('[data-profile-manage-guardian]');
  if(!btn)return;
- const g=guardians.find(x=>x.student_id===btn.dataset.profileManageGuardian);
+ const g=guardians.find(x=>x.id===btn.dataset.profileManageGuardian);
  setTab('parents');
  if(g){
   selectGuardianForEditing(g);

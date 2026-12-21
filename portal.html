@@ -2961,6 +2961,20 @@
 
       <div id="admCfgStatus" class="message hidden" role="status" aria-live="polite"></div>
 
+      <section id="studentLoginCodeCard" class="sf-adm-cfg-form hidden" style="margin-bottom:18px">
+        <div class="sf-adm-section-head">
+          <h3>Student Portal Login Code</h3>
+          <p class="muted">Share this school code with students and guardians. Students use it with their admission number and password to sign in.</p>
+        </div>
+        <div class="row" style="align-items:center;gap:10px;flex-wrap:wrap">
+          <input id="studentLoginCodeInput" type="text" readonly aria-label="School student login code" style="max-width:220px;font-family:'JetBrains Mono',monospace;font-weight:700;letter-spacing:1px">
+          <button id="copyStudentLoginCodeBtn" type="button" class="secondary btn-sm">Copy code</button>
+          <button id="refreshStudentLoginCodeBtn" type="button" class="secondary btn-sm">Refresh</button>
+        </div>
+        <p id="studentLoginCodeStatus" class="muted" role="status" aria-live="polite"></p>
+        <p class="muted" style="font-size:12px">This is a school identifier, not a password. Keep each student's admission number and password private.</p>
+      </section>
+
       <div id="admCfgWorkspace" class="sf-adm-cfg-grid">
         <form id="admissionNumberConfigForm" class="sf-adm-cfg-form" novalidate>
           <div class="sf-adm-section-head">

@@ -4818,3 +4818,15 @@ test("multi-school admission and student lookup migration scopes access to the a
   assert.match(migration, /schoolflow_current_user_subscription_access_allowed/i);
   assert.match(migration, /p\.role = 'admin'/i);
 });
+
+
+test("guardian-assisted activation ignores a non-student session on the shared browser", () => {
+  const source = fs.readFileSync(
+    path.resolve("supabase/functions/student-activate/index.ts"),
+    "utf8"
+  );
+  assert.match(source, /A parent or staff member may be helping on the same browser/);
+  assert.match(source, /currentUserId = null/);
+  assert.match(source, /else if \(claim\.existing_user_id\)/);
+  assert.match(source, /Student activation is temporarily unavailable/);
+});

@@ -5215,7 +5215,8 @@ $('generateCard').addEventListener('click',async()=>{
  try{
   const studentId=$('cardStudent').value,year=$('cardYear').value.trim(),term=$('cardTerm').value;
   if(!studentId||!year)throw new Error('Choose a student and academic year first.');
-  const s=students.find(x=>x.id===studentId);if(!s)throw new Error('Student not found in the selected class.');\n  await requireCompleteClassResults(s.class_id,year,term);
+  const s=students.find(x=>x.id===studentId);if(!s)throw new Error('Student not found in the selected class.');
+  await requireCompleteClassResults(s.class_id,year,term);
   const {data,error}=await db.from('student_results').select('subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks').eq('school_id',profile.school_id).eq('student_id',studentId).eq('academic_year',year).eq('term',term).order('subject');
   if(error)throw error;if(!data?.length)throw new Error('No results found for this student, academic year and term.');
   const {data:school}=await db.from('schools').select('name').eq('id',profile.school_id).maybeSingle();schoolDisplayName=school?.name||'SchoolFlow';
@@ -10505,7 +10506,8 @@ $('printAllClassCardsBtn')?.addEventListener('click',async()=>{
   const year=($('cardYear')?.value||$('resultYear')?.value||'').trim();
   const term=$('cardTerm')?.value||$('resultTerm')?.value||'First Term';
   if(!classId||!year)throw new Error('Select a class and academic year first.');
-  await requireCompleteClassResults(classId,year,term);\n  const clsName=classes.find(c=>c.id===classId)?.name||'Class';
+  await requireCompleteClassResults(classId,year,term);
+  const clsName=classes.find(c=>c.id===classId)?.name||'Class';
   const {data:allResults,error}=await db.from('student_results').select('student_id,subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks').eq('school_id',profile.school_id).eq('class_id',classId).eq('academic_year',year).eq('term',term).order('subject');
   if(error)throw error;
   if(!allResults?.length)throw new Error('No saved subject results found for '+clsName+' in '+year+' · '+term+'.');

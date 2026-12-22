@@ -5229,3 +5229,17 @@ test("staff profile photo uploads use the private bucket and update the signed-i
   assert.ok(portal.includes("eq('user_id',user.id)"));
   assert.ok(portal.includes("createSignedUrl(data.object_path,3600)"));
 });
+
+
+test("public admissions handlers are exposed through Vercel API routes", () => {
+  const schoolRoute = fs.readFileSync(
+    path.resolve("api/admissions/public-school.js"),
+    "utf8"
+  );
+  const applyRoute = fs.readFileSync(
+    path.resolve("api/admissions/public-apply.js"),
+    "utf8"
+  );
+  assert.ok(schoolRoute.includes("handlePublicSchoolInfoRequest"));
+  assert.ok(applyRoute.includes("handlePublicApplyRequest"));
+});

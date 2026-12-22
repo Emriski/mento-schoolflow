@@ -14195,13 +14195,23 @@ async function saveStudentProfilePhoto(studentId,dataUrl,{source='profile'}={}){
  const stu=students.find(s=>s.id===studentId);
  if(!stu)return;
  if(!canManageStudentProfilePhoto(profile?.role)){
-  const errMsg='Only school administrators or headteachers can update student photos.';
+  const errMsg='Only school administrators or head teachers can update student photos.';
   if(source==='idcard')idCardSetStatus(errMsg,'error');
   else if($('studentProfilePhotoStatus')){$('studentProfilePhotoStatus').className='sf-inline-error-text';$('studentProfilePhotoStatus').textContent=errMsg;}
   return;
  }
 
  const cleanPhoto=dataUrl?sanitizeStudentPhotoSource(dataUrl,220000):'';
+ if(dataUrl&&!cleanPhoto){
+  const errMsg='The selected photo could not be validated. Please choose a PNG, JPG, or WebP image and try again.';
+  if(source==='idcard')idCardSetStatus(errMsg,'error');
+  if(activeProfileStudentId===studentId&&$('studentProfilePhotoStatus')){
+   $('studentProfilePhotoStatus').className='sf-inline-error-text';
+   $('studentProfilePhotoStatus').textContent=errMsg;
+  }
+  showToast(errMsg,{type:'error',title:'Invalid student photo',key:'student-photo'});
+  return;
+ }
  const idUploadBtn=$('idCardUploadPhotoBtn');
  const idRemoveBtn=$('idCardRemovePhotoBtn');
  const profUploadBtn=$('studentProfileUploadPhotoBtn');
@@ -14215,26 +14225,30 @@ async function saveStudentProfilePhoto(studentId,dataUrl,{source='profile'}={}){
   $('studentProfilePhotoStatus').textContent=workingMsg;
  }
 
- // Update local cache & state immediately so profile, directory, register, admissions & ID cards stay in sync
- setCachedStudentPhoto(profile?.school_id,studentId,cleanPhoto);
- stu.photo_url=cleanPhoto||null;
- if(activeProfileStudentId===studentId)renderStudentProfilePhoto(stu);
- if(idCardActiveStudentIds.includes(studentId))renderStudentIdCardModal();
- renderStudentDirectory();
- renderRegister();
- renderIntake();
- if(['admin','head_teacher'].includes(profile?.role)){
-  renderAdmissions();
-  renderParentLinks();
- }
-
  try{
-  const {error}=await db
-   .from('students')
-   .update({photo_url:cleanPhoto||null})
-   .eq('id',studentId)
-   .eq('school_id',profile.school_id);
+  const {data,error}=await db.rpc('schoolflow_update_student_photo',{
+   p_student_id:studentId,
+   p_photo_url:cleanPhoto||null,
+  });
   if(error)throw error;
+  const savedRow=Array.isArray(data)?data[0]:data;
+  if(!savedRow||savedRow.id!==studentId){
+   throw new Error('Supabase did not confirm that this student photo was saved. Please try again.');
+  }
+
+  // Update local UI only after the database confirms persistence.
+  setCachedStudentPhoto(profile?.school_id,studentId,cleanPhoto);
+  stu.photo_url=cleanPhoto||null;
+  if(activeProfileStudentId===studentId)renderStudentProfilePhoto(stu);
+  if(idCardActiveStudentIds.includes(studentId))renderStudentIdCardModal();
+  renderStudentDirectory();
+  renderRegister();
+  renderIntake();
+  if(['admin','head_teacher'].includes(profile?.role)){
+   renderAdmissions();
+   renderParentLinks();
+  }
+
   const okMsg=cleanPhoto
    ?('Student photo saved ('+estimateDataUrlKb(cleanPhoto)+' KB) and synced across staff & parent portals.')
    :'Student photo removed.';
@@ -14258,7 +14272,6 @@ async function saveStudentProfilePhoto(studentId,dataUrl,{source='profile'}={}){
   [idUploadBtn,idRemoveBtn,profUploadBtn,profRemoveBtn].forEach(b=>{if(b)b.disabled=!canEdit;});
  }
 }
-
 async function saveActiveStudentPhoto(dataUrl){
  if(idCardActiveStudentIds.length!==1)return;
  await saveStudentProfilePhoto(idCardActiveStudentIds[0],dataUrl,{source:'idcard'});

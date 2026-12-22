@@ -5102,6 +5102,27 @@ async function computeCumulativeSummaryForStudents(studentIds,year){
  }catch(_e){}
  return out;
 }
+async function requireCompleteClassResults(classId,year,term){
+ const {data,error}=await db.rpc('schoolflow_validate_class_result_completeness',{
+  p_school_id:profile?.school_id,
+  p_class_id:classId,
+  p_academic_year:year,
+  p_term:term
+ });
+ if(error)throw new Error('SchoolFlow could not verify the full class results. Generation has been blocked for safety. '+(error.message||'Please try again.'));
+ if(!data?.ok){
+  const missing=Array.isArray(data?.missing)?data.missing:[];
+  const details=missing.slice(0,12).map(x=>{
+   const teacher=String(x.teacher_name||'Teacher not assigned').trim();
+   return '• '+String(x.student_name||'Student')+' — '+String(x.subject||'Subject')+' ('+teacher+')';
+  });
+  const remaining=missing.length>details.length?'\n…and '+(missing.length-details.length)+' more missing entries.':'';
+  const reason=data?.message||'Some required marks are missing.';
+  throw new Error(reason+(missing.length?'\n\nOutstanding marks ('+missing.length+'):\n'+details.join('\n')+remaining:''));
+ }
+ return data;
+}
+
 $('resultClass').addEventListener('change',()=>{fillResultStudentOptions();loadResults().catch(e=>msg(e.message||'Unable to load results.','error'))});
 ['resultYear','resultTerm'].forEach(id=>$(id).addEventListener('change',()=>loadResults().catch(e=>msg(e.message||'Unable to load results.','error'))));
 $('resultList').addEventListener('click',async e=>{
@@ -5193,7 +5214,7 @@ $('generateCard').addEventListener('click',async()=>{
  try{
   const studentId=$('cardStudent').value,year=$('cardYear').value.trim(),term=$('cardTerm').value;
   if(!studentId||!year)throw new Error('Choose a student and academic year first.');
-  const s=students.find(x=>x.id===studentId);if(!s)throw new Error('Student not found in the selected class.');
+  const s=students.find(x=>x.id===studentId);if(!s)throw new Error('Student not found in the selected class.');\n  await requireCompleteClassResults(s.class_id,year,term);
   const {data,error}=await db.from('student_results').select('subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks').eq('school_id',profile.school_id).eq('student_id',studentId).eq('academic_year',year).eq('term',term).order('subject');
   if(error)throw error;if(!data?.length)throw new Error('No results found for this student, academic year and term.');
   const {data:school}=await db.from('schools').select('name').eq('id',profile.school_id).maybeSingle();schoolDisplayName=school?.name||'SchoolFlow';
@@ -10463,7 +10484,7 @@ $('printAllClassCardsBtn')?.addEventListener('click',async()=>{
   const year=($('cardYear')?.value||$('resultYear')?.value||'').trim();
   const term=$('cardTerm')?.value||$('resultTerm')?.value||'First Term';
   if(!classId||!year)throw new Error('Select a class and academic year first.');
-  const clsName=classes.find(c=>c.id===classId)?.name||'Class';
+  await requireCompleteClassResults(classId,year,term);\n  const clsName=classes.find(c=>c.id===classId)?.name||'Class';
   const {data:allResults,error}=await db.from('student_results').select('student_id,subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks').eq('school_id',profile.school_id).eq('class_id',classId).eq('academic_year',year).eq('term',term).order('subject');
   if(error)throw error;
   if(!allResults?.length)throw new Error('No saved subject results found for '+clsName+' in '+year+' · '+term+'.');

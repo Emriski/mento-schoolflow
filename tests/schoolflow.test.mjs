@@ -5253,3 +5253,14 @@ test("AI and config API routes are consolidated without changing their public pa
   assert.ok(configRoute.includes('action === "features"'));
   assert.ok(configRoute.includes('action === "maps"'));
 });
+
+
+test("staff profile photo upload is directly visible from the signed-in top bar", () => {
+  const html = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  const portal = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(html.includes('id="topUserPhotoEditBtn"'));
+  assert.ok(html.includes('aria-label="Edit your profile photo"'));
+  assert.ok(css.includes(".top-user-photo-edit"));
+  assert.ok(portal.includes("topUserPhotoEditBtn"));
+});

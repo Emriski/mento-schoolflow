@@ -4659,6 +4659,7 @@ const studentGradeBook=createGradeBookController({
 
 async function loadResults(){
  if(!profile)return;
+ if($('reopenResultBatchBtn'))$('reopenResultBatchBtn').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role));
  if(!$('resultYear').value)$('resultYear').value=currentAcademicYear();
  if(!$('cardYear').value)$('cardYear').value=$('resultYear').value;
  const prevClassId=$('resultClass').value;
@@ -5103,13 +5104,13 @@ async function computeCumulativeSummaryForStudents(studentIds,year){
  return out;
 }
 async function requireCompleteClassResults(classId,year,term){
- const {data,error}=await db.rpc('schoolflow_validate_class_result_completeness',{
+ const {data,error}=await db.rpc('schoolflow_lock_class_result_batch',{
   p_school_id:profile?.school_id,
   p_class_id:classId,
   p_academic_year:year,
   p_term:term
  });
- if(error)throw new Error('SchoolFlow could not verify the full class results. Generation has been blocked for safety. '+(error.message||'Please try again.'));
+ if(error)throw new Error('SchoolFlow could not verify and lock the full class results. Generation has been blocked for safety. '+(error.message||'Please try again.'));
  if(!data?.ok){
   const missing=Array.isArray(data?.missing)?data.missing:[];
   const details=missing.slice(0,12).map(x=>{
@@ -10474,6 +10475,26 @@ $('runResultsCsvImport')?.addEventListener('click',async()=>{
  }
 });
 
+$('reopenResultBatchBtn')?.addEventListener('click',async()=>{
+ if(!['admin','head_teacher'].includes(profile?.role)){
+  msg('Only the school administrator or head teacher can reopen a generated result batch.','error');
+  return;
+ }
+ const classId=$('resultClass')?.value||'';
+ const year=($('cardYear')?.value||$('resultYear')?.value||'').trim();
+ const term=$('cardTerm')?.value||$('resultTerm')?.value||'First Term';
+ if(!classId||!year){msg('Select a class, academic year and term first.','error');return;}
+ const reason=window.prompt('Why must this result batch be reopened? Enter at least 10 characters.','');
+ if(reason===null)return;
+ try{
+  const {data,error}=await db.rpc('schoolflow_reopen_class_result_batch',{
+   p_school_id:profile.school_id,p_class_id:classId,p_academic_year:year,p_term:term,p_reason:reason
+  });
+  if(error)throw error;
+  if(!data?.ok)throw new Error(data?.message||'Could not reopen the result batch.');
+  msg(data.message||'Result batch reopened for correction.','success');
+ }catch(err){msg(err.message||'Could not reopen the result batch.','error');}
+});
 $('printAllClassCardsBtn')?.addEventListener('click',async()=>{
  const btn=$('printAllClassCardsBtn');
  btn.disabled=true;
@@ -10488,8 +10509,11 @@ $('printAllClassCardsBtn')?.addEventListener('click',async()=>{
   const {data:allResults,error}=await db.from('student_results').select('student_id,subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks').eq('school_id',profile.school_id).eq('class_id',classId).eq('academic_year',year).eq('term',term).order('subject');
   if(error)throw error;
   if(!allResults?.length)throw new Error('No saved subject results found for '+clsName+' in '+year+' · '+term+'.');
+  const eligibleStudentIds=new Set(students.filter(st=>st.class_id===classId&&st.active&&(st.admission_status||'admitted')==='admitted').map(st=>st.id));
+  const resultRows=allResults.filter(row=>eligibleStudentIds.has(row.student_id));
+  if(!resultRows.length)throw new Error('No eligible active students have reportable marks for this class.');
   const byStudent=new Map();
-  for(const row of allResults){
+  for(const row of resultRows){
    if(!byStudent.has(row.student_id))byStudent.set(row.student_id,[]);
    byStudent.get(row.student_id).push(row);
   }

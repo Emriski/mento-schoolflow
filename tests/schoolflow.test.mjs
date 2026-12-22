@@ -5264,3 +5264,21 @@ test("staff profile photo upload is directly visible from the signed-in top bar"
   assert.ok(css.includes(".top-user-photo-edit"));
   assert.ok(portal.includes("topUserPhotoEditBtn"));
 });
+
+test("school administrators can rename their school through a restricted RPC and branding settings", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261222190000_school_admin_can_rename_school.sql"),
+    "utf8"
+  );
+  const html = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const portal = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(migration.includes("schoolflow_update_school_name"));
+  assert.ok(migration.includes("private.schoolflow_announcement_has_role"));
+  assert.ok(migration.includes("ARRAY['admin']::text[]"));
+  assert.ok(migration.includes("REVOKE ALL ON FUNCTION public.schoolflow_update_school_name(text) FROM PUBLIC, anon"));
+  assert.ok(migration.includes("GRANT EXECUTE ON FUNCTION public.schoolflow_update_school_name(text) TO authenticated"));
+  assert.ok(html.includes('id="schoolBrandNameInput"'));
+  assert.ok(html.includes('id="schoolBrandNameSaveBtn"'));
+  assert.ok(portal.includes("db.rpc('schoolflow_update_school_name'"));
+  assert.ok(portal.includes("profile?.role!=='admin'"));
+});

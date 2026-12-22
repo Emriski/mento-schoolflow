@@ -5156,7 +5156,7 @@ test("report-card generation locks complete class batches and leadership can reo
 
 test("attendance and guardian RLS policy helpers are private-only SECURITY DEFINER functions", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261222080000_move_rls_helpers_to_private_schema.sql"),
+    path.resolve("supabase/migrations/20261222073904_move_rls_helpers_to_private_schema.sql"),
     "utf8"
   );
   for (const name of [

@@ -5207,3 +5207,25 @@ test("results page refreshes lock status and teacher alerts whenever class resul
   assert.ok(loadBlock.includes("await loadResultCompletionAlerts(classId,year,term)"));
   assert.ok(loadBlock.includes("await loadResultBatchStatus(classId,year,term)"));
 });
+
+
+test("staff profile photos use private storage and owner-scoped access policies", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261222150000_staff_profile_photo_storage.sql"),
+    "utf8"
+  );
+  assert.ok(migration.includes("CREATE TABLE IF NOT EXISTS public.staff_profile_photos"));
+  assert.ok(migration.includes("VALUES ('staff-profile-photos', 'staff-profile-photos', false"));
+  assert.ok(migration.includes("(storage.foldername(name))[1] = (SELECT auth.uid())::text"));
+  assert.ok(migration.includes("private.schoolflow_announcement_has_role"));
+  assert.ok(migration.includes("private.schoolflow_current_user_subscription_access_allowed"));
+  assert.ok(migration.includes("GRANT SELECT, INSERT, UPDATE, DELETE ON public.staff_profile_photos TO authenticated"));
+});
+
+test("staff profile photo uploads use the private bucket and update the signed-in user's workspace avatar", () => {
+  const portal = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(portal.includes("db.storage.from('staff-profile-photos')"));
+  assert.ok(portal.includes("upsert:true"));
+  assert.ok(portal.includes("eq('user_id',user.id)"));
+  assert.ok(portal.includes("createSignedUrl(data.object_path,3600)"));
+});

@@ -4674,7 +4674,7 @@ async function assertClassResultCompleteness(classId,year,term){
   );
   if(missing.length>8)details.push('…and '+(missing.length-8)+' more missing entries.');
   const message=String(data?.message||'Result generation is blocked until all class marks are complete.');
-  throw new Error(details.length?message+'\\n'+details.join('\\n'):message);
+  throw new Error(details.length?message+'\n'+details.join('\n'):message);
  }
  return data;
 }

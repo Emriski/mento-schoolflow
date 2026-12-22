@@ -4657,13 +4657,26 @@ const studentGradeBook=createGradeBookController({
  },
 });
 
-async function loadResultCompletionAlerts(classId,year,term){
+async function loadResultCompletionAlerts(classId,year,term,{skipValidation=false}={}){
  const el=$('resultCompletionAlerts');
  if(!el)return;
  if(!profile?.school_id||!classId||!year||!term){
   el.innerHTML='';
   el.classList.add('hidden');
   return;
+ }
+ if(!skipValidation){
+  const {error:validationError}=await db.rpc('schoolflow_validate_class_result_completeness',{
+   p_school_id:profile.school_id,
+   p_class_id:classId,
+   p_academic_year:year,
+   p_term:term
+  });
+  if(validationError){
+   el.innerHTML='<strong>Could not verify class result completeness.</strong> '+esc(validationError.message||'Please refresh and try again.');
+   el.classList.remove('hidden');
+   return;
+  }
  }
  const {data,error}=await db.from('class_result_completion_alerts')
   .select('id,subject_name,teacher_name,missing_count,missing_students')
@@ -4705,7 +4718,7 @@ async function assertClassResultCompleteness(classId,year,term){
   p_term:term
  });
  if(error)throw error;
- await loadResultCompletionAlerts(classId,year,term);
+ await loadResultCompletionAlerts(classId,year,term,{skipValidation:true});
  if(!data||data.ok!==true){
   const missing=Array.isArray(data?.missing)?data.missing:[];
   const details=missing.slice(0,8).map(item=>

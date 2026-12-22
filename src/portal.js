@@ -4657,6 +4657,36 @@ const studentGradeBook=createGradeBookController({
  },
 });
 
+async function loadResultCompletionAlerts(classId,year,term){
+ const panel=$('resultCompletionAlerts');
+ if(!panel||!profile)return;
+ if(!classId||!year||!['admin','head_teacher','teacher'].includes(profile.role)){
+  panel.classList.add('hidden');panel.innerHTML='';return;
+ }
+ const {error:refreshError}=await db.rpc('schoolflow_validate_class_result_completeness',{
+  p_school_id:profile.school_id,p_class_id:classId,p_academic_year:year,p_term:term
+ });
+ if(refreshError){panel.classList.add('hidden');return;}
+ let query=db.from('class_result_completion_alerts')
+  .select('id,class_id,subject_name,teacher_name,missing_count,missing_students,academic_year,term')
+  .eq('school_id',profile.school_id).eq('class_id',classId)
+  .eq('academic_year',year).eq('term',term).eq('status','open');
+ if(profile.role==='teacher')query=query.eq('teacher_id',user.id);
+ const {data,error}=await query.order('updated_at',{ascending:false}).limit(20);
+ if(error||!data?.length){panel.classList.add('hidden');panel.innerHTML='';return;}
+ const className=classes.find(c=>c.id===classId)?.name||'Selected class';
+ panel.innerHTML='<div class="section-bar"><div><h3>Outstanding marks — teacher action required</h3><p class="muted">These subjects still have students with missing or incomplete marks. Result generation remains blocked until every entry is complete.</p></div><span class="status">'+data.length+' subject alert'+(data.length===1?'':'s')+'</span></div>'+
+  data.map(a=>{
+   const names=(Array.isArray(a.missing_students)?a.missing_students:[]).map(x=>esc(x.student_name||'Student')).join(', ');
+   const teacher=esc(a.teacher_name||'Teacher not assigned');
+   return '<div class="sf-alert-row" style="display:flex;justify-content:space-between;gap:12px;align-items:flex-start;padding:12px 0;border-top:1px solid var(--border,#e2e8f0)">'+
+    '<div><strong>'+esc(a.subject_name)+'</strong><p class="muted" style="margin:4px 0">'+esc(className)+' · '+esc(a.term)+' · '+esc(a.academic_year)+' · '+Number(a.missing_count||0)+' student(s) outstanding</p>'+
+    '<p style="margin:4px 0;font-size:13px">Students: '+(names||'See subject register')+'</p>'+
+    '<p class="muted" style="margin:4px 0;font-size:12px">Responsible teacher: '+teacher+'</p></div>'+
+    '<button type="button" class="secondary" data-result-alert-open data-class-id="'+esc(a.class_id)+'" data-subject="'+esc(a.subject_name)+'">Open marks</button></div>';
+  }).join('');
+ panel.classList.remove('hidden');
+}
 async function loadResults(){
  if(!profile)return;
  if($('reopenResultBatchBtn'))$('reopenResultBatchBtn').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role));
@@ -4680,6 +4710,7 @@ async function loadResults(){
  yearResultRecords=data||[];
  resultRecords=yearResultRecords.filter(r=>r.term===term);
  renderResults();
+ loadResultCompletionAlerts(classId,year,term).catch(()=>{});
  if(typeof syncAffectiveFormForSelectedStudent==='function')syncAffectiveFormForSelectedStudent().catch(()=>{});
 }
 function gradeFromPercent(pct){
@@ -5124,6 +5155,18 @@ async function requireCompleteClassResults(classId,year,term){
  return data;
 }
 
+$('resultCompletionAlerts')?.addEventListener('click',e=>{
+ const btn=e.target.closest('[data-result-alert-open]');if(!btn)return;
+ const classId=btn.dataset.classId||'';
+ const subject=btn.dataset.subject||'';
+ if($('resultClass'))$('resultClass').value=classId;
+ fillResultStudentOptions();
+ if($('resultSubject'))$('resultSubject').value=subject;
+ loadResults().then(()=>{
+  $('resultForm')?.scrollIntoView({behavior:'smooth',block:'start'});
+  $('resultStudent')?.focus();
+ }).catch(err=>msg(err.message||'Could not open the subject marks.','error'));
+});
 $('resultClass').addEventListener('change',()=>{fillResultStudentOptions();loadResults().catch(e=>msg(e.message||'Unable to load results.','error'))});
 ['resultYear','resultTerm'].forEach(id=>$(id).addEventListener('change',()=>loadResults().catch(e=>msg(e.message||'Unable to load results.','error'))));
 $('resultList').addEventListener('click',async e=>{

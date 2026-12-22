@@ -5171,3 +5171,16 @@ test("attendance and guardian RLS policy helpers are private-only SECURITY DEFIN
   assert.ok(migration.includes("REVOKE EXECUTE ON FUNCTION public.schoolflow_staff_can_access_session"));
   assert.ok(migration.includes("REVOKE EXECUTE ON FUNCTION public.schoolflow_student_in_school"));
 });
+
+
+test("atomic fee-record RPC is restored with a pinned search path and subscription guard", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261222074739_harden_atomic_fee_record_rpc.sql"),
+    "utf8"
+  );
+  assert.ok(migration.includes("CREATE OR REPLACE FUNCTION public.schoolflow_save_fee_record"));
+  assert.ok(migration.includes("SET search_path TO ''"));
+  assert.ok(migration.includes("private.schoolflow_current_user_subscription_access_allowed(v_school_id)"));
+  assert.ok(migration.includes("ON CONFLICT (student_id, academic_year, term) DO NOTHING"));
+  assert.ok(migration.includes("GRANT EXECUTE ON FUNCTION public.schoolflow_save_fee_record"));
+});

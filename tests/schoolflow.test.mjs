@@ -5167,7 +5167,7 @@ test("attendance and guardian RLS policy helpers are private-only SECURITY DEFIN
     assert.ok(migration.includes("CREATE OR REPLACE FUNCTION " + name));
     assert.ok(migration.includes("GRANT EXECUTE ON FUNCTION " + name));
   }
-  assert.match(migration, /REVOKE EXECUTE ON FUNCTION public\\.schoolflow_staff_can_access_attendance/);
-  assert.match(migration, /REVOKE EXECUTE ON FUNCTION public\\.schoolflow_staff_can_access_session/);
-  assert.match(migration, /REVOKE EXECUTE ON FUNCTION public\\.schoolflow_student_in_school/);
+  assert.ok(migration.includes("REVOKE EXECUTE ON FUNCTION public.schoolflow_staff_can_access_attendance"));
+  assert.ok(migration.includes("REVOKE EXECUTE ON FUNCTION public.schoolflow_staff_can_access_session"));
+  assert.ok(migration.includes("REVOKE EXECUTE ON FUNCTION public.schoolflow_student_in_school"));
 });

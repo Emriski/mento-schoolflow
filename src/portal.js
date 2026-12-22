@@ -2656,13 +2656,120 @@ async function loadProfile(authSession=null){
  await refreshFinanceAccess();
 }
 async function workspaceStep(label,task){msg('Signed in. '+label+'…');try{return await task()}catch(error){throw new Error(label+' failed: '+(error?.message||String(error)))}}
+function setTopUserAvatar(imageUrl=''){
+ const el=$('topUserAvatar');
+ if(!el)return;
+ el.textContent='';
+ if(imageUrl){
+  const img=document.createElement('img');
+  img.src=imageUrl;
+  img.alt='';
+  img.decoding='async';
+  img.style.cssText='width:100%;height:100%;display:block;object-fit:cover;border-radius:inherit';
+  el.appendChild(img);
+  return;
+ }
+ const initials=String(profile?.full_name||'SF').trim().split(/\\s+/).filter(Boolean).slice(0,2).map(n=>n.charAt(0)).join('').toUpperCase()||'SF';
+ el.textContent=initials;
+}
+
+async function loadStaffProfilePhoto(){
+ setTopUserAvatar('');
+ if(!user?.id||!profile?.school_id)return;
+ const {data,error}=await db.from('staff_profile_photos')
+  .select('object_path')
+  .eq('user_id',user.id)
+  .eq('school_id',profile.school_id)
+  .maybeSingle();
+ if(error)throw error;
+ if(!data?.object_path)return;
+ const {data:signed,error:signedError}=await db.storage.from('staff-profile-photos')
+  .createSignedUrl(data.object_path,3600);
+ if(signedError)throw signedError;
+ if(signed?.signedUrl)setTopUserAvatar(signed.signedUrl);
+}
+
+async function saveStaffProfilePhoto(file){
+ if(!user?.id||!profile?.school_id)throw new Error('Your staff workspace is not ready. Please sign in again.');
+ if(!['admin','head_teacher','teacher'].includes(profile.role))throw new Error('Only school staff can update a profile photo.');
+ if(!file||!/^image\\/(png|jpeg|webp)$/i.test(file.type))throw new Error('Choose a PNG, JPG, or WebP image.');
+ if(file.size>8*1024*1024)throw new Error('Choose an image smaller than 8 MB.');
+ const dataUrl=await compressStudentPhotoToDataUrl(file);
+ const blob=await (await fetch(dataUrl)).blob();
+ const objectPath=user.id+'/'+profile.school_id+'/avatar';
+ const bucket=db.storage.from('staff-profile-photos');
+ const {error:uploadError}=await bucket.upload(objectPath,blob,{
+  contentType:blob.type||'image/webp',
+  cacheControl:'3600',
+  upsert:true
+ });
+ if(uploadError)throw uploadError;
+ const {error:rowError}=await db.from('staff_profile_photos').upsert({
+  user_id:user.id,
+  school_id:profile.school_id,
+  object_path:objectPath,
+  updated_at:new Date().toISOString()
+ },{onConflict:'user_id,school_id'});
+ if(rowError){
+  await bucket.remove([objectPath]).catch(()=>{});
+  throw rowError;
+ }
+ await loadStaffProfilePhoto();
+}
+
+async function removeStaffProfilePhoto(){
+ if(!user?.id||!profile?.school_id)return;
+ const {data,error}=await db.from('staff_profile_photos')
+  .select('object_path')
+  .eq('user_id',user.id)
+  .eq('school_id',profile.school_id)
+  .maybeSingle();
+ if(error)throw error;
+ if(data?.object_path){
+  const {error:removeError}=await db.storage.from('staff-profile-photos').remove([data.object_path]);
+  if(removeError)throw removeError;
+ }
+ const {error:deleteError}=await db.from('staff_profile_photos')
+  .delete()
+  .eq('user_id',user.id)
+  .eq('school_id',profile.school_id);
+ if(deleteError)throw deleteError;
+ setTopUserAvatar('');
+}
+
+$('changeStaffProfilePhotoBtn')?.addEventListener('click',()=>$('staffProfilePhotoInput')?.click());
+$('staffProfilePhotoInput')?.addEventListener('change',async e=>{
+ const file=e.target.files?.[0];
+ e.target.value='';
+ if(!file)return;
+ const btn=$('changeStaffProfilePhotoBtn');
+ if(btn)btn.disabled=true;
+ try{
+  await saveStaffProfilePhoto(file);
+  showToast('Your profile photo has been updated.',{type:'success',title:'Profile photo saved'});
+ }catch(error){
+  showToast(error?.message||'Could not save your profile photo.',{type:'error',title:'Upload failed'});
+ }finally{if(btn)btn.disabled=false}
+});
+$('removeStaffProfilePhotoBtn')?.addEventListener('click',async()=>{
+ const btn=$('removeStaffProfilePhotoBtn');
+ if(btn)btn.disabled=true;
+ try{
+  await removeStaffProfilePhoto();
+  showToast('Your profile photo has been removed.',{type:'success',title:'Profile photo removed'});
+ }catch(error){
+  showToast(error?.message||'Could not remove your profile photo.',{type:'error',title:'Removal failed'});
+ }finally{if(btn)btn.disabled=false}
+});
+
 async function loadWorkspace(){
  if(!user||!profile){show('authView');throw new Error('Your staff profile could not be loaded. Please sign in again.')}
  resetWorkspaceState();show('appView');
  $('welcomeTitle').textContent=profile.full_name;
  const initials=String(profile.full_name||'SF').trim().split(/\s+/).filter(Boolean).slice(0,2).map(n=>n.charAt(0)).join('').toUpperCase()||'SF';
- if($('topUserAvatar'))$('topUserAvatar').textContent=initials;
+ setTopUserAvatar('');
  if($('topUserName'))$('topUserName').textContent=profile.full_name||'Staff';
+ loadStaffProfilePhoto().catch(()=>setTopUserAvatar(''));
  if($('topUserRole'))$('topUserRole').textContent=(profile.role||'staff').replace('_',' ');
  const {data:school,error:schoolError}=await workspaceStep('Loading school details',()=>db.from('schools').select('name,is_demo').eq('id',profile.school_id).maybeSingle());
  if(schoolError)throw new Error('School details failed: '+schoolError.message);

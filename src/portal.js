@@ -10379,14 +10379,18 @@ function validateResultsCsvInput(){
   const subject=(iSubject>=0&&cells[iSubject]?cells[iSubject].trim():fallbackSubject);
   const caRaw=cells[iCa]??'';
   const examRaw=cells[iExam]??'';
-  if(!String(caRaw).trim()&&!String(examRaw).trim())continue;
+  const caEntered=String(caRaw).trim()!=='';
+  const examEntered=String(examRaw).trim()!=='';
+  if(!caEntered&&!examEntered)continue;
   const ca=Number(caRaw);
   const exam=Number(examRaw);
   const caMax=iCaMax>=0&&String(cells[iCaMax]||'').trim()?Number(cells[iCaMax]):fallbackCaMax;
   const examMax=iExamMax>=0&&String(cells[iExamMax]||'').trim()?Number(cells[iExamMax]):fallbackExamMax;
   const remarks=iRemarks>=0?String(cells[iRemarks]||'').trim().slice(0,240):'';
   let error='';
-  if(!student)error='Student not found in selected class';
+  if(!caEntered)error='Missing CA score';
+  else if(!examEntered)error='Missing exam score';
+  else if(!student)error='Student not found in selected class';
   else if(!subject)error='Missing subject name';
   else if(!Number.isFinite(ca)||!Number.isFinite(exam)||!Number.isFinite(caMax)||!Number.isFinite(examMax)||caMax<=0||examMax<=0||ca<0||exam<0||ca>caMax||exam>examMax)error='Score out of valid range';
   evaluated.push({

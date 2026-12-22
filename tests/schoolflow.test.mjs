@@ -5193,7 +5193,7 @@ test("class archiving preserves history and disables direct hard-delete paths", 
   );
   assert.ok(migration.includes("public.schoolflow_set_class_archived"));
   assert.ok(migration.includes("private.schoolflow_subscription_access_allowed(v_school_id)"));
-  assert.ok(migration.includes("REVOKE DELETE ON TABLE public.classes"));
+  assert.ok(migration.includes("revoke delete on table public.classes"));
   assert.ok(migration.includes("schoolflow_delete_class"));
   assert.ok(migration.includes("schoolflow_dedupe_school_classes"));
 });

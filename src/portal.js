@@ -4839,9 +4839,9 @@ function clearResultForm(){
  const classId=$('resultClass')?.value||'';
  const w=typeof getActiveClassWeighting==='function'?getActiveClassWeighting(classId):DEFAULT_GRADE_WEIGHTING;
  const split=computeCaAndExamMax(w);
- $('resultCaScore').value='0';
+ $('resultCaScore').value='';
  $('resultCaMax').value=String(split.caMax);
- $('resultExamScore').value='0';
+ $('resultExamScore').value='';
  $('resultExamMax').value=String(split.examMax);
  if(typeof applyClassWeightingToResultsForm==='function')applyClassWeightingToResultsForm(classId,{overwriteMax:true});
 }
@@ -5180,6 +5180,7 @@ $('resultForm').addEventListener('submit',async e=>{
  e.preventDefault();const form=e.currentTarget;busy(form,true);
  try{
   const classId=$('resultClass').value,studentId=$('resultStudent').value,year=$('resultYear').value.trim(),term=$('resultTerm').value,subject=$('resultSubject').value.trim();
+  if(!$('resultCaScore').value.trim()||!$('resultExamScore').value.trim())throw new Error('Enter both CA and examination scores. If the student scored zero, enter 0 explicitly.');
   const ca=Number($('resultCaScore').value),caMax=Number($('resultCaMax').value),exam=Number($('resultExamScore').value),examMax=Number($('resultExamMax').value);
   if(!classId||!studentId||!year||!subject)throw new Error('Choose a class and student, and enter the academic year and subject.');
   if(!Number.isFinite(ca)||!Number.isFinite(caMax)||!Number.isFinite(exam)||!Number.isFinite(examMax)||caMax<=0||examMax<=0||ca<0||exam<0||ca>caMax||exam>examMax)throw new Error('Scores must be zero or higher and cannot exceed their maximum values.');

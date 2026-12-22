@@ -4734,7 +4734,7 @@ async function loadResults(){
  if(typeof applyClassWeightingToResultsForm==='function'){
   applyClassWeightingToResultsForm(classId,{overwriteMax:!activeResultId});
  }
- if(!classId||!year){yearResultRecords=[];resultRecords=[];renderResults();return}
+ if(!classId||!year){yearResultRecords=[];resultRecords=[];renderResults();await loadResultCompletionAlerts('',year,term);return}
  const {data,error}=await db.from('student_results').select('id,student_id,class_id,subject,academic_year,term,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks,updated_at').eq('school_id',profile.school_id).eq('class_id',classId).eq('academic_year',year).order('subject');
  if(error)throw error;
  yearResultRecords=data||[];

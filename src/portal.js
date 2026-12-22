@@ -4794,6 +4794,7 @@ async function loadResults(){
  resultRecords=yearResultRecords.filter(r=>r.term===term);
  renderResults();
  await loadResultCompletionAlerts(classId,year,term);
+ await loadResultBatchStatus(classId,year,term);
  if(typeof syncAffectiveFormForSelectedStudent==='function')syncAffectiveFormForSelectedStudent().catch(()=>{});
 }
 function gradeFromPercent(pct){

@@ -5140,3 +5140,15 @@ test("result completion alerts are loaded and rendered for the selected class an
   assert.ok(portal.includes("await loadResultCompletionAlerts(classId,year,term)"));
   assert.ok(html.includes('id="resultCompletionAlerts"'));
 });
+
+
+test("report-card generation locks complete class batches and leadership can reopen them with a reason", () => {
+  const portal = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const html = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portal.includes("db.rpc('schoolflow_lock_class_result_batch'"));
+  assert.ok(portal.includes("db.rpc('schoolflow_reopen_class_result_batch'"));
+  assert.ok(portal.includes("minLength:10"));
+  assert.ok(portal.includes("async function loadResultBatchStatus(classId,year,term)"));
+  assert.ok(html.includes('id="resultBatchStatus"'));
+  assert.ok(html.includes('id="reopenResultBatchBtn"'));
+});

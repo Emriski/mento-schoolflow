@@ -74,6 +74,7 @@ import {
   buildQrCodeSvg,
   buildStudentIdCardHtml,
   buildPrintableIdCardsSheetHtml,
+  checkIdCardPrintReadiness,
   getStudentIdCardPrintCss,
   normalizeIdCardCustomization,
   normalizeIssueDateConfig,
@@ -85,6 +86,8 @@ import {
   getContrastTextColor,
   buildEmergencyContactEntries,
 } from "../src/student-id-card.js";
+import { downloadStudentIdCardsPdf } from "../src/student-id-card-pdf.js";
+import { computeStrokeBounds } from "../src/signature-pad.js";
 import {
   decodeCode128FromLuminanceRow,
   decodeCode128FromImageData,
@@ -154,6 +157,20 @@ import {
   handleAdmissionNumberConfigRequest,
   handleRegisterStudentRequest,
 } from "../api/_lib/admission-numbers.js";
+import {
+  STAFF_PROFILE_PHOTO_BUCKET,
+  MAX_PROFILE_PHOTO_BYTES,
+  STAFF_PHOTO_SIGNED_URL_TTL_SECONDS,
+  validateProfilePhotoFile,
+  buildStaffPhotoObjectPath,
+  isOwnedStaffPhotoPath,
+  canManageOwnStaffPhoto,
+  canManageStudentProfilePhoto,
+  sanitizeDisplayPhotoUrl,
+  pickLatestStaffStorageFile,
+  getProfileInitials,
+  renderAvatarInnerHtml,
+} from "../src/profile-photo-utils.js";
 
 // ---------------------------------------------------------------------------
 // Test helpers: lightweight mock HTTP req/res + scoped global.fetch stub
@@ -4713,7 +4730,312 @@ test("41. Unified Student ID Card embeds scannable Gate QR code across HTML, pri
   assert.ok(portalJs.includes("openAttendanceIdCardsModal") && portalJs.includes("downloadRosterIdCardsPdfDirect"));
 });
 
+// ---------------------------------------------------------------------------
+// 42. School Admin & Student Signature Pads + Strict Admin Signature Print Gate
+// ---------------------------------------------------------------------------
+test("42. Student ID Card requires school admin signature before printing/downloading and supports optional student signature", () => {
+  const sampleAdminSigPng =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  const sampleStudentSigPng =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR42mNk+M9QzwAEjDAGACcBA/+74S5sAAAAAElFTkSuQmCC";
 
+  // 1. Signature pad stroke bounds helper handles empty, single-point, and clamped multi-point strokes
+  assert.equal(computeStrokeBounds([]), null);
+  const singleBound = computeStrokeBounds([{ x: 40, y: 20 }], { pad: 8, maxWidth: 320, maxHeight: 100 });
+  assert.deepEqual(singleBound, { x: 32, y: 12, width: 16, height: 16 });
+  const multiBound = computeStrokeBounds(
+    [
+      { x: 4, y: 10 },
+      { x: 315, y: 98 },
+      { x: 140, y: 50 },
+    ],
+    { pad: 10, maxWidth: 320, maxHeight: 100 }
+  );
+  assert.deepEqual(multiBound, { x: 0, y: 0, width: 320, height: 100 });
 
+  // 2. checkIdCardPrintReadiness strictly enforces saved School Admin signature
+  const missingAdmin = checkIdCardPrintReadiness({
+    signatureConfig: { enabled: true, showAuthoritySignature: true, authoritySignatureUrl: "" },
+  });
+  assert.equal(missingAdmin.ready, false);
+  assert.equal(missingAdmin.hasAdminSignature, false);
+  assert.ok(missingAdmin.reason.toLowerCase().includes("admin signature"));
 
+  const unsafeAdmin = checkIdCardPrintReadiness({
+    signatureConfig: { enabled: true, showAuthoritySignature: true, authoritySignatureUrl: "javascript:alert(1)" },
+  });
+  assert.equal(unsafeAdmin.ready, false);
 
+  const disabledSig = checkIdCardPrintReadiness({
+    signatureConfig: { enabled: false, showAuthoritySignature: true, authoritySignatureUrl: sampleAdminSigPng },
+  });
+  assert.equal(disabledSig.ready, false);
+
+  // Valid admin signature passes readiness EVEN when student has NOT signed
+  const readyWithAdminOnly = checkIdCardPrintReadiness({
+    signatureConfig: {
+      enabled: true,
+      showAuthoritySignature: true,
+      authoritySignatureUrl: sampleAdminSigPng,
+      showStudentSignature: true,
+    },
+  });
+  assert.equal(readyWithAdminOnly.ready, true);
+  assert.equal(readyWithAdminOnly.hasAdminSignature, true);
+  assert.equal(readyWithAdminOnly.reason, "");
+
+  // 3. Back face renders admin signature automatically + student signature (or blank signing line when unsigned)
+  const unsignedStudent = {
+    id: "stu-sig-1",
+    full_name: "Chinedu Eze",
+    student_code: "SF/2026/101",
+    class_name: "SS 1A",
+  };
+  const signedStudent = {
+    ...unsignedStudent,
+    signature_url: sampleStudentSigPng,
+  };
+  const adminSigOpts = {
+    schoolName: "Greenfield Academy",
+    orientation: "landscape",
+    academicSession: "2026/2027",
+    includeBack: true,
+    signatureConfig: {
+      enabled: true,
+      showAuthoritySignature: true,
+      authorityLabel: "Principal",
+      authoritySignatureUrl: sampleAdminSigPng,
+      showStudentSignature: true,
+      studentLabel: "Student Signature",
+    },
+  };
+
+  const unsignedHtml = buildStudentIdCardHtml(unsignedStudent, adminSigOpts);
+  assert.ok(unsignedHtml.includes(sampleAdminSigPng), "Admin signature must appear automatically on ID card");
+  assert.ok(unsignedHtml.includes('data-sig-slot="student"'), "Unsigned student must still get a signing line slot");
+  assert.ok(!unsignedHtml.includes("sf-id-sig-img--student"), "Unsigned student must not render a student signature image");
+
+  const signedHtml = buildStudentIdCardHtml(signedStudent, adminSigOpts);
+  assert.ok(signedHtml.includes(sampleAdminSigPng), "Admin signature must appear on signed student ID card");
+  assert.ok(signedHtml.includes("sf-id-sig-img--student"), "Signed student must render their drawn signature image");
+  assert.ok(signedHtml.includes(sampleStudentSigPng), "Student signature data URL must be embedded in the card");
+
+  // 4. Front-only print (includeBack: false) renders compact front signature strip so admin signature still appears
+  const frontOnlyHtml = buildStudentIdCardHtml(signedStudent, { ...adminSigOpts, includeBack: false });
+  assert.ok(frontOnlyHtml.includes("sf-id-front-sig-strip"), "Front-only card must include compact signature strip when admin signature is saved");
+  assert.ok(frontOnlyHtml.includes(sampleAdminSigPng), "Front-only card must embed saved admin signature");
+  assert.ok(frontOnlyHtml.includes(sampleStudentSigPng), "Front-only card must embed student signature when signed");
+
+  // 5. PDF export throws when requireAdminSignature: true and no admin signature is configured
+  assert.throws(
+    () =>
+      downloadStudentIdCardsPdf({
+        students: [unsignedStudent],
+        schoolName: "Greenfield Academy",
+        signatureConfig: { enabled: true, showAuthoritySignature: true, authoritySignatureUrl: "" },
+        requireAdminSignature: true,
+      }),
+    /admin signature/i
+  );
+
+  // 6. Portal HTML, JS, school-media, and CSS wiring checks
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const mediaJs = fs.readFileSync(path.resolve("src/school-media.js"), "utf8");
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+
+  for (const id of [
+    "idCardAdminSigGateBlock",
+    "idCardAdminSigBadge",
+    "idCardQuickAdminSigCanvas",
+    "idCardSaveQuickAdminSigBtn",
+    "idCardClearQuickAdminSigBtn",
+    "idCardStudentSigSection",
+    "idCardStudentSigCanvas",
+    "idCardSaveStudentSigBtn",
+    "idCardRemoveStudentSigBtn",
+    "idCardAdminSigCanvas",
+    "idCardApplyAdminSigPadBtn",
+    "idCardClearAdminSigPadBtn",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `portal.html missing signature element #${id}`);
+  }
+  assert.ok(portalJs.includes("createSignaturePad") && portalJs.includes("checkIdCardPrintReadiness"));
+  assert.ok(portalJs.includes("setCachedStudentSignature") && portalJs.includes("requireAdminSignature:true"));
+  assert.ok(mediaJs.includes("getCachedStudentSignature") && mediaJs.includes("setCachedStudentSignature"));
+  assert.ok(css.includes(".sf-sigpad-canvas") && css.includes(".sf-id-front-sig-strip") && css.includes(".sf-sig-gate-block"));
+});
+
+// ---------------------------------------------------------------------------
+// 43. Staff & Student Profile Photos (Private Storage, Role Guards & Portal Wiring)
+// ---------------------------------------------------------------------------
+test("Staff and student profile photo validation, private storage ownership, RBAC, and portal wiring work end to end", () => {
+  // 1. Constants & 6 MB PNG/JPG/WebP validation
+  assert.equal(STAFF_PROFILE_PHOTO_BUCKET, "staff-profile-photos");
+  assert.equal(MAX_PROFILE_PHOTO_BYTES, 6 * 1024 * 1024);
+  assert.ok(STAFF_PHOTO_SIGNED_URL_TTL_SECONDS >= 300 && STAFF_PHOTO_SIGNED_URL_TTL_SECONDS <= 7200);
+
+  const okPng = validateProfilePhotoFile({ name: "portrait.png", type: "image/png", size: 250_000 });
+  assert.equal(okPng.ok, true);
+  assert.equal(okPng.mimeType, "image/png");
+  assert.equal(okPng.ext, "png");
+
+  const okJpg = validateProfilePhotoFile({ name: "headshot.JPG", type: "image/jpeg", size: 6 * 1024 * 1024 });
+  assert.equal(okJpg.ok, true);
+  assert.equal(okJpg.ext, "jpg");
+
+  const okWebpByExt = validateProfilePhotoFile({ name: "staff.webp", type: "", size: 1_000_000 });
+  assert.equal(okWebpByExt.ok, true);
+  assert.equal(okWebpByExt.mimeType, "image/webp");
+  assert.equal(okWebpByExt.ext, "webp");
+
+  const tooBig = validateProfilePhotoFile({ name: "huge.jpg", type: "image/jpeg", size: 6 * 1024 * 1024 + 1 });
+  assert.equal(tooBig.ok, false);
+  assert.match(tooBig.error, /6 MB/i);
+
+  const badSvg = validateProfilePhotoFile({ name: "xss.svg", type: "image/svg+xml", size: 1024 });
+  assert.equal(badSvg.ok, false);
+
+  const badGif = validateProfilePhotoFile({ name: "anim.gif", type: "image/gif", size: 4096 });
+  assert.equal(badGif.ok, false);
+
+  const badPdf = validateProfilePhotoFile({ name: "doc.pdf", type: "application/pdf", size: 4096 });
+  assert.equal(badPdf.ok, false);
+
+  const emptyFile = validateProfilePhotoFile({ name: "empty.png", type: "image/png", size: 0 });
+  assert.equal(emptyFile.ok, false);
+
+  // 2. Strict per-user object paths & traversal prevention
+  const uidA = "11111111-1111-4111-8111-111111111111";
+  const uidB = "22222222-2222-4222-8222-222222222222";
+  assert.equal(buildStaffPhotoObjectPath(uidA, "png"), `${uidA}/profile.png`);
+  assert.equal(buildStaffPhotoObjectPath(uidA, "jpeg"), `${uidA}/profile.jpg`);
+  assert.equal(buildStaffPhotoObjectPath(uidA, "webp"), `${uidA}/profile.webp`);
+  assert.throws(() => buildStaffPhotoObjectPath("short", "jpg"));
+  assert.throws(() => buildStaffPhotoObjectPath("../etc/passwd", "jpg"));
+  assert.throws(() => buildStaffPhotoObjectPath(uidA, "svg"));
+
+  assert.equal(isOwnedStaffPhotoPath(uidA, `${uidA}/profile.jpg`), true);
+  assert.equal(isOwnedStaffPhotoPath(uidA, `${uidA}/profile.webp`), true);
+  assert.equal(isOwnedStaffPhotoPath(uidA, `${uidB}/profile.jpg`), false, "Must reject another staff member's path");
+  assert.equal(isOwnedStaffPhotoPath(uidA, `${uidA}/../${uidB}/profile.jpg`), false, "Must reject path traversal");
+  assert.equal(isOwnedStaffPhotoPath(uidA, `${uidA}/nested/profile.jpg`), false, "Must reject nested subfolders");
+  assert.equal(isOwnedStaffPhotoPath(uidA, `/${uidA}/profile.jpg`), false, "Must reject leading slash");
+  assert.equal(isOwnedStaffPhotoPath(uidA, `${uidA}/profile.svg`), false, "Must reject non-raster extension");
+
+  // 3. Role-based authorization checks
+  assert.equal(canManageOwnStaffPhoto("admin", uidA, uidA), true);
+  assert.equal(canManageOwnStaffPhoto("head_teacher", uidA, uidA), true);
+  assert.equal(canManageOwnStaffPhoto("teacher", uidA, uidA), true);
+  assert.equal(canManageOwnStaffPhoto("admin", uidB, uidA), false, "Admin must only manage their own staff photo");
+  assert.equal(canManageOwnStaffPhoto("teacher", uidB, uidA), false, "Teacher must only manage their own staff photo");
+  assert.equal(canManageOwnStaffPhoto("parent", uidA, uidA), false);
+  assert.equal(canManageOwnStaffPhoto("student", uidA, uidA), false);
+
+  assert.equal(canManageStudentProfilePhoto("admin"), true);
+  assert.equal(canManageStudentProfilePhoto("head_teacher"), true);
+  assert.equal(canManageStudentProfilePhoto("teacher"), false);
+  assert.equal(canManageStudentProfilePhoto("parent"), false);
+  assert.equal(canManageStudentProfilePhoto("student"), false);
+
+  // 4. Signed URL / data URL sanitization & XSS-safe avatar rendering
+  const signedUrl = "https://jzrxzbejnudzkhbjyxai.supabase.co/storage/v1/object/sign/staff-profile-photos/u1/profile.jpg?token=abc";
+  assert.equal(sanitizeDisplayPhotoUrl(signedUrl), signedUrl);
+  assert.equal(sanitizeDisplayPhotoUrl("data:image/png;base64,iVBORw0KGgo="), "data:image/png;base64,iVBORw0KGgo=");
+  assert.equal(sanitizeDisplayPhotoUrl("javascript:alert(1)"), "");
+  assert.equal(sanitizeDisplayPhotoUrl("http://insecure.example.com/photo.jpg"), "");
+  assert.equal(sanitizeDisplayPhotoUrl("data:image/svg+xml;base64,PHN2Zz4="), "");
+
+  assert.equal(
+    pickLatestStaffStorageFile(uidA, [
+      { name: ".emptyFolderPlaceholder", updated_at: "2026-12-22T10:00:00Z" },
+      { name: "profile.png", updated_at: "2026-12-20T08:00:00Z" },
+      { name: "profile.webp", updated_at: "2026-12-21T09:00:00Z" },
+    ]),
+    `${uidA}/profile.webp`
+  );
+  assert.equal(getProfileInitials("Mrs. Ngozi Okonkwo"), "MN");
+  assert.equal(getProfileInitials("Chidi"), "CH");
+
+  const imgHtml = renderAvatarInnerHtml({ photoUrl: signedUrl, name: 'Amina "Admin" <script>' });
+  assert.ok(imgHtml.includes("<img "));
+  assert.ok(imgHtml.includes('referrerpolicy="no-referrer"'));
+  assert.ok(!imgHtml.includes("<script>"), "Avatar alt attribute must escape HTML");
+
+  const fallbackHtml = renderAvatarInnerHtml({ photoUrl: "javascript:alert(1)", name: "Samuel Adeyemi" });
+  assert.ok(!fallbackHtml.includes("<img "));
+  assert.ok(fallbackHtml.includes("SA"));
+
+  // 5. Static DOM, JS, CSS & preview-guard verification
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const mediaJs = fs.readFileSync(path.resolve("src/school-media.js"), "utf8");
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  const previewGuardJs = fs.readFileSync(path.resolve("src/supabase-preview-guard.js"), "utf8");
+
+  // Required staff & student photo controls exist in portal.html
+  for (const id of [
+    "topUserMenuProfileCard",
+    "topUserMenuAvatar",
+    "editStaffPhotoMenuBtn",
+    "openAccountSettingsMenuBtn",
+    "dashboardStaffProfileCard",
+    "dashboardStaffAvatar",
+    "dashboardEditProfilePhotoBtn",
+    "dashboardOpenAccountSettingsBtn",
+    "myStaffProfileCard",
+    "staffTabSelfAvatar",
+    "staffTabEditPhotoBtn",
+    "staffTabRemovePhotoBtn",
+    "settingsStaffPhotoCard",
+    "settingsStaffPhotoPreview",
+    "settingsEditPhotoBtn",
+    "settingsUploadDirectPhotoBtn",
+    "settingsRemovePhotoBtn",
+    "admCfgSectionWrap",
+    "staffPhotoBackdrop",
+    "staffPhotoModal",
+    "staffPhotoModalPreview",
+    "staffPhotoFileInput",
+    "staffPhotoUploadBtn",
+    "staffPhotoRemoveBtn",
+    "studentProfilePhotoWrap",
+    "studentProfilePhotoControls",
+    "studentProfilePhotoInput",
+    "studentProfileUploadPhotoBtn",
+    "studentProfileRemovePhotoBtn",
+    "studentProfilePhotoStatus",
+  ]) {
+    assert.ok(portalHtml.includes(`id="${id}"`), `portal.html missing profile photo element #${id}`);
+  }
+
+  // Settings tab must NOT be hardcoded hidden in portal.html so teachers & headteachers can access Account & Settings
+  assert.ok(
+    !portalHtml.includes('class="hidden" data-tab="settings"'),
+    'portal.html must not hardcode class="hidden" on [data-tab="settings"]'
+  );
+  assert.ok(portalHtml.includes('data-tab="settings"'), 'portal.html must expose [data-tab="settings"]');
+
+  // Private storage security: staff-profile-photos must ONLY use signed URLs, never getPublicUrl
+  assert.ok(portalJs.includes("STAFF_PROFILE_PHOTO_BUCKET"), "src/portal.js must use STAFF_PROFILE_PHOTO_BUCKET");
+  assert.ok(portalJs.includes(".createSignedUrl("), "src/portal.js must retrieve private staff photos via createSignedUrl");
+  assert.ok(!portalJs.includes("getPublicUrl"), "src/portal.js must never call getPublicUrl on private storage");
+
+  // Student photo saves share a single helper across Student Profile and Student ID Card
+  assert.ok(portalJs.includes("saveStudentProfilePhoto"), "src/portal.js must define shared saveStudentProfilePhoto");
+  assert.ok(portalJs.includes("renderStudentProfilePhoto"), "src/portal.js must render student photo inside #studentProfilePanel");
+  assert.ok(portalJs.includes("prepareStaffProfilePhotoBlob"), "src/portal.js must prepare square optimized staff photo blob");
+  assert.ok(mediaJs.includes("export async function prepareStaffProfilePhotoBlob"), "src/school-media.js must export prepareStaffProfilePhotoBlob");
+
+  // Preview guard allows read-only signed URL and listing calls while keeping mutations blocked
+  assert.ok(previewGuardJs.includes("/storage/v1/object/sign/"));
+  assert.ok(previewGuardJs.includes("/storage/v1/object/list/"));
+
+  // Desktop & mobile responsive CSS rules exist
+  assert.ok(css.includes(".sf-dashboard-profile-strip"));
+  assert.ok(css.includes(".sf-staff-self-card"));
+  assert.ok(css.includes(".sf-settings-photo-card"));
+  assert.ok(css.includes(".sf-student-profile-hero"));
+  assert.ok(css.includes(".sf-record-avatar"));
+  assert.ok(css.includes("@media (max-width: 720px)"));
+});

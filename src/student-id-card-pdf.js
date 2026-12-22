@@ -7,6 +7,7 @@ import { jsPDF } from "jspdf";
 import QRCode from "qrcode";
 import {
   buildEmergencyContactEntries,
+  checkIdCardPrintReadiness,
   encodeCode128B,
   getStudentInitials,
   resolveEffectiveIssueDate,
@@ -392,16 +393,68 @@ function drawFrontCard(doc, stu, x, y, opts) {
     }
   }
 
+  // Optional compact signature strip on front face when printing front-only with an admin signature
+  const resolvedFrontSig = resolveEffectiveSignatureConfig(opts);
+  const showFrontSig = !opts.includeBack && resolvedFrontSig.hasVisibleLine && Boolean(resolvedFrontSig.authoritySignatureUrl);
+  const effectiveBandH = showFrontSig ? (isPortrait ? 12.2 : 10.4) : bandH;
+  const effectiveBandY = y + h - effectiveBandH;
+
+  if (showFrontSig) {
+    const stripH = 6.0;
+    const stripY = effectiveBandY - stripH;
+    doc.setFillColor(sr, sg, sb);
+    doc.rect(x + 0.4, stripY, w - 0.8, stripH, "F");
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.18);
+    doc.line(x + 2, stripY, x + w - 2, stripY);
+
+    const padX = x + 3.2;
+    const innerW = w - 6.4;
+    const frontSlots = [];
+    if (resolvedFrontSig.showAuthoritySignature) {
+      frontSlots.push({
+        label: resolvedFrontSig.authorityLabel,
+        imgUrl: resolvedFrontSig.authoritySignatureUrl,
+      });
+    }
+    if (resolvedFrontSig.showStudentSignature) {
+      frontSlots.push({
+        label: resolvedFrontSig.studentLabel,
+        imgUrl: sanitizeStudentPhotoSource(stu?.signature_url || "", 160000),
+      });
+    }
+    const lineY = stripY + 3.9;
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.2);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(4.5);
+    doc.setTextColor(100, 116, 139);
+    const colW = frontSlots.length === 1 ? innerW * 0.6 : (innerW - 4) / 2;
+    frontSlots.forEach((slot, idx) => {
+      const sx = frontSlots.length === 1 ? x + (w - colW) / 2 : (idx === 0 ? padX : padX + colW + 4);
+      const fmt = detectJsPdfImageFormat(slot.imgUrl);
+      if (fmt) {
+        try {
+          doc.addImage(slot.imgUrl, fmt, sx + colW * 0.1, lineY - 3.4, colW * 0.8, 3.1);
+        } catch {
+          // ignore invalid image
+        }
+      }
+      doc.line(sx, lineY, sx + colW, lineY);
+      doc.text(slot.label.slice(0, 22), sx + colW / 2, lineY + 1.8, { align: "center" });
+    });
+  }
+
   // Pure white bottom barcode strip
   doc.setFillColor(255, 255, 255);
-  doc.rect(x + 0.4, bandY, w - 0.8, bandH - 0.4, "F");
+  doc.rect(x + 0.4, effectiveBandY, w - 0.8, effectiveBandH - 0.4, "F");
   doc.setDrawColor(226, 232, 240);
   doc.setLineWidth(0.22);
-  doc.line(x + 1.5, bandY, x + w - 1.5, bandY);
+  doc.line(x + 1.5, effectiveBandY, x + w - 1.5, effectiveBandY);
 
   const bcW = isPortrait ? w - 8 : 66;
-  const bcH = isPortrait ? 8.2 : 6.9;
-  drawVectorCode128(doc, barcodeValue, x + (w - bcW) / 2, bandY + 1.4, bcW, bcH, 5.8);
+  const bcH = showFrontSig ? (isPortrait ? 6.8 : 5.4) : (isPortrait ? 8.2 : 6.9);
+  drawVectorCode128(doc, barcodeValue, x + (w - bcW) / 2, effectiveBandY + 1.2, bcW, bcH, 5.6);
 
   if (opts.showCropMarks !== false) {
     drawCropMarks(doc, x, y, w, h);
@@ -518,7 +571,7 @@ function drawBackCard(doc, stu, x, y, opts) {
     if (resolvedSignature.showStudentSignature) {
       slots.push({
         label: resolvedSignature.studentLabel,
-        imgUrl: "",
+        imgUrl: sanitizeStudentPhotoSource(stu?.signature_url || "", 160000),
       });
     }
     doc.setDrawColor(148, 163, 184);
@@ -592,11 +645,18 @@ export function downloadStudentIdCardsPdf({
   validThru = "",
   includeBack = true,
   issueDate = "",
+  requireAdminSignature = false,
   filename = "schoolflow-student-id-cards.pdf",
 } = {}) {
   const list = Array.isArray(students) ? students : [];
   if (!list.length) {
     throw new Error("Select at least one student to export ID cards.");
+  }
+  if (requireAdminSignature) {
+    const readiness = checkIdCardPrintReadiness({ signatureConfig, emergencyFields });
+    if (!readiness.ready) {
+      throw new Error(readiness.reason);
+    }
   }
 
   const doc = new jsPDF({
@@ -661,6 +721,7 @@ export function downloadStudentIdCardsPdf({
     signatureConfig,
     academicSession,
     validThru,
+    includeBack,
     issueDate,
     showCropMarks: true,
   };

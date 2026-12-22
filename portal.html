@@ -83,6 +83,21 @@
           <svg class="top-user-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
         </button>
         <div id="topUserMenu" class="top-user-dropdown hidden" role="menu" aria-label="Account menu">
+          <div id="topUserMenuProfileCard" class="sf-top-menu-profile">
+            <div id="topUserMenuAvatar" class="sf-top-menu-avatar" aria-hidden="true">SF</div>
+            <div class="sf-top-menu-identity">
+              <strong id="topUserMenuName">Staff</strong>
+              <span id="topUserMenuRole">Workspace</span>
+            </div>
+          </div>
+          <button id="editStaffPhotoMenuBtn" class="top-user-menu-item" type="button" role="menuitem" aria-haspopup="dialog" aria-controls="staffPhotoModal">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span>Edit Profile Photo</span>
+          </button>
+          <button id="openAccountSettingsMenuBtn" class="top-user-menu-item" type="button" role="menuitem">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Account &amp; Settings</span>
+          </button>
           <button id="quickAddBtn" class="top-user-menu-item hidden" type="button" role="menuitem" aria-haspopup="dialog" aria-controls="quickAddModal">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             <span>Quick Add</span>
@@ -370,9 +385,9 @@
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
             <span class="nav-label">Subscription &amp; Billing</span>
           </button>
-          <button data-tab="settings" type="button" class="hidden" title="Settings">
+          <button data-tab="settings" type="button" title="Account &amp; Settings">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            <span class="nav-label">Settings</span>
+            <span class="nav-label">Account &amp; Settings</span>
           </button>
         </div>
 
@@ -478,6 +493,23 @@
         </div>
         <div id="dashboardTermProgress" class="sf-term-progress hidden" aria-live="polite"></div>
       </div>
+
+      <section id="dashboardStaffProfileCard" class="sf-dashboard-profile-strip" aria-label="Your staff profile">
+        <div class="sf-dashboard-profile-left">
+          <div id="dashboardStaffAvatar" class="sf-staff-profile-avatar" aria-hidden="true">SF</div>
+          <div class="sf-dashboard-profile-copy">
+            <strong id="dashboardStaffName">Staff Member</strong>
+            <span id="dashboardStaffRoleMeta" class="muted">School workspace</span>
+          </div>
+        </div>
+        <div class="sf-dashboard-profile-actions">
+          <button id="dashboardEditProfilePhotoBtn" type="button" class="secondary btn-sm" aria-haspopup="dialog" aria-controls="staffPhotoModal">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+            <span>Edit Profile Photo</span>
+          </button>
+          <button id="dashboardOpenAccountSettingsBtn" type="button" class="secondary btn-sm">Account Settings</button>
+        </div>
+      </section>
 
       <nav id="dashboardShortcutBar" class="sf-shortcut-bar" aria-label="Quick-actions shortcut bar">
         <div class="sf-shortcut-bar-head">
@@ -1753,12 +1785,23 @@
         <div id="studentDirectory" class="list"></div>
 
         <section id="studentProfilePanel" class="profile-surface hidden">
-          <div class="section-bar">
-            <div>
-              <h3 id="studentProfileTitle" style="font-size:17px;margin-bottom:2px">Student profile</h3>
-              <p id="studentProfileSub" class="muted"></p>
+          <div class="section-bar sf-student-profile-hero">
+            <div class="sf-student-profile-identity">
+              <div id="studentProfilePhotoWrap" class="sf-student-profile-avatar" aria-hidden="true">ST</div>
+              <div class="sf-student-profile-meta">
+                <h3 id="studentProfileTitle" style="font-size:17px;margin-bottom:2px">Student profile</h3>
+                <p id="studentProfileSub" class="muted"></p>
+                <div id="studentProfilePhotoControls" class="sf-student-profile-photo-controls">
+                  <input id="studentProfilePhotoInput" type="file" accept="image/png,image/jpeg,image/webp" class="hidden">
+                  <div class="row-tight" style="gap:8px;flex-wrap:wrap">
+                    <button type="button" id="studentProfileUploadPhotoBtn" class="secondary btn-sm">Upload photo</button>
+                    <button type="button" id="studentProfileRemovePhotoBtn" class="secondary btn-sm hidden">Remove photo</button>
+                  </div>
+                  <small id="studentProfilePhotoStatus" class="muted">PNG, JPG, or WebP · Max 6 MB · Synced to student records &amp; ID cards.</small>
+                </div>
+              </div>
             </div>
-            <div class="row-tight" style="gap:8px">
+            <div class="row-tight" style="gap:8px;flex-wrap:wrap">
               <button type="button" id="openProfileIdCardBtn" class="secondary btn-sm">Student ID Card</button>
               <button type="button" id="closeStudentProfile" class="secondary btn-sm">Close profile</button>
             </div>
@@ -1912,9 +1955,26 @@
       <div class="section-bar">
         <div>
           <h2>Staff &amp; invitations</h2>
-          <p class="muted">Invite teachers, headteachers and parents by email. Parent invitations are linked to all children in this school with the same guardian email.</p>
+          <p class="muted">Manage your own staff profile photo, view colleagues, and invite teachers, headteachers and parents by email.</p>
         </div>
       </div>
+
+      <section id="myStaffProfileCard" class="sf-staff-self-card" aria-label="My staff profile">
+        <div class="sf-staff-self-main">
+          <div id="staffTabSelfAvatar" class="sf-staff-profile-avatar sf-staff-profile-avatar--lg" aria-hidden="true">SF</div>
+          <div class="sf-staff-self-copy">
+            <span class="sf-staff-self-kicker">Your Staff Profile</span>
+            <h3 id="staffTabSelfName" style="margin:2px 0 2px">Staff Member</h3>
+            <p id="staffTabSelfMeta" class="muted" style="margin:0;font-size:13px">Workspace role</p>
+            <small class="muted" style="display:block;margin-top:4px">PNG, JPG, or WebP · Max 6 MB · Private to your SchoolFlow account.</small>
+          </div>
+        </div>
+        <div class="sf-staff-self-actions">
+          <button id="staffTabEditPhotoBtn" type="button" class="btn-sm" aria-haspopup="dialog" aria-controls="staffPhotoModal">Edit Profile Photo</button>
+          <button id="staffTabRemovePhotoBtn" type="button" class="secondary btn-sm hidden">Remove Photo</button>
+        </div>
+      </section>
+
       <div id="staffMiniAnalytics"></div>
       <form id="inviteForm" class="grid">
         <div class="field"><label for="inviteEmail">Email address</label><input id="inviteEmail" type="email" required></div>
@@ -2936,25 +2996,52 @@
       </section>
     </section>
 
-    <section id="tab-settings" class="panel hidden" aria-labelledby="admCfgPageTitle">
+    <section id="tab-settings" class="panel hidden" aria-labelledby="accountSettingsPageTitle">
       <div class="section-bar">
         <div>
-          <p class="sf-adm-breadcrumb" aria-label="Settings breadcrumb">Settings <span>/</span> Admissions <span>/</span> <strong>Admission Number Configuration</strong></p>
-          <h2 id="admCfgPageTitle">Admission Number Configuration</h2>
-          <p class="muted">Configure how SchoolFlow automatically generates unique admission numbers for newly registered students in your school.</p>
-        </div>
-        <div class="row-tight">
-          <button id="refreshAdmCfgBtn" type="button" class="secondary btn-sm">Refresh status</button>
+          <p class="sf-adm-breadcrumb" aria-label="Settings breadcrumb">Settings <span>/</span> <strong>Account &amp; Profile</strong></p>
+          <h2 id="accountSettingsPageTitle">Account &amp; Profile Settings</h2>
+          <p class="muted">Manage your personal staff profile photo and workspace settings.</p>
         </div>
       </div>
 
-      <div id="admCfgAccessNotice" class="message hidden" role="status">
-        Only school administrators or owners can modify admission number settings.
-      </div>
+      <section id="settingsStaffPhotoCard" class="sf-staff-self-card sf-settings-photo-card" aria-labelledby="settingsStaffPhotoHeading">
+        <div class="sf-staff-self-main">
+          <div id="settingsStaffPhotoPreview" class="sf-staff-profile-avatar sf-staff-profile-avatar--xl" aria-hidden="true">SF</div>
+          <div class="sf-staff-self-copy">
+            <span class="sf-staff-self-kicker">Personal Profile Photo</span>
+            <h3 id="settingsStaffPhotoHeading" style="margin:2px 0 4px">Staff Member</h3>
+            <p id="settingsStaffPhotoRole" class="muted" style="margin:0 0 6px;font-size:13px">Workspace role</p>
+            <p class="muted" style="margin:0;font-size:12.5px">Displayed in your dashboard, account menu, and staff profile views. Supports PNG, JPG, and WebP up to 6 MB.</p>
+          </div>
+        </div>
+        <div class="sf-staff-self-actions">
+          <button id="settingsEditPhotoBtn" type="button" class="btn-sm" aria-haspopup="dialog" aria-controls="staffPhotoModal">Edit Profile Photo</button>
+          <button id="settingsUploadDirectPhotoBtn" type="button" class="secondary btn-sm">Upload / Replace Photo</button>
+          <button id="settingsRemovePhotoBtn" type="button" class="secondary btn-sm hidden">Remove Photo</button>
+        </div>
+        <div id="settingsStaffPhotoStatus" class="message hidden" role="status" aria-live="polite" style="margin-top:12px;margin-bottom:0;grid-column:1/-1"></div>
+      </section>
 
-      <div id="admCfgStatus" class="message hidden" role="status" aria-live="polite"></div>
+      <div id="admCfgSectionWrap" style="margin-top:24px">
+        <div class="section-bar">
+          <div>
+            <p class="sf-adm-breadcrumb" aria-label="Admission settings breadcrumb">Settings <span>/</span> Admissions <span>/</span> <strong>Admission Number Configuration</strong></p>
+            <h2 id="admCfgPageTitle">Admission Number Configuration</h2>
+            <p class="muted">Configure how SchoolFlow automatically generates unique admission numbers for newly registered students in your school.</p>
+          </div>
+          <div class="row-tight">
+            <button id="refreshAdmCfgBtn" type="button" class="secondary btn-sm">Refresh status</button>
+          </div>
+        </div>
 
-      <div id="admCfgWorkspace" class="sf-adm-cfg-grid">
+        <div id="admCfgAccessNotice" class="message hidden" role="status">
+          Only school administrators or owners can modify admission number settings.
+        </div>
+
+        <div id="admCfgStatus" class="message hidden" role="status" aria-live="polite"></div>
+
+        <div id="admCfgWorkspace" class="sf-adm-cfg-grid">
         <form id="admissionNumberConfigForm" class="sf-adm-cfg-form" novalidate>
           <div class="sf-adm-section-head">
             <h3>Number format rules</h3>
@@ -3086,6 +3173,7 @@
             </ul>
           </div>
         </aside>
+      </div>
       </div>
     </section>
   </section>
@@ -3299,6 +3387,40 @@
       <div class="sf-modal-foot sf-debug-foot">
         <button id="schoolBrandRemoveBtn" type="button" class="secondary hidden">Remove Crest</button>
         <button type="button" data-school-brand-close>Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Staff Profile Photo Modal -->
+  <div id="staffPhotoBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="staffPhotoModal" class="sf-modal" role="dialog" aria-modal="true" aria-labelledby="staffPhotoModalTitle" style="max-width:480px">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="staffPhotoModalTitle">Edit Profile Photo</h2>
+          <p class="muted">Update your personal photo shown across your dashboard, account menu, and staff profile.</p>
+        </div>
+        <button id="closeStaffPhotoModalBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close Edit Profile Photo dialog">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="sf-modal-body" style="padding:18px 20px;display:flex;flex-direction:column;gap:14px">
+        <div id="staffPhotoStatus" class="message hidden" role="status" aria-live="polite"></div>
+        <div class="sf-brand-modal-preview-row">
+          <div id="staffPhotoModalPreview" class="sf-staff-profile-avatar sf-staff-profile-avatar--modal" aria-hidden="true">SF</div>
+          <div style="flex:1;min-width:0">
+            <strong id="staffPhotoModalName" style="display:block;font-size:15px;margin-bottom:4px">Staff Member</strong>
+            <p id="staffPhotoModalRole" class="muted" style="margin:0 0 6px;font-size:12.5px">Workspace</p>
+            <p class="muted" style="margin:0;font-size:12px">PNG, JPG, or WebP · Max 6 MB · Stored securely in your private profile folder.</p>
+          </div>
+        </div>
+        <input id="staffPhotoFileInput" type="file" accept="image/png,image/jpeg,image/webp" class="hidden">
+        <div class="row-tight" style="gap:8px;flex-wrap:wrap">
+          <button id="staffPhotoUploadBtn" type="button" class="btn-sm">Upload Photo</button>
+          <button id="staffPhotoRemoveBtn" type="button" class="secondary btn-sm hidden">Remove Photo</button>
+        </div>
+      </div>
+      <div class="sf-modal-foot sf-debug-foot">
+        <button type="button" class="secondary" data-staff-photo-close>Done</button>
       </div>
     </div>
   </div>
@@ -3599,6 +3721,40 @@
         </div>
 
         <aside class="sf-idcard-controls">
+          <div id="idCardAdminSigGateBlock" class="sf-idcard-control-block sf-sig-gate-block">
+            <div class="sf-idcard-block-head">
+              <span class="sf-idcard-block-title">School Admin Signature</span>
+              <span id="idCardAdminSigBadge" class="sf-sig-badge is-missing">Required</span>
+            </div>
+            <div id="idCardAdminSigSavedView" class="sf-sig-saved-view hidden">
+              <div class="sf-sig-preview-box">
+                <img id="idCardAdminSigPreviewImg" alt="Saved school admin signature">
+              </div>
+              <div class="row-tight" style="justify-content:space-between;gap:6px;flex-wrap:wrap">
+                <small class="muted">Automatically appears on every ID card.</small>
+                <button type="button" id="idCardToggleQuickAdminPadBtn" class="secondary btn-sm hidden">Re-sign</button>
+              </div>
+            </div>
+            <div id="idCardQuickAdminPadWrap" class="sf-sig-pad-section">
+              <div id="idCardQuickAdminPadInner">
+                <small class="muted" style="display:block;margin-bottom:6px">Sign once below — required before printing or downloading ID cards. Your signature will automatically appear on all student ID cards.</small>
+                <div class="sf-sigpad-wrap" data-sigpad-wrap="quick-admin">
+                  <canvas id="idCardQuickAdminSigCanvas" class="sf-sigpad-canvas" width="320" height="104" aria-label="School admin signature drawing pad"></canvas>
+                  <span class="sf-sigpad-placeholder" aria-hidden="true">Admin sign here…</span>
+                  <div class="sf-sigpad-guide" aria-hidden="true"></div>
+                </div>
+                <div class="row-tight" style="gap:6px;margin-top:6px;flex-wrap:wrap">
+                  <button type="button" id="idCardSaveQuickAdminSigBtn" class="btn-sm">Save admin signature</button>
+                  <button type="button" id="idCardClearQuickAdminSigBtn" class="secondary btn-sm">Clear</button>
+                </div>
+              </div>
+              <div id="idCardAdminSigTeacherNotice" class="sf-sig-teacher-notice hidden">
+                <strong>Admin signature required</strong>
+                <p class="muted" style="margin:3px 0 0;font-size:12px">A school administrator must sign and save their signature in ID Card Settings before student ID cards can be printed or downloaded.</p>
+              </div>
+            </div>
+          </div>
+
           <div id="idCardPhotoSection" class="sf-idcard-control-block">
             <div class="sf-idcard-block-title">Student photo</div>
             <div class="sf-idcard-photo-row">
@@ -3611,6 +3767,24 @@
                 </div>
                 <small id="idCardPhotoStatus" class="muted">Portrait 3:4 · PNG, JPG, or WebP (auto-cropped &amp; saved).</small>
               </div>
+            </div>
+          </div>
+
+          <div id="idCardStudentSigSection" class="sf-idcard-control-block">
+            <div class="sf-idcard-block-head">
+              <span class="sf-idcard-block-title">Student Signature (Optional)</span>
+              <span id="idCardStudentSigBadge" class="sf-sig-badge is-optional">Blank line</span>
+            </div>
+            <small class="muted" style="display:block;margin-bottom:6px">Student can sign below before printing, or leave blank to sign with a pen after printing. Printing does not require a student signature.</small>
+            <div class="sf-sigpad-wrap" data-sigpad-wrap="student">
+              <canvas id="idCardStudentSigCanvas" class="sf-sigpad-canvas" width="320" height="92" aria-label="Student signature drawing pad"></canvas>
+              <span class="sf-sigpad-placeholder" aria-hidden="true">Student sign here (optional)…</span>
+              <div class="sf-sigpad-guide" aria-hidden="true"></div>
+            </div>
+            <div class="row-tight" style="gap:6px;margin-top:6px;flex-wrap:wrap">
+              <button type="button" id="idCardSaveStudentSigBtn" class="secondary btn-sm">Save student signature</button>
+              <button type="button" id="idCardClearStudentSigBtn" class="secondary btn-sm">Clear</button>
+              <button type="button" id="idCardRemoveStudentSigBtn" class="secondary btn-sm hidden">Remove saved</button>
             </div>
           </div>
 
@@ -3861,15 +4035,27 @@
                   <label for="idCardAuthoritySigLabel">Signatory title</label>
                   <input id="idCardAuthoritySigLabel" type="text" maxlength="32" placeholder="e.g. Principal / Head Teacher">
                 </div>
+                <div class="sf-sig-pad-section">
+                  <label class="sf-sigpad-label">Draw official admin signature</label>
+                  <div class="sf-sigpad-wrap" data-sigpad-wrap="customize-admin">
+                    <canvas id="idCardAdminSigCanvas" class="sf-sigpad-canvas" width="320" height="104" aria-label="Draw official school admin signature"></canvas>
+                    <span class="sf-sigpad-placeholder" aria-hidden="true">Sign here with mouse or touch…</span>
+                    <div class="sf-sigpad-guide" aria-hidden="true"></div>
+                  </div>
+                  <div class="row-tight" style="gap:6px;margin-top:6px;flex-wrap:wrap">
+                    <button type="button" id="idCardApplyAdminSigPadBtn" class="btn-sm">Apply drawn signature</button>
+                    <button type="button" id="idCardClearAdminSigPadBtn" class="secondary btn-sm">Clear pad</button>
+                  </div>
+                </div>
                 <div class="sf-idcard-wm-row">
-                  <div id="idCardAuthoritySigThumb" class="sf-idcard-sig-thumb"><span>Ink line</span></div>
+                  <div id="idCardAuthoritySigThumb" class="sf-idcard-sig-thumb"><span>Not signed</span></div>
                   <div class="sf-idcard-photo-actions">
                     <input id="idCardAuthoritySigInput" type="file" accept="image/png,image/jpeg,image/webp" class="hidden">
                     <div class="row-tight" style="gap:6px;flex-wrap:wrap">
-                      <button type="button" id="idCardUploadAuthoritySigBtn" class="secondary btn-sm">Upload signature</button>
+                      <button type="button" id="idCardUploadAuthoritySigBtn" class="secondary btn-sm">Upload image</button>
                       <button type="button" id="idCardRemoveAuthoritySigBtn" class="secondary btn-sm hidden">Remove</button>
                     </div>
-                    <small class="muted">Optional digital signature (transparent PNG works best).</small>
+                    <small class="muted">Required before printing ID cards. Draw above or upload a transparent PNG.</small>
                   </div>
                 </div>
               </div>

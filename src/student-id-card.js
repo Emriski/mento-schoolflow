@@ -350,6 +350,35 @@ export function resolveEffectiveSignatureConfig(options = {}) {
   };
 }
 
+/**
+ * Checks whether a Student ID card is ready to be printed or exported as PDF.
+ * A saved School Admin signature is mandatory before printing/downloading;
+ * a student signature is optional (a blank signing line is printed if unsigned).
+ */
+export function checkIdCardPrintReadiness(options = {}) {
+  const sig = resolveEffectiveSignatureConfig(options);
+  const hasAdminSignature = Boolean(sig.authoritySignatureUrl);
+  if (!hasAdminSignature) {
+    return {
+      ready: false,
+      hasAdminSignature: false,
+      reason: "School admin signature is required before printing or downloading student ID cards.",
+    };
+  }
+  if (!sig.enabled || !sig.showAuthoritySignature) {
+    return {
+      ready: false,
+      hasAdminSignature: true,
+      reason: "Enable the School Admin signature on ID cards in Customize ID Cards before printing or downloading.",
+    };
+  }
+  return {
+    ready: true,
+    hasAdminSignature: true,
+    reason: "",
+  };
+}
+
 export function normalizeIdCardCustomization(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   const rawTheme = String(src.theme || "navy").trim().toLowerCase();
@@ -732,8 +761,38 @@ export function buildStudentIdCardHtml(student, options = {}) {
     ariaLabel: `Gate check-in QR code for ${fullName}`,
   });
 
+  const safeStudentSigUrl = sanitizeStudentPhotoSource(student?.signature_url || "", 160000);
+  const showFrontSigStrip =
+    !includeBack && resolvedSignature.hasVisibleLine && Boolean(resolvedSignature.authoritySignatureUrl);
+  let frontSigStripHtml = "";
+  if (showFrontSigStrip) {
+    const frontCols = [];
+    if (resolvedSignature.showAuthoritySignature) {
+      frontCols.push(
+        `<div class="sf-id-front-sig-col" data-front-sig-slot="authority">` +
+          `<div class="sf-id-front-sig-ink"><img class="sf-id-sig-img" src="${escapeIdCardHtml(resolvedSignature.authoritySignatureUrl)}" alt="${escapeIdCardHtml(resolvedSignature.authorityLabel)} signature"></div>` +
+          `<div class="sf-id-front-sig-line"><span>${escapeIdCardHtml(resolvedSignature.authorityLabel)}</span></div>` +
+        `</div>`
+      );
+    }
+    if (resolvedSignature.showStudentSignature) {
+      const stuFrontImg = safeStudentSigUrl
+        ? `<img class="sf-id-sig-img sf-id-sig-img--student" src="${escapeIdCardHtml(safeStudentSigUrl)}" alt="${escapeIdCardHtml(resolvedSignature.studentLabel)}">`
+        : "";
+      frontCols.push(
+        `<div class="sf-id-front-sig-col" data-front-sig-slot="student">` +
+          `<div class="sf-id-front-sig-ink">${stuFrontImg}</div>` +
+          `<div class="sf-id-front-sig-line"><span>${escapeIdCardHtml(resolvedSignature.studentLabel)}</span></div>` +
+        `</div>`
+      );
+    }
+    if (frontCols.length) {
+      frontSigStripHtml = `<div class="sf-id-front-sig-strip">${frontCols.join("")}</div>`;
+    }
+  }
+
   const frontFace =
-    `<article class="sf-id-card sf-id-card--${orientation} sf-id-card--front" style="${themeVars}" data-student-id="${escapeIdCardHtml(student?.id || "")}">` +
+    `<article class="sf-id-card sf-id-card--${orientation} sf-id-card--front${showFrontSigStrip ? " sf-id-card--has-front-sig" : ""}" style="${themeVars}" data-student-id="${escapeIdCardHtml(student?.id || "")}">` +
       `<header class="sf-id-header">` +
         `<div class="sf-id-crest">${buildCrestMarkup(schoolLogoUrl, schoolName)}</div>` +
         `<div class="sf-id-school-meta">` +
@@ -773,6 +832,7 @@ export function buildStudentIdCardHtml(student, options = {}) {
           `<span class="sf-id-qr-caption">GATE QR</span>` +
         `</div>` +
       `</div>` +
+      frontSigStripHtml +
       `<footer class="sf-id-barcode-band">${barcodeSvgFront}</footer>` +
     `</article>`;
 
@@ -840,9 +900,12 @@ export function buildStudentIdCardHtml(student, options = {}) {
       );
     }
     if (resolvedSignature.showStudentSignature) {
+      const stuSigImgHtml = safeStudentSigUrl
+        ? `<img class="sf-id-sig-img sf-id-sig-img--student" src="${escapeIdCardHtml(safeStudentSigUrl)}" alt="${escapeIdCardHtml(resolvedSignature.studentLabel)}">`
+        : "";
       sigCols.push(
         `<div class="sf-id-sig-col" data-sig-slot="student">` +
-          `<div class="sf-id-sig-ink"></div>` +
+          `<div class="sf-id-sig-ink">${stuSigImgHtml}</div>` +
           `<div class="sf-id-sig-line"><span>${escapeIdCardHtml(resolvedSignature.studentLabel)}</span></div>` +
         `</div>`
       );
@@ -1075,6 +1138,14 @@ export function getStudentIdCardPrintCss({ orientation = "landscape", showCropMa
     .sf-id-sig-ink { height: 4.5mm; display: flex; align-items: flex-end; justify-content: center; margin-bottom: 0.4mm; }
     .sf-id-sig-img { max-height: 4.4mm; max-width: 100%; object-fit: contain; display: block; }
     .sf-id-sig-line { border-top: 0.25mm solid #94a3b8; padding-top: 0.5mm; text-align: center; font-size: 5.1pt; color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sf-id-front-sig-strip { position: relative; z-index: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4mm; padding: 0.6mm 3.2mm 0.8mm; background: var(--id-surface, #ffffff); border-top: 0.2mm dashed #e2e8f0; flex-shrink: 0; }
+    .sf-id-front-sig-col { display: flex; flex-direction: column; align-items: stretch; min-width: 0; }
+    .sf-id-front-sig-ink { height: 3.4mm; display: flex; align-items: flex-end; justify-content: center; margin-bottom: 0.3mm; }
+    .sf-id-front-sig-ink .sf-id-sig-img { max-height: 3.3mm; }
+    .sf-id-front-sig-line { border-top: 0.22mm solid #94a3b8; padding-top: 0.35mm; text-align: center; font-size: 4.5pt; color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sf-id-card--has-front-sig .sf-id-photo-frame { height: ${isPortrait ? "22mm" : "20.5mm"}; }
+    .sf-id-card--has-front-sig .sf-id-barcode-band { padding: 0.8mm 3.2mm 1.1mm; }
+    .sf-id-card--has-front-sig .sf-id-barcode-svg { height: ${isPortrait ? "7.2mm" : "5.8mm"}; }
 
     @media print {
       .sf-id-sheet-head { margin-bottom: 5mm; }

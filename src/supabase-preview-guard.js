@@ -64,11 +64,18 @@ export function schoolFlowSupabaseClientOptions(supabaseUrl) {
       return fetch(input, init);
     }
 
-    // Table reads and Storage downloads are allowed; writes are never sent.
+    // Table reads, Storage downloads, and read-only Storage list/sign calls are allowed; writes are never sent.
     if (
       (path.startsWith("/rest/v1/") ||
         path.startsWith("/storage/v1/")) &&
       (method === "GET" || method === "HEAD")
+    ) {
+      return fetch(input, init);
+    }
+    if (
+      method === "POST" &&
+      (path.startsWith("/storage/v1/object/sign/") ||
+        path.startsWith("/storage/v1/object/list/"))
     ) {
       return fetch(input, init);
     }

@@ -164,6 +164,77 @@ export async function compressStudentPhotoToDataUrl(file) {
   throw new Error("Could not compress student photo enough. Please try a smaller PNG or JPG portrait.");
 }
 
+export async function prepareStaffProfilePhotoBlob(file) {
+  const maxRawBytes = 6 * 1024 * 1024;
+  const img = await loadImageFromFile(file, maxRawBytes);
+  const rawMime = String(file.type || "").toLowerCase();
+  const targetMime =
+    rawMime === "image/png"
+      ? "image/png"
+      : rawMime === "image/webp"
+        ? "image/webp"
+        : "image/jpeg";
+  const ext =
+    targetMime === "image/png" ? "png" : targetMime === "image/webp" ? "webp" : "jpg";
+
+  const srcW = Math.max(1, img.width || 1);
+  const srcH = Math.max(1, img.height || 1);
+  const side = Math.min(srcW, srcH);
+  const cropX = Math.max(0, Math.round((srcW - side) / 2));
+  const cropY = Math.max(0, Math.round((srcH - side) * 0.22));
+  const outSize = Math.min(512, side);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = outSize;
+  canvas.height = outSize;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return {
+      blob: file,
+      contentType: targetMime,
+      ext,
+      previewDataUrl: "",
+    };
+  }
+  if (targetMime === "image/jpeg") {
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(0, 0, outSize, outSize);
+  } else {
+    ctx.clearRect(0, 0, outSize, outSize);
+  }
+  ctx.drawImage(img, cropX, cropY, side, side, 0, 0, outSize, outSize);
+
+  const quality = targetMime === "image/png" ? undefined : 0.88;
+  const blob = await new Promise((resolve) => {
+    if (typeof canvas.toBlob === "function") {
+      canvas.toBlob((b) => resolve(b || file), targetMime, quality);
+    } else {
+      resolve(file);
+    }
+  });
+
+  if (blob && blob.size > maxRawBytes) {
+    throw new Error("Processed profile photo exceeds the 6 MB upload limit.");
+  }
+
+  let previewDataUrl = "";
+  try {
+    const candidate = canvas.toDataURL(targetMime, quality);
+    if (isSafeImageDataUrl(candidate, 350000)) {
+      previewDataUrl = candidate;
+    }
+  } catch {
+    previewDataUrl = "";
+  }
+
+  return {
+    blob: blob || file,
+    contentType: blob?.type || targetMime,
+    ext,
+    previewDataUrl,
+  };
+}
+
 export async function compressIdCardWatermarkToDataUrl(file) {
   const img = await loadImageFromFile(file, 4 * 1024 * 1024);
   const edgeSteps = [340, 260, 200];
@@ -249,6 +320,29 @@ export function setCachedStudentPhoto(schoolId, studentId, photoDataUrl) {
       localStorage.setItem(`schoolflow-student-photo:${schoolId}:${studentId}`, photoDataUrl);
     } else {
       localStorage.removeItem(`schoolflow-student-photo:${schoolId}:${studentId}`);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function getCachedStudentSignature(schoolId, studentId) {
+  if (!schoolId || !studentId) return "";
+  try {
+    const raw = localStorage.getItem(`schoolflow-student-signature:${schoolId}:${studentId}`);
+    return isSafeImageDataUrl(raw, 160000) ? raw : "";
+  } catch {
+    return "";
+  }
+}
+
+export function setCachedStudentSignature(schoolId, studentId, sigDataUrl) {
+  if (!schoolId || !studentId) return;
+  try {
+    if (isSafeImageDataUrl(sigDataUrl, 160000)) {
+      localStorage.setItem(`schoolflow-student-signature:${schoolId}:${studentId}`, sigDataUrl);
+    } else {
+      localStorage.removeItem(`schoolflow-student-signature:${schoolId}:${studentId}`);
     }
   } catch {
     // ignore storage quota errors

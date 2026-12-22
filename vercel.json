@@ -1,32 +1,95 @@
 {
   "buildCommand": "npm run build",
-  "outputDirectory": "dist",
-  "framework": null,
-  "rewrites": [
-    { "source": "/api/academics/board", "destination": "/api/roadmap?route=academics" },
-    { "source": "/api/fees/transfer-proof", "destination": "/api/roadmap?route=fee-proof" },
-    { "source": "/api/admissions/public-school", "destination": "/api/roadmap?route=public-school" },
-    { "source": "/api/admissions/public-apply", "destination": "/api/roadmap?route=public-apply" }
-  ],
   "headers": [
     {
-      "source": "/(.*)",
       "headers": [
-        { "key": "Permissions-Policy", "value": "camera=(self), geolocation=(self), microphone=(self), payment=()" },
-        { "key": "Strict-Transport-Security", "value": "max-age=31536000; includeSubDomains" }
-      ]
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(self), geolocation=(self), microphone=(self), payment=()"
+        },
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=31536000; includeSubDomains"
+        }
+      ],
+      "source": "/(.*)"
     },
     {
-      "source": "/(index.html|portal.html|parent.html|apply.html|sw.js)",
       "headers": [
-        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
-      ]
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, no-store, must-revalidate"
+        }
+      ],
+      "source": "/(index.html|portal.html|parent.html|apply.html|privacy.html|terms.html|sw.js)"
     },
     {
-      "source": "/assets/(.*)",
       "headers": [
-        { "key": "Cache-Control", "value": "no-cache, must-revalidate" }
-      ]
+        {
+          "key": "Cache-Control",
+          "value": "no-cache, must-revalidate"
+        }
+      ],
+      "source": "/assets/(.*)"
+    }
+  ],
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "destination": "/api/roadmap?route=academics",
+      "source": "/api/academics/board"
+    },
+    {
+      "destination": "/api/roadmap?route=fee-proof",
+      "source": "/api/fees/transfer-proof"
+    },
+    {
+      "destination": "/api/roadmap?route=public-school",
+      "source": "/api/admissions/public-school"
+    },
+    {
+      "destination": "/api/roadmap?route=public-apply",
+      "source": "/api/admissions/public-apply"
+    },
+    {
+      "destination": "/api/roadmap?route=meetings",
+      "source": "/api/meetings"
+    },
+    {
+      "destination": "/api/roadmap?route=announcements",
+      "source": "/api/announcements"
+    },
+    {
+      "destination": "/api/roadmap?route=school-branding",
+      "source": "/api/school/branding"
+    },
+    {
+      "destination": "/api/roadmap?route=classes-manage",
+      "source": "/api/classes/manage"
+    },
+    {
+      "destination": "/api/roadmap?route=finance-reconcile",
+      "source": "/api/finance/reconciliation"
+    },
+    {
+      "destination": "/api/roadmap?route=finance-discounts",
+      "source": "/api/finance/discounts"
+    },
+    {
+      "destination": "/api/roadmap?route=admission-numbers-config",
+      "source": "/api/settings/admission-numbers"
+    },
+    {
+      "destination": "/api/roadmap?route=admissions-register-student",
+      "source": "/api/admissions/register-student"
+    },
+    {
+      "destination": "/api/roadmap?route=attendance-absent-alerts",
+      "source": "/api/attendance/absent-alerts"
+    },
+    {
+      "destination": "/api/roadmap?route=ai-academic",
+      "source": "/api/ai/academic"
     }
   ]
 }

@@ -4657,6 +4657,44 @@ const studentGradeBook=createGradeBookController({
  },
 });
 
+async function loadResultCompletionAlerts(classId,year,term){
+ const el=$('resultCompletionAlerts');
+ if(!el)return;
+ if(!profile?.school_id||!classId||!year||!term){
+  el.innerHTML='';
+  el.classList.add('hidden');
+  return;
+ }
+ const {data,error}=await db.from('class_result_completion_alerts')
+  .select('id,subject_name,teacher_name,missing_count,missing_students')
+  .eq('school_id',profile.school_id)
+  .eq('class_id',classId)
+  .eq('academic_year',year)
+  .eq('term',term)
+  .eq('status','open')
+  .order('subject_name');
+ if(error){
+  el.innerHTML='<strong>Result completion alerts could not be loaded.</strong> '+esc(error.message||'Please refresh and try again.');
+  el.classList.remove('hidden');
+  return;
+ }
+ const alerts=Array.isArray(data)?data:[];
+ if(!alerts.length){
+  el.innerHTML='';
+  el.classList.add('hidden');
+  return;
+ }
+ const items=alerts.map(alert=>{
+  const missing=Array.isArray(alert.missing_students)?alert.missing_students:[];
+  const names=missing.map(item=>item?.student_name).filter(Boolean);
+  const nameText=names.length?' <span>('+names.slice(0,4).map(name=>esc(name)).join(', ')+(names.length>4?'…':'')+')</span>':'';
+  const teacher=alert.teacher_name?' · '+esc(alert.teacher_name):'';
+  return '<li><strong>'+esc(alert.subject_name||'Subject')+'</strong> — '+esc(alert.missing_count)+' missing mark(s)'+teacher+nameText+'</li>';
+ }).join('');
+ el.innerHTML='<strong>Incomplete results — action required</strong><p>Complete the missing marks before report cards can be generated.</p><ul>'+items+'</ul>';
+ el.classList.remove('hidden');
+}
+
 async function assertClassResultCompleteness(classId,year,term){
  if(!profile?.school_id)throw new Error('Your active school could not be confirmed. Refresh the portal and try again.');
  if(!classId||!year||!term)throw new Error('Choose a class, academic year and term first.');
@@ -4667,6 +4705,7 @@ async function assertClassResultCompleteness(classId,year,term){
   p_term:term
  });
  if(error)throw error;
+ await loadResultCompletionAlerts(classId,year,term);
  if(!data||data.ok!==true){
   const missing=Array.isArray(data?.missing)?data.missing:[];
   const details=missing.slice(0,8).map(item=>
@@ -4701,6 +4740,7 @@ async function loadResults(){
  yearResultRecords=data||[];
  resultRecords=yearResultRecords.filter(r=>r.term===term);
  renderResults();
+ await loadResultCompletionAlerts(classId,year,term);
  if(typeof syncAffectiveFormForSelectedStudent==='function')syncAffectiveFormForSelectedStudent().catch(()=>{});
 }
 function gradeFromPercent(pct){

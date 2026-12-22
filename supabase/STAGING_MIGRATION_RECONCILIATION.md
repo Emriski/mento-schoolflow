@@ -3,18 +3,18 @@
 ## Current state
 
 - Git branch: `fix/schoolflow-stabilization-2026-12-21`
+- Current branch commit: `06ef005fb30fc2e58e42fb5d974e363dc6a2307a`
 - Staging Supabase project: `schoolflow-staging` (`jzrxzbejnudzkhbjyxai`)
-- Repository migration files: **87**
-- Staging migration-history records: **72**
-- Repository-only migration versions: **15**
+- Repository migration files: **88**
+- Staging migration-history records: **74**
+- Repository-only migration versions: **14**
 - Staging-only migration-history records: **0**
 
-All staging-only migration SQL has now been restored verbatim from `supabase_migrations.schema_migrations.statements` into matching versioned files in this branch. The remaining mismatch is the set of repository-only migrations listed below; these must be mapped to the live staging schema or an equivalent consolidated migration before anyone attempts to apply them.
+All staging-only migration SQL has been restored from `supabase_migrations.schema_migrations.statements` into matching versioned files in this branch. There are no staging-only versions remaining. The remaining repository-only files are older migrations whose effects were checked against the current staging schema; see the verified notes below before deciding whether to apply or retire them.
 
 ## Repository migrations not recorded in staging history
 
 - `20261201175151_schoolflow_atomic_fee_record_and_payment.sql`
-- `20261205214336_identify_demo_schools.sql`
 - `20261209120000_schoolflow_role_messaging_and_meetings.sql`
 - `20261209130000_parent_appointment_booking_rls.sql`
 - `20261209140000_school_announcements_ticker.sql`
@@ -35,7 +35,7 @@ All staging-only migration SQL has now been restored verbatim from `supabase_mig
 
 ## Verified notes
 
-- The staging database currently has RLS enabled on all inspected public and private tables.
+- The staging database currently has RLS enabled on all inspected public and private tables. The portal-required `schools.is_demo` column is now present, and the atomic `schoolflow_save_fee_record` RPC is restored with an empty search path, admin-only authorization, a subscription check, and safe conflict handling.
 - The broad subscription-access policies inspected on staging are already marked **RESTRICTIVE**, not permissive. Do not rewrite them just to silence an earlier warning.
 - The staging result-completeness, result-batch locking, score constraints, teacher alerts, subject-teacher result policies, teacher-detail restrictions, recursion-safe access helpers, and invite subscription guard are now represented by SQL files recovered from the staging migration ledger.
 - The three attendance/guardian policy helper functions have now been moved to the private schema for policy use, and authenticated execute access to the public helper RPCs has been revoked. The matching migration is `20261222073904_move_rls_helpers_to_private_schema.sql`.

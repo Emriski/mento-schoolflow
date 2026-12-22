@@ -4690,6 +4690,9 @@ async function loadResultCompletionAlerts(classId,year,term){
 async function loadResults(){
  if(!profile)return;
  if($('reopenResultBatchBtn'))$('reopenResultBatchBtn').classList.toggle('hidden',!['admin','head_teacher'].includes(profile.role));
+ const canGenerateClassResults=['admin','head_teacher'].includes(profile.role);
+ if($('generateCard'))$('generateCard').classList.toggle('hidden',!canGenerateClassResults);
+ if($('printAllClassCardsBtn'))$('printAllClassCardsBtn').classList.toggle('hidden',!canGenerateClassResults);
  if(!$('resultYear').value)$('resultYear').value=currentAcademicYear();
  if(!$('cardYear').value)$('cardYear').value=$('resultYear').value;
  const prevClassId=$('resultClass').value;

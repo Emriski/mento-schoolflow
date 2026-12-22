@@ -5184,3 +5184,16 @@ test("atomic fee-record RPC is restored with a pinned search path and subscripti
   assert.ok(migration.includes("ON CONFLICT (student_id, academic_year, term) DO NOTHING"));
   assert.ok(migration.includes("GRANT EXECUTE ON FUNCTION public.schoolflow_save_fee_record"));
 });
+
+
+test("class archiving preserves history and disables direct hard-delete paths", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261222075105_reconcile_reversible_class_archiving.sql"),
+    "utf8"
+  );
+  assert.ok(migration.includes("public.schoolflow_set_class_archived"));
+  assert.ok(migration.includes("private.schoolflow_subscription_access_allowed(v_school_id)"));
+  assert.ok(migration.includes("REVOKE DELETE ON TABLE public.classes"));
+  assert.ok(migration.includes("schoolflow_delete_class"));
+  assert.ok(migration.includes("schoolflow_dedupe_school_classes"));
+});

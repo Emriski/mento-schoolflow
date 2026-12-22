@@ -36,6 +36,12 @@ import {
   assertActiveSchoolSubscription,
 } from "../api/_lib/billing.js";
 import { getSupabaseServerConfig } from "../api/_lib/auth.js";
+import { handleSchoolBrandingRequest } from "../api/_lib/school-branding.js";
+import {
+  SCHOOL_NAME_MIN_LENGTH,
+  SCHOOL_NAME_MAX_LENGTH,
+  validateSchoolName,
+} from "../src/school-name-utils.js";
 import {
   sanitizeStudentPhotoUrl,
   getStudentInitials,
@@ -157,13 +163,23 @@ import {
   handleAdmissionNumberConfigRequest,
   handleRegisterStudentRequest,
 } from "../api/_lib/admission-numbers.js";
+import { createClient } from "@supabase/supabase-js";
 import {
   STAFF_PROFILE_PHOTO_BUCKET,
   MAX_PROFILE_PHOTO_BYTES,
+  STAFF_STORAGE_MAX_OBJECT_BYTES,
+  STAFF_STORAGE_TARGET_BYTES,
   STAFF_PHOTO_SIGNED_URL_TTL_SECONDS,
   validateProfilePhotoFile,
+  normalizeProfilePhotoMime,
+  resolveProfilePhotoMime,
+  extForProfilePhotoMime,
   buildStaffPhotoObjectPath,
+  buildStaffPhotoUploadCandidates,
   isOwnedStaffPhotoPath,
+  isStorageRlsOrPolicyError,
+  isStorageDuplicateError,
+  formatProfilePhotoError,
   canManageOwnStaffPhoto,
   canManageStudentProfilePhoto,
   sanitizeDisplayPhotoUrl,
@@ -5038,4 +5054,577 @@ test("Staff and student profile photo validation, private storage ownership, RBA
   assert.ok(css.includes(".sf-student-profile-hero"));
   assert.ok(css.includes(".sf-record-avatar"));
   assert.ok(css.includes("@media (max-width: 720px)"));
+
+  // Verify binary upload, public.staff_profile_photos sync, and stage error formatting are wired
+  assert.ok(portalJs.includes("fetchMyStaffPhotoRecord") && portalJs.includes("saveMyStaffPhotoRecord") && portalJs.includes("deleteMyStaffPhotoRecord"));
+  assert.ok(portalJs.includes("buildStaffPhotoUploadCandidates") && portalJs.includes("formatProfilePhotoError"));
+  assert.ok(portalJs.includes("prepared.bytes"), "src/portal.js must upload raw binary Uint8Array with explicit Content-Type");
+  assert.ok(mediaJs.includes("STAFF_STORAGE_TARGET_BYTES") && mediaJs.includes("STAFF_STORAGE_MAX_OBJECT_BYTES"));
 });
+
+// ---------------------------------------------------------------------------
+// 44. End-to-End Staff Profile Photo Upload, Replace, Remove, Refresh & Error Diagnostics
+// ---------------------------------------------------------------------------
+test("Staff profile photo upload handles JPG/PNG/WebP binary uploads, 2MB ceiling, RLS path policies, DB sync, replace, remove, reload, and exact errors", async () => {
+  const uid = "11111111-1111-4111-8111-111111111111";
+  const otherUid = "22222222-2222-4222-8222-222222222222";
+  const schoolId = "33333333-3333-4333-8333-333333333333";
+  const otherSchoolId = "44444444-4444-4444-8444-444444444444";
+
+  // 1. Constants & MIME normalization
+  assert.equal(STAFF_STORAGE_MAX_OBJECT_BYTES, 2 * 1024 * 1024);
+  assert.ok(STAFF_STORAGE_TARGET_BYTES < STAFF_STORAGE_MAX_OBJECT_BYTES);
+  assert.equal(normalizeProfilePhotoMime("image/jpg"), "image/jpeg");
+  assert.equal(normalizeProfilePhotoMime("image/jpeg; charset=binary"), "image/jpeg");
+  assert.equal(normalizeProfilePhotoMime("image/png"), "image/png");
+  assert.equal(normalizeProfilePhotoMime("image/webp"), "image/webp");
+  assert.equal(normalizeProfilePhotoMime("image/gif"), "");
+  assert.equal(extForProfilePhotoMime("image/jpeg"), "jpg");
+  assert.equal(extForProfilePhotoMime("image/png"), "png");
+  assert.equal(extForProfilePhotoMime("image/webp"), "webp");
+  assert.equal(resolveProfilePhotoMime({ name: "camera.JPEG", type: "" }), "image/jpeg");
+  assert.equal(resolveProfilePhotoMime({ name: "photo.jpg", type: "image/jpg" }), "image/jpeg");
+
+  // 2. Multi-folder strict ownership checks (userId/ and schoolId/userId/ ONLY)
+  assert.equal(isOwnedStaffPhotoPath(uid, `${uid}/profile-123.jpg`, schoolId), true);
+  assert.equal(isOwnedStaffPhotoPath(uid, `${schoolId}/${uid}/profile-123.webp`, schoolId), true);
+  assert.equal(isOwnedStaffPhotoPath(uid, `${otherSchoolId}/${uid}/profile.jpg`, schoolId), false);
+  assert.equal(isOwnedStaffPhotoPath(uid, `${schoolId}/${otherUid}/profile.jpg`, schoolId), false);
+  assert.equal(isOwnedStaffPhotoPath(uid, `${schoolId}/${uid}/nested/profile.jpg`, schoolId), false);
+
+  const cands = buildStaffPhotoUploadCandidates(uid, "png", { schoolId, uniqueTag: "999" });
+  assert.deepEqual(
+    cands.map((c) => [c.objectPath, c.upsert]),
+    [
+      [`${uid}/profile-999.png`, false],
+      [`${uid}/profile.png`, true],
+      [`${schoolId}/${uid}/profile-999.png`, false],
+      [`${schoolId}/${uid}/profile.png`, true],
+    ]
+  );
+
+  // When existingPath is already in schoolId/userId, prioritize that folder first
+  const schoolFirst = buildStaffPhotoUploadCandidates(uid, "webp", {
+    schoolId,
+    existingPath: `${schoolId}/${uid}/profile-100.jpg`,
+    uniqueTag: "200",
+  });
+  assert.equal(schoolFirst[0].objectPath, `${schoolId}/${uid}/profile-200.webp`);
+  assert.equal(schoolFirst[0].upsert, false);
+
+  // 3. Stage-specific error formatting (never generic "Failed")
+  const rlsErr = formatProfilePhotoError(
+    "upload",
+    { statusCode: "403", code: "AccessDenied", message: "new row violates row-level security policy" },
+    { objectPath: `${uid}/profile.jpg` }
+  );
+  assert.ok(rlsErr.includes("Storage upload"));
+  assert.ok(rlsErr.includes("403"));
+  assert.ok(rlsErr.includes("row-level security"));
+  assert.ok(rlsErr.includes(`${uid}/profile.jpg`));
+
+  const sizeErr = formatProfilePhotoError("upload", {
+    statusCode: "413",
+    code: "EntityTooLarge",
+    message: "The object exceeded the maximum allowed size",
+  });
+  assert.ok(sizeErr.includes("2 MB") && sizeErr.includes("413"));
+
+  const mimeErr = formatProfilePhotoError("upload", {
+    statusCode: "415",
+    code: "InvalidMimeType",
+    message: "mime type image/jpg is not supported",
+  });
+  assert.ok(mimeErr.includes("415") && mimeErr.includes("image/jpg"));
+
+  const genericErr = formatProfilePhotoError("upload", { message: "Failed" });
+  assert.notEqual(genericErr, "Failed");
+  assert.ok(genericErr.includes('Storage upload to "staff-profile-photos" failed'));
+
+  assert.equal(isStorageRlsOrPolicyError({ statusCode: "403", message: "new row violates row-level security policy" }), true);
+  assert.equal(isStorageRlsOrPolicyError({ statusCode: "413", message: "Payload too large" }), false);
+  assert.equal(isStorageDuplicateError({ statusCode: "409", message: "The resource already exists" }), true);
+
+  // 4. End-to-end test using real @supabase/supabase-js client against staging-faithful Storage + DB mock
+  //    Simulates exact staging bucket rules: 2 MB max, PNG/JPG/WebP only, schoolId/userId RLS policy,
+  //    and public.staff_profile_photos (user_id, school_id, object_path, updated_at).
+  const storageObjects = new Map(); // path -> { bytes, contentType, updated_at }
+  const staffPhotoTable = new Map(); // user_id -> { user_id, school_id, object_path, updated_at }
+  const allowedMimes = new Set(["image/jpeg", "image/png", "image/webp"]);
+
+  const stagingMockFetch = async (input, init = {}) => {
+    const rawUrl = typeof input === "string" ? input : input?.url || String(input);
+    const u = new URL(rawUrl);
+    const method = String(init?.method || (typeof input === "object" && input?.method) || "GET").toUpperCase();
+    const hdrs = new Headers(init?.headers || (typeof input === "object" ? input?.headers : undefined));
+
+    // Storage object upload: POST /storage/v1/object/staff-profile-photos/<path>
+    if (u.pathname.startsWith("/storage/v1/object/staff-profile-photos/") && method === "POST") {
+      const objPath = decodeURIComponent(u.pathname.slice("/storage/v1/object/staff-profile-photos/".length));
+      const ct = String(hdrs.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      if (!allowedMimes.has(ct)) {
+        return jsonResponse({ statusCode: "415", error: "invalid_mime_type", message: `mime type ${ct} is not supported`, code: "InvalidMimeType" }, 400);
+      }
+      const bodyBytes = init.body instanceof Uint8Array
+        ? init.body
+        : init.body instanceof ArrayBuffer
+          ? new Uint8Array(init.body)
+          : new Uint8Array(Buffer.from(String(init.body || "")));
+      if (bodyBytes.byteLength > STAFF_STORAGE_MAX_OBJECT_BYTES) {
+        return jsonResponse({ statusCode: "413", error: "Payload too large", message: "The object exceeded the maximum allowed size", code: "EntityTooLarge" }, 400);
+      }
+      // Enforce schoolId/userId RLS policy to prove fallback from userId/ -> schoolId/userId/ works
+      if (!objPath.startsWith(`${schoolId}/${uid}/`)) {
+        return jsonResponse({ statusCode: "403", error: "Unauthorized", message: "new row violates row-level security policy", code: "AccessDenied" }, 400);
+      }
+      storageObjects.set(objPath, { bytes: bodyBytes, contentType: ct, updated_at: new Date().toISOString() });
+      return jsonResponse({ Id: "obj-1", Key: `staff-profile-photos/${objPath}` }, 200);
+    }
+
+    // Storage signed URL: POST /storage/v1/object/sign/staff-profile-photos/<path>
+    if (u.pathname.startsWith("/storage/v1/object/sign/staff-profile-photos/") && method === "POST") {
+      const objPath = decodeURIComponent(u.pathname.slice("/storage/v1/object/sign/staff-profile-photos/".length));
+      if (!storageObjects.has(objPath)) {
+        return jsonResponse({ statusCode: "404", error: "not_found", message: "Object not found", code: "NoSuchKey" }, 400);
+      }
+      return jsonResponse({ signedURL: `/object/sign/staff-profile-photos/${objPath}?token=signed-ok-123` }, 200);
+    }
+
+    // Storage remove: DELETE /storage/v1/object/staff-profile-photos
+    if (u.pathname === "/storage/v1/object/staff-profile-photos" && method === "DELETE") {
+      const payload = JSON.parse(String(init.body || "{}"));
+      const prefixes = Array.isArray(payload.prefixes) ? payload.prefixes : [];
+      const removed = [];
+      for (const p of prefixes) {
+        if (storageObjects.delete(p)) removed.push({ name: p });
+      }
+      return jsonResponse(removed, 200);
+    }
+
+    // Storage list: POST /storage/v1/object/list/staff-profile-photos
+    if (u.pathname === "/storage/v1/object/list/staff-profile-photos" && method === "POST") {
+      const payload = JSON.parse(String(init.body || "{}"));
+      const prefix = String(payload.prefix || "").replace(/\/+$/, "");
+      const entries = [];
+      for (const [k, v] of storageObjects.entries()) {
+        if (k.startsWith(prefix + "/")) {
+          const rest = k.slice(prefix.length + 1);
+          if (!rest.includes("/")) entries.push({ name: rest, updated_at: v.updated_at });
+        }
+      }
+      return jsonResponse(entries, 200);
+    }
+
+    // PostgREST public.staff_profile_photos
+    if (u.pathname === "/rest/v1/staff_profile_photos") {
+      if (method === "GET") {
+        const row = staffPhotoTable.get(uid);
+        return jsonResponse(row ? [row] : [], 200);
+      }
+      if (method === "POST") {
+        const body = JSON.parse(String(init.body || "{}"));
+        const rec = Array.isArray(body) ? body[0] : body;
+        staffPhotoTable.set(rec.user_id, rec);
+        return jsonResponse([rec], 201);
+      }
+      if (method === "PATCH") {
+        const body = JSON.parse(String(init.body || "{}"));
+        const existing = staffPhotoTable.get(uid) || { user_id: uid };
+        const updated = { ...existing, ...body };
+        staffPhotoTable.set(uid, updated);
+        return jsonResponse([updated], 200);
+      }
+      if (method === "DELETE") {
+        staffPhotoTable.delete(uid);
+        return jsonResponse([], 200);
+      }
+    }
+
+    return jsonResponse({ error: "Unhandled mock route", path: u.pathname }, 404);
+  };
+
+  const client = createClient("https://jzrxzbejnudzkhbjyxai.supabase.co", "sb_publishable_test_key_1234567890123", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: stagingMockFetch },
+  });
+
+  // Helper mirroring portal.js upload + DB save + signed URL + cleanup
+  async function runStaffUpload(ext, mime, bytes, previousPath = "") {
+    const candidates = buildStaffPhotoUploadCandidates(uid, ext, {
+      schoolId,
+      existingPath: previousPath,
+      uniqueTag: String(Date.now()) + ext,
+    });
+    let uploadedPath = "";
+    for (const c of candidates) {
+      const { error } = await client.storage.from(STAFF_PROFILE_PHOTO_BUCKET).upload(c.objectPath, bytes, {
+        upsert: c.upsert,
+        contentType: mime,
+        cacheControl: "3600",
+      });
+      if (!error) {
+        uploadedPath = c.objectPath;
+        break;
+      }
+      if (!isStorageRlsOrPolicyError(error)) throw error;
+    }
+    assert.ok(uploadedPath, `Expected upload to succeed for ${mime}`);
+    const existing = await client.from("staff_profile_photos").select("user_id,school_id").eq("user_id", uid).limit(1);
+    const now = new Date().toISOString();
+    if (existing.data?.length) {
+      const upd = await client.from("staff_profile_photos").update({ object_path: uploadedPath, school_id: schoolId, updated_at: now }).eq("user_id", uid);
+      assert.equal(upd.error, null);
+    } else {
+      const ins = await client.from("staff_profile_photos").insert({ user_id: uid, school_id: schoolId, object_path: uploadedPath, updated_at: now });
+      assert.equal(ins.error, null);
+    }
+    const signed = await client.storage.from(STAFF_PROFILE_PHOTO_BUCKET).createSignedUrl(uploadedPath, STAFF_PHOTO_SIGNED_URL_TTL_SECONDS);
+    assert.equal(signed.error, null);
+    assert.ok(sanitizeDisplayPhotoUrl(signed.data?.signedUrl).startsWith("https://jzrxzbejnudzkhbjyxai.supabase.co/storage/v1/object/sign/staff-profile-photos/"));
+    if (previousPath && previousPath !== uploadedPath) {
+      await client.storage.from(STAFF_PROFILE_PHOTO_BUCKET).remove([previousPath]);
+    }
+    return { uploadedPath, signedUrl: signed.data.signedUrl };
+  }
+
+  // Test 1: Upload JPG
+  const jpgRes = await runStaffUpload("jpg", "image/jpeg", new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+  assert.ok(jpgRes.uploadedPath.startsWith(`${schoolId}/${uid}/`));
+  assert.equal(storageObjects.size, 1);
+
+  // Test 2: Replace with PNG (old JPG removed, DB updated)
+  const pngRes = await runStaffUpload("png", "image/png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), jpgRes.uploadedPath);
+  assert.ok(pngRes.uploadedPath.endsWith(".png"));
+  assert.equal(storageObjects.size, 1);
+  assert.equal(storageObjects.has(jpgRes.uploadedPath), false);
+  assert.equal(staffPhotoTable.get(uid)?.object_path, pngRes.uploadedPath);
+
+  // Test 3: Replace with WebP
+  const webpRes = await runStaffUpload("webp", "image/webp", new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0x00]), pngRes.uploadedPath);
+  assert.ok(webpRes.uploadedPath.endsWith(".webp"));
+  assert.equal(storageObjects.size, 1);
+
+  // Test 4: Simulate full page refresh -> loads from public.staff_profile_photos and generates fresh signed URL
+  const reloadedRow = await client.from("staff_profile_photos").select("user_id,school_id,object_path,updated_at").eq("user_id", uid).limit(1);
+  assert.equal(reloadedRow.data?.[0]?.object_path, webpRes.uploadedPath);
+  const refreshedSigned = await client.storage.from(STAFF_PROFILE_PHOTO_BUCKET).createSignedUrl(reloadedRow.data[0].object_path, STAFF_PHOTO_SIGNED_URL_TTL_SECONDS);
+  assert.equal(refreshedSigned.error, null);
+  assert.ok(sanitizeDisplayPhotoUrl(refreshedSigned.data?.signedUrl).includes(webpRes.uploadedPath));
+
+  // Test 5: Remove photo -> clears storage object AND database row
+  const rmStorage = await client.storage.from(STAFF_PROFILE_PHOTO_BUCKET).remove([webpRes.uploadedPath]);
+  assert.equal(rmStorage.error, null);
+  const rmDb = await client.from("staff_profile_photos").delete().eq("user_id", uid);
+  assert.equal(rmDb.error, null);
+  assert.equal(storageObjects.size, 0);
+  assert.equal(staffPhotoTable.has(uid), false);
+});
+
+test("School Official Name: validation enforces 2-120 chars and rejects invalid control characters", () => {
+  assert.equal(SCHOOL_NAME_MIN_LENGTH, 2);
+  assert.equal(SCHOOL_NAME_MAX_LENGTH, 120);
+
+  assert.equal(validateSchoolName("").ok, false);
+  assert.equal(validateSchoolName("   ").ok, false);
+  assert.equal(validateSchoolName("A").ok, false);
+  assert.equal(validateSchoolName(" A ").ok, false);
+  assert.equal(validateSchoolName("X".repeat(121)).ok, false);
+  assert.equal(validateSchoolName("Oakridge\nAcademy").ok, false);
+  assert.equal(validateSchoolName("Oakridge\u0000Academy").ok, false);
+
+  const minValid = validateSchoolName("AB");
+  assert.equal(minValid.ok, true);
+  assert.equal(minValid.name, "AB");
+
+  const maxValid = validateSchoolName("M".repeat(120));
+  assert.equal(maxValid.ok, true);
+  assert.equal(maxValid.name.length, 120);
+
+  const trimmed = validateSchoolName("   St.   Jude   International   Academy  ");
+  assert.equal(trimmed.ok, true);
+  assert.equal(trimmed.name, "St. Jude International Academy");
+});
+
+test("School Official Name API: enforces admin-only RBAC, tenant isolation, validation, and real DB persistence", async () => {
+  const schoolId = "55555555-5555-4555-8555-555555555555";
+  const otherSchoolId = "66666666-6666-4666-8666-666666666666";
+  const studentId = "77777777-7777-4777-8777-777777777777";
+  const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  try {
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    // 1. Unauthenticated -> 401
+    const unauthRes = makeRes();
+    await handleSchoolBrandingRequest(
+      makeReq({
+        method: "PATCH",
+        url: "/api/school/branding",
+        token: "",
+        body: { schoolName: "New Academy" },
+      }),
+      unauthRes
+    );
+    assert.equal(unauthRes.out.statusCode, 401);
+
+    // 2. Teacher -> 403 Forbidden
+    await withMockFetch(
+      createAuthMockFetch({
+        userId: "u-teacher-rename",
+        schoolId,
+        portal: "staff",
+        role: "teacher",
+      }),
+      async () => {
+        const res = makeRes();
+        await handleSchoolBrandingRequest(
+          makeReq({
+            method: "PATCH",
+            url: "/api/school/branding",
+            headers: { "x-schoolflow-school-id": schoolId },
+            body: { schoolName: "Teacher Attempt Academy" },
+          }),
+          res
+        );
+        assert.equal(res.out.statusCode, 403);
+      }
+    );
+
+    // 3. Head teacher -> 403 Forbidden for rename (crest remains allowed for head_teacher)
+    await withMockFetch(
+      createAuthMockFetch({
+        userId: "u-head-rename",
+        schoolId,
+        portal: "staff",
+        role: "head_teacher",
+      }),
+      async () => {
+        const renameRes = makeRes();
+        await handleSchoolBrandingRequest(
+          makeReq({
+            method: "PATCH",
+            url: "/api/school/branding",
+            headers: { "x-schoolflow-school-id": schoolId },
+            body: { schoolName: "Head Teacher Attempt" },
+          }),
+          renameRes
+        );
+        assert.equal(renameRes.out.statusCode, 403);
+      }
+    );
+
+    // 4. Parent -> 403 Forbidden
+    await withMockFetch(
+      createAuthMockFetch({
+        userId: "u-parent-rename",
+        schoolId,
+        portal: "parent",
+        role: "parent",
+        studentIds: [studentId],
+      }),
+      async () => {
+        const parentRes = makeRes();
+        await handleSchoolBrandingRequest(
+          makeReq({
+            method: "PATCH",
+            url: "/api/school/branding",
+            headers: { "x-schoolflow-school-id": schoolId },
+            body: { schoolName: "Parent Attempt Academy" },
+          }),
+          parentRes
+        );
+        assert.equal(parentRes.out.statusCode, 403);
+      }
+    );
+
+    // 5. Admin attempting cross-school rename -> 403 Forbidden
+    await withMockFetch(
+      createAuthMockFetch({
+        userId: "u-admin-cross",
+        schoolId,
+        portal: "staff",
+        role: "admin",
+      }),
+      async () => {
+        const crossRes = makeRes();
+        await handleSchoolBrandingRequest(
+          makeReq({
+            method: "PATCH",
+            url: "/api/school/branding",
+            headers: { "x-schoolflow-school-id": otherSchoolId },
+            body: { schoolId: otherSchoolId, schoolName: "Hijacked School" },
+          }),
+          crossRes
+        );
+        assert.equal(crossRes.out.statusCode, 403);
+      }
+    );
+
+    // 6. Admin with invalid short/long school names -> 400 Bad Request
+    await withMockFetch(
+      createAuthMockFetch({
+        userId: "u-admin-invalid",
+        schoolId,
+        portal: "staff",
+        role: "admin",
+      }),
+      async () => {
+        for (const badName of ["", " ", "A", "Z".repeat(121)]) {
+          const badRes = makeRes();
+          await handleSchoolBrandingRequest(
+            makeReq({
+              method: "PATCH",
+              url: "/api/school/branding",
+              headers: { "x-schoolflow-school-id": schoolId },
+              body: { schoolName: badName },
+            }),
+            badRes
+          );
+          assert.equal(badRes.out.statusCode, 400);
+        }
+      }
+    );
+
+    // 7. Admin via user-JWT RPC schoolflow_update_school_name -> 200 persisted: true
+    let rpcCalled = false;
+    await withMockFetch(
+      createAuthMockFetch({
+        userId: "u-admin-rpc-ok",
+        schoolId,
+        portal: "staff",
+        role: "admin",
+        extraHandler: async (url, opts = {}) => {
+          if (url.includes("/rest/v1/rpc/schoolflow_update_school_name")) {
+            rpcCalled = true;
+            const payload = JSON.parse(opts.body);
+            assert.equal(payload.p_school_id, schoolId);
+            assert.equal(payload.p_name, "Greenfield Grammar School");
+            return jsonResponse([{ id: schoolId, name: "Greenfield Grammar School" }]);
+          }
+          return null;
+        },
+      }),
+      async () => {
+        const okRes = makeRes();
+        await handleSchoolBrandingRequest(
+          makeReq({
+            method: "PATCH",
+            url: "/api/school/branding",
+            headers: { "x-schoolflow-school-id": schoolId },
+            body: { schoolId, schoolName: "  Greenfield   Grammar School  " },
+          }),
+          okRes
+        );
+        assert.equal(rpcCalled, true);
+        assert.equal(okRes.out.statusCode, 200);
+        assert.equal(okRes.out.json.persisted, true);
+        assert.equal(okRes.out.json.schoolName, "Greenfield Grammar School");
+      }
+    );
+
+    // 8. Missing RPC (PGRST202) without service-role key -> 503 migrationPending (never fakes 200!)
+    await withMockFetch(
+      createAuthMockFetch({
+        userId: "u-admin-rpc-missing",
+        schoolId,
+        portal: "staff",
+        role: "admin",
+        extraHandler: async (url) => {
+          if (url.includes("/rest/v1/rpc/schoolflow_update_school_name")) {
+            return jsonResponse(
+              { code: "PGRST202", message: "Could not find the function public.schoolflow_update_school_name" },
+              404
+            );
+          }
+          return null;
+        },
+      }),
+      async () => {
+        const missingRes = makeRes();
+        await handleSchoolBrandingRequest(
+          makeReq({
+            method: "POST",
+            url: "/api/school/branding",
+            headers: { "x-schoolflow-school-id": schoolId },
+            body: { action: "update_name", schoolName: "St. Mark College" },
+          }),
+          missingRes
+        );
+        assert.equal(missingRes.out.statusCode, 503);
+        assert.equal(missingRes.out.json.migrationPending, true);
+      }
+    );
+
+    // 9. Admin via SUPABASE_SERVICE_ROLE_KEY PATCH -> 200 persisted: true
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_test_service_key_1234567890";
+    let patchCalled = false;
+    await withMockFetch(
+      createAuthMockFetch({
+        userId: "u-admin-svc-ok",
+        schoolId,
+        portal: "staff",
+        role: "admin",
+        extraHandler: async (url, opts = {}) => {
+          if (url.includes(`/rest/v1/schools?id=eq.${schoolId}`) && opts.method === "PATCH") {
+            patchCalled = true;
+            assert.deepEqual(JSON.parse(opts.body), { name: "Royal Crest Academy" });
+            return jsonResponse([{ id: schoolId, name: "Royal Crest Academy" }]);
+          }
+          return null;
+        },
+      }),
+      async () => {
+        const svcRes = makeRes();
+        await handleSchoolBrandingRequest(
+          makeReq({
+            method: "PATCH",
+            url: "/api/school/branding",
+            headers: { "x-schoolflow-school-id": schoolId },
+            body: { schoolName: "Royal Crest Academy" },
+          }),
+          svcRes
+        );
+        assert.equal(patchCalled, true);
+        assert.equal(svcRes.out.statusCode, 200);
+        assert.equal(svcRes.out.json.persisted, true);
+        assert.equal(svcRes.out.json.schoolName, "Royal Crest Academy");
+      }
+    );
+  } finally {
+    if (prevServiceKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+  }
+});
+
+test("School Official Name: SQL migration and UI wiring security & consistency contracts", () => {
+  const migrationSql = fs.readFileSync(
+    path.resolve("supabase/migrations/20261222120000_admin_update_school_name.sql"),
+    "utf8"
+  );
+  assert.match(migrationSql, /CREATE OR REPLACE FUNCTION public\.schoolflow_update_school_name/i);
+  assert.match(migrationSql, /SECURITY DEFINER/i);
+  assert.match(migrationSql, /SET search_path = ''/i);
+  assert.match(migrationSql, /sm\.role_key = 'admin'/i);
+  assert.match(migrationSql, /char_length\(v_clean_name\) < 2 OR char_length\(v_clean_name\) > 120/i);
+  assert.match(migrationSql, /UPDATE public\.schools AS s\s+SET name = v_clean_name/i);
+  assert.doesNotMatch(migrationSql, /updated_at/i);
+  assert.match(migrationSql, /REVOKE ALL ON FUNCTION public\.schoolflow_update_school_name/i);
+  assert.match(migrationSql, /GRANT EXECUTE ON FUNCTION public\.schoolflow_update_school_name\(uuid, text\) TO authenticated, service_role/i);
+  assert.match(migrationSql, /NOTIFY pgrst, 'reload schema'/i);
+
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('id="schoolNameSettingsSection"'));
+  assert.ok(portalHtml.includes('id="schoolNameInput"'));
+  assert.ok(portalHtml.includes('id="saveSchoolNameBtn"'));
+  assert.ok(portalHtml.includes('id="schoolBrandNameInput"'));
+  assert.ok(portalHtml.includes('id="schoolBrandSaveNameBtn"'));
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(portalJs.includes("applyOfficialSchoolName("));
+  assert.ok(portalJs.includes("handleSaveOfficialSchoolName("));
+  assert.ok(portalJs.includes("syncOfficialSchoolNameUi("));
+  assert.ok(portalJs.includes("saveOfficialSchoolNameApi"));
+  assert.doesNotMatch(portalJs, /SUPABASE_SERVICE_ROLE_KEY/);
+});
+
+

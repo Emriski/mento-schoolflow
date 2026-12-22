@@ -94,17 +94,25 @@ import {
  getCachedStudentSignature,
  isSafeImageDataUrl,
  prepareStaffProfilePhotoBlob,
+ saveOfficialSchoolNameApi,
  saveSchoolBrandLogo,
  setCachedStudentPhoto,
  setCachedStudentSignature,
 } from "./school-media.js";
+import { validateSchoolName } from "./school-name-utils.js";
 import {
  STAFF_PROFILE_PHOTO_BUCKET,
  MAX_PROFILE_PHOTO_BYTES,
+ STAFF_STORAGE_MAX_OBJECT_BYTES,
  STAFF_PHOTO_SIGNED_URL_TTL_SECONDS,
+ ALLOWED_PROFILE_PHOTO_MIME_TYPES,
  validateProfilePhotoFile,
  buildStaffPhotoObjectPath,
+ buildStaffPhotoUploadCandidates,
  isOwnedStaffPhotoPath,
+ isStorageRlsOrPolicyError,
+ isStorageDuplicateError,
+ formatProfilePhotoError,
  canManageOwnStaffPhoto,
  canManageStudentProfilePhoto,
  sanitizeDisplayPhotoUrl,
@@ -614,7 +622,7 @@ function show(view){
   applyStaffFeatureFlags().catch(()=>{});
 }
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','academics','classes','staff','parents','reports','messages','meetings','finance','billing','settings'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));if(typeof loadAbsentAlertState==='function')loadAbsentAlertState().catch(()=>{});}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='meetings'){prepareStaffMeetingForm();loadStaffMeetings().catch(e=>msg(e.message||'Unable to load meetings.','error'));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'){applyStaffProfilePhotoUi();if(['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));}if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'));if(tab==='settings'){applyStaffProfilePhotoUi();if(profile?.role==='admin')loadAdmissionNumberConfig().catch(e=>admCfgStatusMsg(e.message||'Unable to load admission number configuration.','error'));}}
+function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','academics','classes','staff','parents','reports','messages','meetings','finance','billing','settings'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));if(typeof loadAbsentAlertState==='function')loadAbsentAlertState().catch(()=>{});}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='meetings'){prepareStaffMeetingForm();loadStaffMeetings().catch(e=>msg(e.message||'Unable to load meetings.','error'));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'){applyStaffProfilePhotoUi();if(['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));}if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'));if(tab==='settings'){applyStaffProfilePhotoUi();syncOfficialSchoolNameUi();if(profile?.role==='admin')loadAdmissionNumberConfig().catch(e=>admCfgStatusMsg(e.message||'Unable to load admission number configuration.','error'));}}
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
 
 let staffActiveConversation=null,staffActiveConversationMeta=null,staffChatChannel=null,staffPendingMessageId=null,staffChatComposeMode='staff';
@@ -2675,12 +2683,18 @@ async function loadWorkspace(){
  if($('topUserRole'))$('topUserRole').textContent=(profile.role||'staff').replace('_',' ');
  const {data:school,error:schoolError}=await workspaceStep('Loading school details',()=>db.from('schools').select('name,is_demo').eq('id',profile.school_id).maybeSingle());
  if(schoolError)throw new Error('School details failed: '+schoolError.message);
- schoolDisplayName=school?.name||'SchoolFlow';
+ schoolDisplayName=(school?.name||'').trim()||'SchoolFlow';
+ profile={...profile,schools:{...(profile.schools||{}),name:schoolDisplayName}};
+ workspaceMemberships=workspaceMemberships.map(m=>m.school_id===profile.school_id?{...m,school_name:schoolDisplayName}:m);
+ renderWorkspaceSwitcher();
  $('welcomeSub').textContent=(school?.name||'School workspace')+' · '+profile.role.replace('_',' ');
  $('roleBadge').textContent=profile.role.replace('_',' ');
  $('demoWorkspaceBadge')?.classList.toggle('hidden',!Boolean(school?.is_demo));
  const canManageLeadership=['admin','head_teacher'].includes(profile.role);
  $('schoolBrandBtn')?.classList.toggle('hidden',!canManageLeadership);
+ $('schoolNameSettingsSection')?.classList.toggle('hidden',profile.role!=='admin');
+ $('schoolBrandNameEditWrap')?.classList.toggle('hidden',profile.role!=='admin');
+ syncOfficialSchoolNameUi();
  loadAndApplySchoolBrandLogo().catch(()=>{});
  applyStaffProfilePhotoUi();
  loadMyStaffProfilePhoto().catch(()=>{});
@@ -8872,9 +8886,114 @@ async function applyAndSyncSchoolLogo(dataUrl,{source='report'}={}){
   reportTemplateStatus(text,'success');
  }
 }
+function schoolNameSettingsStatus(t,type=''){
+ const el=$('schoolNameStatus');
+ if(!el)return;
+ if(!t){el.textContent='';el.className='message hidden';return}
+ el.textContent=t;
+ el.className='message'+(type?' '+type:'');
+ el.classList.remove('hidden');
+}
+function updateSchoolNameCharCounter(){
+ const input=$('schoolNameInput'),counter=$('schoolNameCharCount');
+ if(!input||!counter)return;
+ counter.textContent=String(input.value.trim().length)+'/120';
+}
+function syncOfficialSchoolNameUi(){
+ const isAdmin=profile?.role==='admin';
+ const currentName=(schoolDisplayName||profile?.schools?.name||'').trim();
+ $('schoolNameSettingsSection')?.classList.toggle('hidden',!isAdmin);
+ $('schoolBrandNameEditWrap')?.classList.toggle('hidden',!isAdmin);
+ if($('schoolBrandNameLabel'))$('schoolBrandNameLabel').textContent=currentName||'SchoolFlow';
+ if($('schoolNameInput'))$('schoolNameInput').value=currentName;
+ if($('schoolBrandNameInput'))$('schoolBrandNameInput').value=currentName;
+ updateSchoolNameCharCounter();
+}
+function applyOfficialSchoolName(newName){
+ const cleanName=String(newName||'').trim();
+ if(!cleanName)return;
+ schoolDisplayName=cleanName;
+ if(profile){
+  profile={...profile,schools:{...(profile.schools||{}),name:cleanName}};
+ }
+ workspaceMemberships=workspaceMemberships.map(m=>m.school_id===profile?.school_id?{...m,school_name:cleanName}:m);
+ renderWorkspaceSwitcher();
+ const roleLabel=(profile?.role||'staff').replace('_',' ');
+ if($('welcomeSub'))$('welcomeSub').textContent=cleanName+' · '+roleLabel;
+ const currentLogo=currentReportTemplate?.logoDataUrl||getCachedSchoolLogo(profile?.school_id||'');
+ applySchoolBrandLogo({logoDataUrl:currentLogo,schoolName:cleanName,defaultName:'SchoolFlow',updateBrandName:true});
+ syncOfficialSchoolNameUi();
+ applyStaffProfilePhotoUi();
+ if(typeof renderActiveReportCard==='function')renderActiveReportCard();
+ if(typeof renderStudentIdCardModal==='function'&&!$('idCardBackdrop')?.classList.contains('hidden'))renderStudentIdCardModal();
+ if(typeof renderIdCardCustomizeLivePreview==='function')renderIdCardCustomizeLivePreview();
+ if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();
+}
+async function handleSaveOfficialSchoolName(rawValue,{source='settings'}={}){
+ const setStatus=(text,type='')=>{
+  if(source==='modal')schoolBrandStatus(text,type);
+  else schoolNameSettingsStatus(text,type);
+ };
+ if(profile?.role!=='admin'){
+  const errMsg='Only authorized school administrators can change the school\'s official name.';
+  setStatus(errMsg,'error');
+  showToast(errMsg,{type:'error',title:'Permission denied',key:'school-name'});
+  return;
+ }
+ const validation=validateSchoolName(rawValue);
+ if(!validation.ok){
+  setStatus(validation.error,'error');
+  showToast(validation.error,{type:'error',title:'Invalid school name',key:'school-name'});
+  return;
+ }
+ const cleanName=validation.name;
+ if(cleanName===(schoolDisplayName||'').trim()){
+  syncOfficialSchoolNameUi();
+  setStatus('This is already your school\'s saved official name.','success');
+  return;
+ }
+ const btns=[$('saveSchoolNameBtn'),$('schoolBrandSaveNameBtn')].filter(Boolean);
+ const prevLabels=btns.map(b=>b.textContent);
+ btns.forEach(b=>{b.disabled=true;b.textContent='Saving…';});
+ setStatus('Saving school name…');
+ try{
+  const {data}=await db.auth.getSession().catch(()=>({data:null}));
+  const token=data?.session?.access_token||'';
+  let result=await saveOfficialSchoolNameApi({token,schoolId:profile?.school_id||'',schoolName:cleanName});
+  if(!result.ok&&(result.networkError||result.status===404)){
+   const {data:rpcData,error:rpcErr}=await db.rpc('schoolflow_update_school_name',{p_school_id:profile?.school_id,p_name:cleanName});
+   if(rpcErr){
+    result={ok:false,persisted:false,error:rpcErr.message||'Could not save the school name.'};
+   }else{
+    const row=Array.isArray(rpcData)?rpcData[0]:rpcData;
+    const saved=String(row?.name||'').trim();
+    if(saved){
+     result={ok:true,persisted:true,schoolName:saved};
+    }else{
+     result={ok:false,persisted:false,error:'Supabase did not confirm the updated school name.'};
+    }
+   }
+  }
+  if(!result.ok||!result.persisted||!result.schoolName){
+   throw new Error(result.error||'Could not save the school name. Please try again.');
+  }
+  applyOfficialSchoolName(result.schoolName);
+  const successMsg='School name updated to "'+result.schoolName+'" across all portals and documents.';
+  schoolNameSettingsStatus(successMsg,'success');
+  if(source==='modal')schoolBrandStatus(successMsg,'success');
+  showToast(successMsg,{type:'success',title:'School Name Updated',key:'school-name'});
+ }catch(err){
+  const errMsg=err?.message||'Could not save the school name. Please try again.';
+  setStatus(errMsg,'error');
+  showToast(errMsg,{type:'error',title:'Could not update school name',key:'school-name'});
+ }finally{
+  btns.forEach((b,idx)=>{b.disabled=false;b.textContent=prevLabels[idx]||'Save';});
+ }
+}
 function openSchoolBrandModal(){
  closeTopUserMenu();
  schoolBrandStatus('');
+ syncOfficialSchoolNameUi();
  const logo=currentReportTemplate.logoDataUrl||getCachedSchoolLogo(profile?.school_id||'');
  renderSchoolBrandModalPreview(logo);
  if($('schoolBrandLogoFile'))$('schoolBrandLogoFile').value='';
@@ -8886,9 +9005,19 @@ function closeSchoolBrandModal(){
  $('schoolBrandBackdrop')?.setAttribute('aria-hidden','true');
 }
 $('schoolBrandBtn')?.addEventListener('click',openSchoolBrandModal);
+$('openSchoolBrandFromSettingsBtn')?.addEventListener('click',openSchoolBrandModal);
 $('closeSchoolBrandBtn')?.addEventListener('click',closeSchoolBrandModal);
 document.querySelectorAll('[data-school-brand-close]').forEach(el=>el.addEventListener('click',closeSchoolBrandModal));
 $('schoolBrandBackdrop')?.addEventListener('click',e=>{if(e.target===$('schoolBrandBackdrop'))closeSchoolBrandModal()});
+$('schoolNameInput')?.addEventListener('input',updateSchoolNameCharCounter);
+$('schoolNameSettingsForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();
+ await handleSaveOfficialSchoolName($('schoolNameInput')?.value||'',{source:'settings'});
+});
+$('schoolBrandNameEditWrap')?.addEventListener('submit',async e=>{
+ e.preventDefault();
+ await handleSaveOfficialSchoolName($('schoolBrandNameInput')?.value||'',{source:'modal'});
+});
 $('schoolBrandLogoFile')?.addEventListener('change',async e=>{
  const file=e.target.files?.[0];
  if(!file)return;
@@ -8973,39 +9102,152 @@ function applyStaffProfilePhotoUi(){
  });
  if(staff.length)renderStaff();
 }
+async function fetchMyStaffPhotoRecord(){
+ if(!user?.id)return {objectPath:'',error:null};
+ const currentUid=user.id;
+ const schoolId=String(profile?.school_id||'').trim();
+ try{
+  const {data,error}=await db
+   .from('staff_profile_photos')
+   .select('user_id,school_id,object_path,updated_at')
+   .eq('user_id',currentUid)
+   .order('updated_at',{ascending:false})
+   .limit(5);
+  if(error)return {objectPath:'',error};
+  const rows=Array.isArray(data)?data:[];
+  const preferred=rows.find(r=>schoolId&&r.school_id===schoolId&&isOwnedStaffPhotoPath(currentUid,r.object_path,schoolId))
+   ||rows.find(r=>isOwnedStaffPhotoPath(currentUid,r.object_path,r.school_id||schoolId));
+  return {objectPath:String(preferred?.object_path||'').trim(),error:null};
+ }catch(err){
+  return {objectPath:'',error:err};
+ }
+}
+async function saveMyStaffPhotoRecord(objectPath,updatedAt){
+ if(!user?.id)return {ok:false,error:new Error('No authenticated user session.')};
+ const currentUid=user.id;
+ const schoolId=String(profile?.school_id||'').trim()||null;
+ try{
+  let findQuery=db.from('staff_profile_photos').select('user_id,school_id').eq('user_id',currentUid);
+  if(schoolId)findQuery=findQuery.eq('school_id',schoolId);
+  const {data:existingRows,error:findError}=await findQuery.limit(1);
+  if(findError){
+   // Table may be inaccessible or not yet migrated in some environments
+   return {ok:false,error:findError};
+  }
+  const hasExisting=Array.isArray(existingRows)&&existingRows.length>0;
+  if(hasExisting){
+   let updateQuery=db
+    .from('staff_profile_photos')
+    .update({object_path:objectPath,school_id:schoolId,updated_at:updatedAt})
+    .eq('user_id',currentUid);
+   if(schoolId)updateQuery=updateQuery.eq('school_id',schoolId);
+   const {error:updateError}=await updateQuery;
+   if(updateError)return {ok:false,error:updateError};
+   return {ok:true,error:null};
+  }
+  const {error:insertError}=await db
+   .from('staff_profile_photos')
+   .insert({user_id:currentUid,school_id:schoolId,object_path:objectPath,updated_at:updatedAt});
+  if(insertError){
+   // If PK is (user_id) and another school's row already exists for this user, update by user_id
+   if(String(insertError.code||'')==='23505'){
+    const {error:retryUpdateErr}=await db
+     .from('staff_profile_photos')
+     .update({object_path:objectPath,school_id:schoolId,updated_at:updatedAt})
+     .eq('user_id',currentUid);
+    if(!retryUpdateErr)return {ok:true,error:null};
+    return {ok:false,error:retryUpdateErr};
+   }
+   return {ok:false,error:insertError};
+  }
+  return {ok:true,error:null};
+ }catch(err){
+  return {ok:false,error:err};
+ }
+}
+async function deleteMyStaffPhotoRecord(){
+ if(!user?.id)return {ok:false,error:null};
+ const currentUid=user.id;
+ const schoolId=String(profile?.school_id||'').trim();
+ try{
+  let delQuery=db.from('staff_profile_photos').delete().eq('user_id',currentUid);
+  if(schoolId)delQuery=delQuery.eq('school_id',schoolId);
+  const {error}=await delQuery;
+  return {ok:!error,error:error||null};
+ }catch(err){
+  return {ok:false,error:err};
+ }
+}
 async function createPrivateStaffPhotoSignedUrl(objectPath){
- if(!user?.id||!isOwnedStaffPhotoPath(user.id,objectPath))return '';
+ const schoolId=String(profile?.school_id||'').trim();
+ if(!user?.id||!isOwnedStaffPhotoPath(user.id,objectPath,schoolId)){
+  return {signedUrl:'',error:new Error('Profile photo path is not owned by the signed-in staff account.')};
+ }
  const {data,error}=await db.storage
   .from(STAFF_PROFILE_PHOTO_BUCKET)
   .createSignedUrl(objectPath,STAFF_PHOTO_SIGNED_URL_TTL_SECONDS);
- if(error||!data?.signedUrl)return '';
- return sanitizeDisplayPhotoUrl(data.signedUrl);
+ if(error){
+  return {signedUrl:'',error};
+ }
+ const safe=sanitizeDisplayPhotoUrl(data?.signedUrl||'');
+ if(!safe){
+  return {signedUrl:'',error:new Error('Supabase Storage returned an empty or invalid signed URL.')};
+ }
+ return {signedUrl:safe,error:null};
 }
 async function loadMyStaffProfilePhoto({forceRefresh=false}={}){
  if(!user?.id||!canManageOwnStaffPhoto(profile?.role,user.id,user.id))return '';
  const currentUid=user.id;
- let candidatePath=String(user.user_metadata?.staff_profile_photo_path||'').trim();
- if(candidatePath&&!isOwnedStaffPhotoPath(currentUid,candidatePath)){
-  candidatePath='';
+ const schoolId=String(profile?.school_id||'').trim();
+ const candidates=[];
+
+ // 1. Authoritative database record in public.staff_profile_photos
+ const dbRec=await fetchMyStaffPhotoRecord();
+ if(dbRec.objectPath&&isOwnedStaffPhotoPath(currentUid,dbRec.objectPath,schoolId)){
+  candidates.push(dbRec.objectPath);
  }
+
+ // 2. Secondary auth user_metadata pointer
+ const metaPath=String(user.user_metadata?.staff_profile_photo_path||'').trim();
+ if(metaPath&&isOwnedStaffPhotoPath(currentUid,metaPath,schoolId)&&!candidates.includes(metaPath)){
+  candidates.push(metaPath);
+ }
+
+ let resolvedPath='';
  let signedUrl='';
- if(candidatePath){
-  signedUrl=await createPrivateStaffPhotoSignedUrl(candidatePath);
+ for(const pathCandidate of candidates){
+  const res=await createPrivateStaffPhotoSignedUrl(pathCandidate);
+  if(res.signedUrl){
+   resolvedPath=pathCandidate;
+   signedUrl=res.signedUrl;
+   break;
+  }
  }
+
+ // 3. Fallback: discover latest owned file inside private bucket folders
  if(!signedUrl){
-  const {data:files,error:listError}=await db.storage
-   .from(STAFF_PROFILE_PHOTO_BUCKET)
-   .list(currentUid,{limit:10,sortBy:{column:'updated_at',order:'desc'}});
-  if(!listError&&Array.isArray(files)){
-   const discovered=pickLatestStaffStorageFile(currentUid,files);
-   if(discovered){
-    candidatePath=discovered;
-    signedUrl=await createPrivateStaffPhotoSignedUrl(discovered);
+  const foldersToCheck=[currentUid];
+  if(schoolId)foldersToCheck.push(`${schoolId}/${currentUid}`);
+  for(const folder of foldersToCheck){
+   const {data:files,error:listError}=await db.storage
+    .from(STAFF_PROFILE_PHOTO_BUCKET)
+    .list(folder,{limit:10,sortBy:{column:'updated_at',order:'desc'}});
+   if(!listError&&Array.isArray(files)){
+    const discovered=pickLatestStaffStorageFile(folder,files,currentUid,schoolId);
+    if(discovered){
+     const res=await createPrivateStaffPhotoSignedUrl(discovered);
+     if(res.signedUrl){
+      resolvedPath=discovered;
+      signedUrl=res.signedUrl;
+      break;
+     }
+    }
    }
   }
  }
+
  if(user?.id!==currentUid)return '';
- staffProfilePhotoPath=signedUrl?candidatePath:'';
+ staffProfilePhotoPath=signedUrl?resolvedPath:'';
  staffProfilePhotoUrl=signedUrl||'';
  if(signedUrl&&!forceRefresh)staffPhotoSignedRefreshTried=false;
  applyStaffProfilePhotoUi();
@@ -9013,84 +9255,214 @@ async function loadMyStaffProfilePhoto({forceRefresh=false}={}){
 }
 async function uploadMyStaffProfilePhoto(file){
  if(!user?.id||!canManageOwnStaffPhoto(profile?.role,user.id,user.id)){
-  staffPhotoSetStatus('You can only manage your own staff profile photo.','error');
+  const errMsg='You can only manage your own staff profile photo.';
+  staffPhotoSetStatus(errMsg,'error');
+  showToast(errMsg,{type:'error',title:'Permission Required',key:'staff-photo'});
   return;
  }
  const validation=validateProfilePhotoFile(file,{maxBytes:MAX_PROFILE_PHOTO_BYTES});
  if(!validation.ok){
   staffPhotoSetStatus(validation.error,'error');
-  showToast(validation.error,{type:'error',title:'Invalid profile photo'});
+  showToast(validation.error,{type:'error',title:'Invalid Profile Photo',key:'staff-photo'});
   return;
  }
+
  staffPhotoBusy=true;
  applyStaffProfilePhotoUi();
- staffPhotoSetStatus('Uploading your profile photo…','');
+ staffPhotoSetStatus('Preparing and compressing your profile photo…','');
  const previousPath=staffProfilePhotoPath;
- try{
-  const prepared=await prepareStaffProfilePhotoBlob(file);
-  const objectPath=buildStaffPhotoObjectPath(user.id,prepared.ext);
-  if(!isOwnedStaffPhotoPath(user.id,objectPath)){
-   throw new Error('Could not verify your private profile photo folder.');
-  }
-  const {error:uploadError}=await db.storage
-   .from(STAFF_PROFILE_PHOTO_BUCKET)
-   .upload(objectPath,prepared.blob,{
-    upsert:true,
-    contentType:prepared.contentType||validation.mimeType,
-    cacheControl:'3600',
-   });
-  if(uploadError)throw uploadError;
+ const schoolId=String(profile?.school_id||'').trim();
+ let currentStage='auth';
+ let activeAttemptPath='';
 
-  // Clean up any stale files with a different extension in the user's own private folder
+ try{
+  // Stage 1: Confirm active authenticated session before uploading to private storage
+  const {data:sessionData,error:sessionError}=await db.auth.getSession();
+  if(sessionError)throw sessionError;
+  const sessionUserId=sessionData?.session?.user?.id||'';
+  if(!sessionUserId||sessionUserId!==user.id){
+   throw new Error('Your sign-in session has expired. Please refresh and sign in again.');
+  }
+
+  // Stage 2: Normalize MIME, square-crop, and compress under the 2 MB bucket ceiling
+  currentStage='prepare';
+  const prepared=await prepareStaffProfilePhotoBlob(file);
+  if(!prepared?.bytes?.byteLength||prepared.bytes.byteLength>STAFF_STORAGE_MAX_OBJECT_BYTES){
+   throw new Error('Prepared image exceeds the 2 MB storage limit. Please try a smaller photo.');
+  }
+  if(!ALLOWED_PROFILE_PHOTO_MIME_TYPES.has(prepared.contentType)){
+   throw new Error(`Unsupported prepared image MIME type (${prepared.contentType||'unknown'}). Only PNG, JPG, and WebP are accepted.`);
+  }
+
+  // Stage 3: Upload raw binary Uint8Array with explicit Content-Type to user's private folder
+  currentStage='upload';
+  staffPhotoSetStatus('Uploading photo to private storage…','');
+  const uniqueTag=String(Date.now());
+  const candidates=buildStaffPhotoUploadCandidates(user.id,prepared.ext,{
+   schoolId,
+   existingPath:previousPath,
+   uniqueTag,
+  });
+  let uploadedPath='';
+  let lastUploadError=null;
+
+  for(const candidate of candidates){
+   if(!isOwnedStaffPhotoPath(user.id,candidate.objectPath,schoolId))continue;
+   activeAttemptPath=candidate.objectPath;
+   let {error:uploadError}=await db.storage
+    .from(STAFF_PROFILE_PHOTO_BUCKET)
+    .upload(candidate.objectPath,prepared.bytes,{
+     upsert:candidate.upsert,
+     contentType:prepared.contentType,
+     cacheControl:'3600',
+    });
+
+   // If canonical filename returned 409 Duplicate (e.g. missing UPDATE RLS policy), remove and re-insert once
+   if(uploadError&&isStorageDuplicateError(uploadError)){
+    await db.storage.from(STAFF_PROFILE_PHOTO_BUCKET).remove([candidate.objectPath]).catch(()=>{});
+    const retryRes=await db.storage
+     .from(STAFF_PROFILE_PHOTO_BUCKET)
+     .upload(candidate.objectPath,prepared.bytes,{
+      upsert:false,
+      contentType:prepared.contentType,
+      cacheControl:'3600',
+     });
+    uploadError=retryRes.error||null;
+   }
+
+   if(!uploadError){
+    uploadedPath=candidate.objectPath;
+    lastUploadError=null;
+    break;
+   }
+
+   lastUploadError=uploadError;
+   console.warn('[SchoolFlow Staff Photo] Upload attempt failed:',{
+    bucket:STAFF_PROFILE_PHOTO_BUCKET,
+    objectPath:candidate.objectPath,
+    upsert:candidate.upsert,
+    contentType:prepared.contentType,
+    sizeBytes:prepared.bytes.byteLength,
+    status:uploadError?.status||uploadError?.statusCode||null,
+    code:uploadError?.code||uploadError?.error||null,
+    message:uploadError?.message||String(uploadError),
+   });
+
+   // Only try alternative owned path pattern when rejected by RLS policy; fail fast on 413/415/401/network
+   if(!isStorageRlsOrPolicyError(uploadError)){
+    break;
+   }
+  }
+
+  if(!uploadedPath){
+   throw lastUploadError||new Error('No storage path accepted the profile photo upload.');
+  }
+  activeAttemptPath=uploadedPath;
+
+  // Stage 4: Persist authoritative path in public.staff_profile_photos + auth user_metadata
+  currentStage='database';
+  staffPhotoSetStatus('Saving profile photo record…','');
+  const updatedAt=new Date().toISOString();
+  const dbSave=await saveMyStaffPhotoRecord(uploadedPath,updatedAt);
+  if(!dbSave.ok&&dbSave.error){
+   console.warn('[SchoolFlow Staff Photo] staff_profile_photos table save failed:',{
+    code:dbSave.error?.code||null,
+    message:dbSave.error?.message||String(dbSave.error),
+    details:dbSave.error?.details||null,
+    hint:dbSave.error?.hint||null,
+    objectPath:uploadedPath,
+   });
+  }
+
+  let metaSaved=false;
+  let metaError=null;
   try{
-   const {data:existingFiles}=await db.storage.from(STAFF_PROFILE_PHOTO_BUCKET).list(user.id,{limit:20});
-   const stalePaths=(Array.isArray(existingFiles)?existingFiles:[])
-    .map(f=>`${user.id}/${f?.name||''}`)
-    .filter(p=>p!==objectPath&&isOwnedStaffPhotoPath(user.id,p));
-   if(previousPath&&previousPath!==objectPath&&isOwnedStaffPhotoPath(user.id,previousPath)&&!stalePaths.includes(previousPath)){
+   const {data:metaRes,error:authMetaErr}=await db.auth.updateUser({
+    data:{
+     staff_profile_photo_path:uploadedPath,
+     staff_profile_photo_updated_at:updatedAt,
+    },
+   });
+   if(authMetaErr){
+    metaError=authMetaErr;
+   }else{
+    metaSaved=true;
+    if(metaRes?.user){
+     user=metaRes.user;
+    }else if(user){
+     user={...user,user_metadata:{...(user.user_metadata||{}),staff_profile_photo_path:uploadedPath,staff_profile_photo_updated_at:updatedAt}};
+    }
+   }
+  }catch(e){
+   metaError=e;
+  }
+
+  if(!dbSave.ok&&!metaSaved){
+   throw dbSave.error||metaError||new Error('Could not persist profile photo path to your account.');
+  }
+
+  // Stage 5: Generate time-limited private signed URL for immediate display
+  currentStage='signed-url';
+  staffPhotoSetStatus('Loading private photo preview…','');
+  const signedRes=await createPrivateStaffPhotoSignedUrl(uploadedPath);
+  const previewFallback=sanitizeDisplayPhotoUrl(prepared.previewDataUrl);
+  const displayUrl=signedRes.signedUrl||previewFallback;
+  if(!displayUrl){
+   throw signedRes.error||new Error('Photo uploaded, but a private signed preview URL could not be created.');
+  }
+
+  // Stage 6 (non-fatal): Remove stale older photo files in the user's own folder(s)
+  try{
+   const foldersToClean=[user.id];
+   if(schoolId)foldersToClean.push(`${schoolId}/${user.id}`);
+   const stalePaths=[];
+   for(const folder of foldersToClean){
+    const {data:existingFiles}=await db.storage.from(STAFF_PROFILE_PHOTO_BUCKET).list(folder,{limit:20});
+    for(const f of (Array.isArray(existingFiles)?existingFiles:[])){
+     const p=`${folder}/${f?.name||''}`;
+     if(p!==uploadedPath&&isOwnedStaffPhotoPath(user.id,p,schoolId)&&!stalePaths.includes(p)){
+      stalePaths.push(p);
+     }
+    }
+   }
+   if(previousPath&&previousPath!==uploadedPath&&isOwnedStaffPhotoPath(user.id,previousPath,schoolId)&&!stalePaths.includes(previousPath)){
     stalePaths.push(previousPath);
    }
    if(stalePaths.length){
     await db.storage.from(STAFF_PROFILE_PHOTO_BUCKET).remove(stalePaths);
    }
   }catch(_cleanupErr){
-   // Non-fatal: new photo is already uploaded
+   // Non-fatal: new photo is already uploaded and saved
   }
 
-  const signedUrl=await createPrivateStaffPhotoSignedUrl(objectPath);
-  const displayUrl=signedUrl||sanitizeDisplayPhotoUrl(prepared.previewDataUrl);
-  if(!displayUrl){
-   throw new Error('Photo uploaded, but a private preview URL could not be generated. Please refresh and try again.');
-  }
-
-  const updatedAt=new Date().toISOString();
-  try{
-   const {data:metaRes}=await db.auth.updateUser({
-    data:{
-     staff_profile_photo_path:objectPath,
-     staff_profile_photo_updated_at:updatedAt,
-    },
-   });
-   if(metaRes?.user){
-    user=metaRes.user;
-   }else if(user){
-    user={...user,user_metadata:{...(user.user_metadata||{}),staff_profile_photo_path:objectPath,staff_profile_photo_updated_at:updatedAt}};
-   }
-  }catch(_metaErr){
-   if(user){
-    user={...user,user_metadata:{...(user.user_metadata||{}),staff_profile_photo_path:objectPath,staff_profile_photo_updated_at:updatedAt}};
-   }
-  }
-
-  staffProfilePhotoPath=objectPath;
+  staffProfilePhotoPath=uploadedPath;
   staffProfilePhotoUrl=displayUrl;
   staffPhotoSignedRefreshTried=false;
-  staffPhotoSetStatus('Profile photo updated and applied across your workspace.','success');
-  showToast('Your profile photo has been updated.',{type:'success',title:'Profile Photo Updated',key:'staff-photo'});
+
+  if(signedRes.error){
+   const warnMsg='Photo uploaded, but private signed URL returned an error: '+(signedRes.error?.message||'Please refresh to re-verify.');
+   console.warn('[SchoolFlow Staff Photo] Signed URL warning after upload:',signedRes.error);
+   staffPhotoSetStatus(warnMsg,'error');
+   showToast(warnMsg,{type:'warning',title:'Photo Uploaded With Preview Warning',key:'staff-photo'});
+  }else{
+   const kb=Math.max(1,Math.round(prepared.bytes.byteLength/1024));
+   const okMsg=`Profile photo updated (${kb} KB) and applied across your workspace.`;
+   staffPhotoSetStatus(okMsg,'success');
+   showToast('Your profile photo has been updated.',{type:'success',title:'Profile Photo Updated',key:'staff-photo'});
+  }
  }catch(err){
-  const errMsg=err?.message||'Could not upload your profile photo. Please try again.';
+  console.error('[SchoolFlow Staff Photo] Upload failed at stage:',currentStage,{
+   bucket:STAFF_PROFILE_PHOTO_BUCKET,
+   objectPath:activeAttemptPath,
+   supabaseProject:getSupabaseProjectRef(),
+   error:err,
+  });
+  const errMsg=formatProfilePhotoError(currentStage,err,{
+   bucket:STAFF_PROFILE_PHOTO_BUCKET,
+   objectPath:activeAttemptPath,
+  });
   staffPhotoSetStatus(errMsg,'error');
-  showToast(errMsg,{type:'error',title:'Profile Photo Upload Failed',key:'staff-photo'});
+  showToast(errMsg,{type:'error',title:'Profile Photo Upload Error',key:'staff-photo'});
  }finally{
   staffPhotoBusy=false;
   applyStaffProfilePhotoUi();
@@ -9104,28 +9476,44 @@ async function removeMyStaffProfilePhoto(){
  staffPhotoBusy=true;
  applyStaffProfilePhotoUi();
  staffPhotoSetStatus('Removing your profile photo…','');
+ const schoolId=String(profile?.school_id||'').trim();
+ let currentStage='remove';
  try{
   const pathsToRemove=new Set();
-  if(staffProfilePhotoPath&&isOwnedStaffPhotoPath(user.id,staffProfilePhotoPath)){
+  if(staffProfilePhotoPath&&isOwnedStaffPhotoPath(user.id,staffProfilePhotoPath,schoolId)){
    pathsToRemove.add(staffProfilePhotoPath);
   }
+  const dbRec=await fetchMyStaffPhotoRecord();
+  if(dbRec.objectPath&&isOwnedStaffPhotoPath(user.id,dbRec.objectPath,schoolId)){
+   pathsToRemove.add(dbRec.objectPath);
+  }
   const metaPath=String(user.user_metadata?.staff_profile_photo_path||'').trim();
-  if(metaPath&&isOwnedStaffPhotoPath(user.id,metaPath)){
+  if(metaPath&&isOwnedStaffPhotoPath(user.id,metaPath,schoolId)){
    pathsToRemove.add(metaPath);
   }
-  try{
-   const {data:existingFiles}=await db.storage.from(STAFF_PROFILE_PHOTO_BUCKET).list(user.id,{limit:20});
-   for(const f of (Array.isArray(existingFiles)?existingFiles:[])){
-    const p=`${user.id}/${f?.name||''}`;
-    if(isOwnedStaffPhotoPath(user.id,p))pathsToRemove.add(p);
-   }
-  }catch(_listErr){}
+  const foldersToCheck=[user.id];
+  if(schoolId)foldersToCheck.push(`${schoolId}/${user.id}`);
+  for(const folder of foldersToCheck){
+   try{
+    const {data:existingFiles}=await db.storage.from(STAFF_PROFILE_PHOTO_BUCKET).list(folder,{limit:20});
+    for(const f of (Array.isArray(existingFiles)?existingFiles:[])){
+     const p=`${folder}/${f?.name||''}`;
+     if(isOwnedStaffPhotoPath(user.id,p,schoolId))pathsToRemove.add(p);
+    }
+   }catch(_listErr){}
+  }
 
   if(pathsToRemove.size){
    const {error:removeError}=await db.storage
     .from(STAFF_PROFILE_PHOTO_BUCKET)
     .remove([...pathsToRemove]);
    if(removeError)throw removeError;
+  }
+
+  currentStage='database';
+  const dbDel=await deleteMyStaffPhotoRecord();
+  if(!dbDel.ok&&dbDel.error){
+   console.warn('[SchoolFlow Staff Photo] staff_profile_photos delete warning:',dbDel.error);
   }
 
   const updatedAt=new Date().toISOString();
@@ -9153,7 +9541,8 @@ async function removeMyStaffProfilePhoto(){
   staffPhotoSetStatus('Profile photo removed. Your initials are now displayed.','success');
   showToast('Your profile photo was removed.',{type:'success',title:'Profile Photo Removed',key:'staff-photo'});
  }catch(err){
-  const errMsg=err?.message||'Could not remove your profile photo. Please try again.';
+  console.error('[SchoolFlow Staff Photo] Remove failed at stage:',currentStage,{error:err});
+  const errMsg=formatProfilePhotoError(currentStage,err,{bucket:STAFF_PROFILE_PHOTO_BUCKET});
   staffPhotoSetStatus(errMsg,'error');
   showToast(errMsg,{type:'error',title:'Could Not Remove Photo',key:'staff-photo'});
  }finally{
@@ -11587,7 +11976,7 @@ $('printTimetableBtn')?.addEventListener('click',async()=>{
   :acadTimetables;
  const title=acadTimetableView==='my'?((profile?.full_name||'My')+' Weekly Schedule'):((cls?.name||'Class')+' Weekly Timetable');
  const html=buildPrintableTimetableHtml({
-  schoolName:typeof schoolDisplayName==='function'?schoolDisplayName():(profile?.schools?.name||'SchoolFlow'),
+  schoolName:(schoolDisplayName||profile?.schools?.name||'SchoolFlow').trim(),
   title,
   entries
  });
@@ -11985,7 +12374,7 @@ function getQrSelectedClassInfo(){
  const cls=classes.find(c=>c.id===classId)||null;
  const classStudents=classId?getRegisterStudents(classId):[];
  const gateStudents=getQrAccessibleSchoolStudents();
- const schoolName=(typeof schoolDisplayName==='function'?schoolDisplayName():(profile?.schools?.name||'SchoolFlow')).trim();
+ const schoolName=(schoolDisplayName||profile?.schools?.name||'SchoolFlow').trim();
  return {classId,date,cls,className:cls?.name||'Selected class',classStudents,gateStudents,schoolName};
 }
 
@@ -13817,15 +14206,15 @@ async function saveStudentProfilePhoto(studentId,dataUrl,{source='profile'}={}){
    $('studentProfilePhotoStatus').textContent=okMsg;
   }
   showToast(okMsg,{type:'success',title:cleanPhoto?'Student Photo Updated':'Student Photo Removed',key:'student-photo'});
- }catch(_dbErr){
-  const fallbackMsg=cleanPhoto
-   ?('Photo applied on this device ('+estimateDataUrlKb(cleanPhoto)+' KB). Cloud sync will resume when permissions allow.')
-   :'Photo cleared on this device.';
-  if(source==='idcard')idCardSetStatus(fallbackMsg,'success');
+ }catch(dbErr){
+  console.error('[SchoolFlow Student Photo] Database sync failed:',{studentId,schoolId:profile?.school_id||null,error:dbErr});
+  const detailMsg=formatProfilePhotoError('student-save',dbErr);
+  if(source==='idcard')idCardSetStatus(detailMsg,'error');
   if(activeProfileStudentId===studentId&&$('studentProfilePhotoStatus')){
-   $('studentProfilePhotoStatus').className='sf-inline-success-text';
-   $('studentProfilePhotoStatus').textContent=fallbackMsg;
+   $('studentProfilePhotoStatus').className='sf-inline-error-text';
+   $('studentProfilePhotoStatus').textContent=detailMsg;
   }
+  showToast(detailMsg,{type:'error',title:'Student Photo Sync Error',key:'student-photo'});
  }finally{
   const canEdit=canManageStudentProfilePhoto(profile?.role);
   [idUploadBtn,idRemoveBtn,profUploadBtn,profRemoveBtn].forEach(b=>{if(b)b.disabled=!canEdit;});

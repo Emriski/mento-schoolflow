@@ -3,8 +3,18 @@
 // - Browser-side Canvas compression (keeps uploads crisp yet tiny for $0 storage)
 // - Cross-portal school crest rendering in headers, sidebars, admissions, and receipts
 
+import {
+  ALLOWED_PROFILE_PHOTO_MIME_TYPES,
+  MAX_PROFILE_PHOTO_BYTES,
+  STAFF_STORAGE_MAX_OBJECT_BYTES,
+  STAFF_STORAGE_TARGET_BYTES,
+  extForProfilePhotoMime,
+  normalizeProfilePhotoMime,
+  resolveProfilePhotoMime,
+} from "./profile-photo-utils.js";
+
 export const SAFE_MEDIA_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
-const ALLOWED_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const ALLOWED_MIME_TYPES = ALLOWED_PROFILE_PHOTO_MIME_TYPES;
 
 const DEFAULT_GRAD_CAP_SVG =
   '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>';
@@ -32,7 +42,8 @@ function loadImageFromFile(file, maxRawBytes) {
       reject(new Error("Please choose an image file."));
       return;
     }
-    if (!ALLOWED_MIME_TYPES.has(file.type)) {
+    const resolvedMime = resolveProfilePhotoMime(file);
+    if (!resolvedMime || !ALLOWED_MIME_TYPES.has(resolvedMime)) {
       reject(new Error("Please upload a PNG, JPG, or WebP image."));
       return;
     }
@@ -53,6 +64,42 @@ function loadImageFromFile(file, maxRawBytes) {
       img.src = String(reader.result || "");
     };
     reader.readAsDataURL(file);
+  });
+}
+
+function canvasToTypedBlob(canvas, mimeType, quality) {
+  return new Promise((resolve) => {
+    if (typeof canvas.toBlob === "function") {
+      canvas.toBlob(
+        (b) => {
+          if (b && b.size > 0) {
+            const actualMime = normalizeProfilePhotoMime(b.type) || mimeType;
+            resolve(new Blob([b], { type: actualMime }));
+          } else {
+            resolve(null);
+          }
+        },
+        mimeType,
+        quality
+      );
+      return;
+    }
+    try {
+      const dataUrl = canvas.toDataURL(mimeType, quality);
+      const comma = dataUrl.indexOf(",");
+      if (comma < 0) {
+        resolve(null);
+        return;
+      }
+      const header = dataUrl.slice(5, comma).split(";")[0];
+      const actualMime = normalizeProfilePhotoMime(header) || mimeType;
+      const bin = atob(dataUrl.slice(comma + 1));
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      resolve(new Blob([arr], { type: actualMime }));
+    } catch {
+      resolve(null);
+    }
   });
 }
 
@@ -99,7 +146,7 @@ export async function compressSchoolLogoToDataUrl(file) {
   if (!ctx) throw new Error("Browser image processing is unavailable.");
   ctx.drawImage(img, 0, 0, w, h);
 
-  const preferredMime = file.type === "image/jpeg" ? "image/jpeg" : "image/png";
+  const preferredMime = resolveProfilePhotoMime(file) === "image/jpeg" ? "image/jpeg" : "image/png";
   let dataUrl = canvas.toDataURL(preferredMime, 0.88);
   if (!isSafeImageDataUrl(dataUrl, 200000)) {
     dataUrl = canvas.toDataURL("image/webp", 0.84);
@@ -117,7 +164,7 @@ export async function compressSchoolLogoToDataUrl(file) {
 }
 
 export async function compressStudentPhotoToDataUrl(file) {
-  const img = await loadImageFromFile(file, 6 * 1024 * 1024);
+  const img = await loadImageFromFile(file, MAX_PROFILE_PHOTO_BYTES);
   const srcW = Math.max(1, img.width || 1);
   const srcH = Math.max(1, img.height || 1);
 
@@ -165,72 +212,123 @@ export async function compressStudentPhotoToDataUrl(file) {
 }
 
 export async function prepareStaffProfilePhotoBlob(file) {
-  const maxRawBytes = 6 * 1024 * 1024;
-  const img = await loadImageFromFile(file, maxRawBytes);
-  const rawMime = String(file.type || "").toLowerCase();
-  const targetMime =
-    rawMime === "image/png"
-      ? "image/png"
-      : rawMime === "image/webp"
-        ? "image/webp"
-        : "image/jpeg";
-  const ext =
-    targetMime === "image/png" ? "png" : targetMime === "image/webp" ? "webp" : "jpg";
+  const img = await loadImageFromFile(file, MAX_PROFILE_PHOTO_BYTES);
+  const preferredMime = resolveProfilePhotoMime(file) || "image/jpeg";
 
   const srcW = Math.max(1, img.width || 1);
   const srcH = Math.max(1, img.height || 1);
   const side = Math.min(srcW, srcH);
   const cropX = Math.max(0, Math.round((srcW - side) / 2));
   const cropY = Math.max(0, Math.round((srcH - side) * 0.22));
-  const outSize = Math.min(512, side);
 
-  const canvas = document.createElement("canvas");
-  canvas.width = outSize;
-  canvas.height = outSize;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
-    return {
-      blob: file,
-      contentType: targetMime,
-      ext,
-      previewDataUrl: "",
-    };
-  }
-  if (targetMime === "image/jpeg") {
-    ctx.fillStyle = "#f8fafc";
-    ctx.fillRect(0, 0, outSize, outSize);
-  } else {
-    ctx.clearRect(0, 0, outSize, outSize);
-  }
-  ctx.drawImage(img, cropX, cropY, side, side, 0, 0, outSize, outSize);
+  // Build candidate output steps guaranteed to fit well under the 2 MB staging bucket limit
+  const dimensionSteps = [...new Set([Math.min(512, side), Math.min(384, side), Math.min(256, side)])].filter(
+    (n) => n >= 1
+  );
+  const formatQueue =
+    preferredMime === "image/png"
+      ? [
+          { mime: "image/png", qualities: [undefined] },
+          { mime: "image/webp", qualities: [0.88, 0.78] },
+          { mime: "image/jpeg", qualities: [0.86, 0.74] },
+        ]
+      : preferredMime === "image/webp"
+        ? [
+            { mime: "image/webp", qualities: [0.88, 0.78, 0.66] },
+            { mime: "image/jpeg", qualities: [0.84, 0.72] },
+          ]
+        : [{ mime: "image/jpeg", qualities: [0.88, 0.78, 0.66] }];
 
-  const quality = targetMime === "image/png" ? undefined : 0.88;
-  const blob = await new Promise((resolve) => {
-    if (typeof canvas.toBlob === "function") {
-      canvas.toBlob((b) => resolve(b || file), targetMime, quality);
-    } else {
-      resolve(file);
+  let bestBlob = null;
+  let bestCanvas = null;
+  let bestMime = preferredMime;
+  let bestQuality = preferredMime === "image/png" ? undefined : 0.88;
+
+  for (const fmt of formatQueue) {
+    for (const outSize of dimensionSteps) {
+      const canvas = document.createElement("canvas");
+      canvas.width = outSize;
+      canvas.height = outSize;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) continue;
+
+      if (fmt.mime === "image/jpeg") {
+        ctx.fillStyle = "#f8fafc";
+        ctx.fillRect(0, 0, outSize, outSize);
+      } else {
+        ctx.clearRect(0, 0, outSize, outSize);
+      }
+      ctx.drawImage(img, cropX, cropY, side, side, 0, 0, outSize, outSize);
+
+      for (const q of fmt.qualities) {
+        const candidateBlob = await canvasToTypedBlob(canvas, fmt.mime, q);
+        if (!candidateBlob || candidateBlob.size <= 0) continue;
+        const resolvedActualMime = normalizeProfilePhotoMime(candidateBlob.type) || fmt.mime;
+        if (!bestBlob || candidateBlob.size < bestBlob.size) {
+          bestBlob = new Blob([candidateBlob], { type: resolvedActualMime });
+          bestCanvas = canvas;
+          bestMime = resolvedActualMime;
+          bestQuality = q;
+        }
+        if (candidateBlob.size <= STAFF_STORAGE_TARGET_BYTES) {
+          bestBlob = new Blob([candidateBlob], { type: resolvedActualMime });
+          bestCanvas = canvas;
+          bestMime = resolvedActualMime;
+          bestQuality = q;
+          break;
+        }
+      }
+      if (bestBlob && bestBlob.size <= STAFF_STORAGE_TARGET_BYTES) break;
     }
-  });
-
-  if (blob && blob.size > maxRawBytes) {
-    throw new Error("Processed profile photo exceeds the 6 MB upload limit.");
+    if (bestBlob && bestBlob.size <= STAFF_STORAGE_TARGET_BYTES) break;
   }
+
+  // Fallback if canvas context was unavailable in a constrained browser environment
+  if (!bestBlob) {
+    if (file.size <= STAFF_STORAGE_MAX_OBJECT_BYTES) {
+      bestMime = preferredMime;
+      bestBlob = new Blob([file], { type: bestMime });
+    } else {
+      throw new Error(
+        "Browser image compression is unavailable and the original file exceeds the 2 MB storage limit. Please upload an image under 2 MB."
+      );
+    }
+  }
+
+  if (bestBlob.size > STAFF_STORAGE_MAX_OBJECT_BYTES) {
+    throw new Error(
+      `Processed profile photo (${(bestBlob.size / (1024 * 1024)).toFixed(2)} MB) still exceeds the 2 MB storage limit. Please try a smaller or cropped photo.`
+    );
+  }
+
+  const finalMime = normalizeProfilePhotoMime(bestBlob.type) || bestMime || "image/jpeg";
+  const finalExt = extForProfilePhotoMime(finalMime);
+  const typedBlob = new Blob([bestBlob], { type: finalMime });
+  const bytes = new Uint8Array(await typedBlob.arrayBuffer());
 
   let previewDataUrl = "";
-  try {
-    const candidate = canvas.toDataURL(targetMime, quality);
-    if (isSafeImageDataUrl(candidate, 350000)) {
-      previewDataUrl = candidate;
+  if (bestCanvas) {
+    try {
+      const candidate = bestCanvas.toDataURL(finalMime, bestQuality);
+      if (isSafeImageDataUrl(candidate, 350000)) {
+        previewDataUrl = candidate;
+      } else {
+        const jpgPreview = bestCanvas.toDataURL("image/jpeg", 0.8);
+        if (isSafeImageDataUrl(jpgPreview, 350000)) {
+          previewDataUrl = jpgPreview;
+        }
+      }
+    } catch {
+      previewDataUrl = "";
     }
-  } catch {
-    previewDataUrl = "";
   }
 
   return {
-    blob: blob || file,
-    contentType: blob?.type || targetMime,
-    ext,
+    blob: typedBlob,
+    bytes,
+    contentType: finalMime,
+    ext: finalExt,
+    size: bytes.byteLength,
     previewDataUrl,
   };
 }
@@ -478,6 +576,65 @@ export async function saveSchoolBrandLogo({ token, schoolId, logoDataUrl }) {
       persisted: false,
       error: err?.message || "Could not sync school crest to server.",
       logoDataUrl: cleanLogo,
+    };
+  }
+}
+
+export async function saveOfficialSchoolNameApi({ token, schoolId, schoolName }) {
+  if (!token || !schoolId) {
+    return {
+      ok: false,
+      persisted: false,
+      status: 401,
+      error: "Please sign in again before updating the school name.",
+    };
+  }
+  try {
+    const res = await fetch("/api/school/branding", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        "x-schoolflow-school-id": schoolId,
+      },
+      body: JSON.stringify({
+        action: "update_name",
+        schoolId,
+        schoolName,
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        persisted: false,
+        status: res.status,
+        migrationPending: Boolean(json?.migrationPending),
+        error: json?.error || "Could not save the school name.",
+      };
+    }
+    if (!json?.persisted || !json?.schoolName) {
+      return {
+        ok: false,
+        persisted: false,
+        status: res.status,
+        error: "Server did not confirm the saved school name.",
+      };
+    }
+    return {
+      ok: true,
+      persisted: true,
+      status: res.status,
+      schoolId: json.schoolId || schoolId,
+      schoolName: String(json.schoolName).trim(),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      persisted: false,
+      status: 0,
+      networkError: true,
+      error: err?.message || "Could not reach the server to save the school name.",
     };
   }
 }

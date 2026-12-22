@@ -5120,13 +5120,13 @@ test("admission-number RPCs keep public invoker wrappers and private definer imp
 
 test("individual and class report cards require complete marks for every admitted student and assigned subject", () => {
   const portal = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
-  assert.match(portal, /async function assertClassResultCompleteness\\(classId,year,term\\)/);
-  assert.match(portal, /db\\.rpc\\('schoolflow_validate_class_result_completeness'/);
+  assert.ok(portal.includes("async function assertClassResultCompleteness(classId,year,term)"));
+  assert.ok(portal.includes("db.rpc('schoolflow_validate_class_result_completeness'"));
   const individualStart = portal.indexOf("$('generateCard').addEventListener");
   const batchStart = portal.indexOf("$('printAllClassCardsBtn')?.addEventListener");
   assert.ok(individualStart >= 0 && batchStart > individualStart);
   const individualBlock = portal.slice(individualStart, batchStart);
   const batchBlock = portal.slice(batchStart, portal.indexOf("/* --- End-of-Year Class Promotion", batchStart));
-  assert.match(individualBlock, /assertClassResultCompleteness\\(s\\.class_id,year,term\\)/);
-  assert.match(batchBlock, /assertClassResultCompleteness\\(classId,year,term\\)/);
-});
+  assert.ok(individualBlock.includes("assertClassResultCompleteness(s.class_id,year,term)"));
+  assert.ok(batchBlock.includes("assertClassResultCompleteness(classId,year,term)"));
+});;

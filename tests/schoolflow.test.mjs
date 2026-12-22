@@ -35,7 +35,11 @@ import {
   handlePlatformBillingQueueRequest,
   assertActiveSchoolSubscription,
 } from "../api/_lib/billing.js";
-import { getSupabaseServerConfig } from "../api/_lib/auth.js";
+import {
+  getSupabaseServerConfig,
+  doesSupabaseKeyMatchUrl,
+  getMatchingServiceRoleKey,
+} from "../api/_lib/auth.js";
 import { handleSchoolBrandingRequest } from "../api/_lib/school-branding.js";
 import {
   SCHOOL_NAME_MIN_LENGTH,
@@ -5485,7 +5489,33 @@ test("School Official Name API: enforces admin-only RBAC, tenant isolation, vali
       }
     );
 
-    // 7. Admin via user-JWT RPC schoolflow_update_school_name -> 200 persisted: true
+    // 7. Admin via user-JWT RPC schoolflow_update_school_name(p_school_name) -> 200 persisted: true
+    //    Even when a mismatched Production/invalid SUPABASE_SERVICE_ROLE_KEY is present in env!
+    const fakeProdJwt =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." +
+      Buffer.from(JSON.stringify({ role: "service_role", ref: "rkwcfkkckfitcgvstekr" })).toString("base64url") +
+      ".sig";
+    process.env.SUPABASE_SERVICE_ROLE_KEY = fakeProdJwt;
+    assert.equal(
+      getMatchingServiceRoleKey("https://jzrxzbejnudzkhbjyxai.supabase.co"),
+      "",
+      "Mismatched production JWT service key must be rejected for staging URL"
+    );
+    assert.equal(
+      doesSupabaseKeyMatchUrl(
+        "sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC",
+        "https://jzrxzbejnudzkhbjyxai.supabase.co"
+      ),
+      false
+    );
+    assert.equal(
+      doesSupabaseKeyMatchUrl(
+        "sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o",
+        "https://jzrxzbejnudzkhbjyxai.supabase.co"
+      ),
+      true
+    );
+
     let rpcCalled = false;
     await withMockFetch(
       createAuthMockFetch({
@@ -5497,8 +5527,7 @@ test("School Official Name API: enforces admin-only RBAC, tenant isolation, vali
           if (url.includes("/rest/v1/rpc/schoolflow_update_school_name")) {
             rpcCalled = true;
             const payload = JSON.parse(opts.body);
-            assert.equal(payload.p_school_id, schoolId);
-            assert.equal(payload.p_name, "Greenfield Grammar School");
+            assert.equal(payload.p_school_name, "Greenfield Grammar School");
             return jsonResponse([{ id: schoolId, name: "Greenfield Grammar School" }]);
           }
           return null;
@@ -5522,7 +5551,48 @@ test("School Official Name API: enforces admin-only RBAC, tenant isolation, vali
       }
     );
 
-    // 8. Missing RPC (PGRST202) without service-role key -> 503 migrationPending (never fakes 200!)
+    // 7b. Falls back cleanly to 2-arg (p_school_id, p_name) if 1-arg returns PGRST202
+    let twoArgCalled = false;
+    await withMockFetch(
+      createAuthMockFetch({
+        userId: "u-admin-rpc-2arg",
+        schoolId,
+        portal: "staff",
+        role: "admin",
+        extraHandler: async (url, opts = {}) => {
+          if (url.includes("/rest/v1/rpc/schoolflow_update_school_name")) {
+            const payload = JSON.parse(opts.body);
+            if ("p_school_name" in payload) {
+              return jsonResponse({ code: "PGRST202", message: "Could not find the function" }, 404);
+            }
+            twoArgCalled = true;
+            assert.equal(payload.p_school_id, schoolId);
+            assert.equal(payload.p_name, "Bright Horizon College");
+            return jsonResponse([{ id: schoolId, name: "Bright Horizon College" }]);
+          }
+          return null;
+        },
+      }),
+      async () => {
+        const okRes = makeRes();
+        await handleSchoolBrandingRequest(
+          makeReq({
+            method: "PATCH",
+            url: "/api/school/branding",
+            headers: { "x-schoolflow-school-id": schoolId },
+            body: { schoolId, schoolName: "Bright Horizon College" },
+          }),
+          okRes
+        );
+        assert.equal(twoArgCalled, true);
+        assert.equal(okRes.out.statusCode, 200);
+        assert.equal(okRes.out.json.persisted, true);
+        assert.equal(okRes.out.json.schoolName, "Bright Horizon College");
+      }
+    );
+
+    // 8. Missing RPC (PGRST202) without matching service-role key -> 503 migrationPending (never fakes 200!)
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
     await withMockFetch(
       createAuthMockFetch({
         userId: "u-admin-rpc-missing",
@@ -5555,8 +5625,8 @@ test("School Official Name API: enforces admin-only RBAC, tenant isolation, vali
       }
     );
 
-    // 9. Admin via SUPABASE_SERVICE_ROLE_KEY PATCH -> 200 persisted: true
-    process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_test_service_key_1234567890";
+    // 9. When RPC is missing AND a matching staging SUPABASE_SERVICE_ROLE_KEY is present -> PATCH fallback 200 persisted: true
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_test_staging_service_key_1234567890";
     let patchCalled = false;
     await withMockFetch(
       createAuthMockFetch({
@@ -5565,6 +5635,9 @@ test("School Official Name API: enforces admin-only RBAC, tenant isolation, vali
         portal: "staff",
         role: "admin",
         extraHandler: async (url, opts = {}) => {
+          if (url.includes("/rest/v1/rpc/schoolflow_update_school_name")) {
+            return jsonResponse({ code: "PGRST202", message: "Could not find the function" }, 404);
+          }
           if (url.includes(`/rest/v1/schools?id=eq.${schoolId}`) && opts.method === "PATCH") {
             patchCalled = true;
             assert.deepEqual(JSON.parse(opts.body), { name: "Royal Crest Academy" });
@@ -5602,6 +5675,7 @@ test("School Official Name: SQL migration and UI wiring security & consistency c
     "utf8"
   );
   assert.match(migrationSql, /CREATE OR REPLACE FUNCTION public\.schoolflow_update_school_name/i);
+  assert.match(migrationSql, /p_school_name text/i);
   assert.match(migrationSql, /SECURITY DEFINER/i);
   assert.match(migrationSql, /SET search_path = ''/i);
   assert.match(migrationSql, /sm\.role_key = 'admin'/i);
@@ -5609,7 +5683,7 @@ test("School Official Name: SQL migration and UI wiring security & consistency c
   assert.match(migrationSql, /UPDATE public\.schools AS s\s+SET name = v_clean_name/i);
   assert.doesNotMatch(migrationSql, /updated_at/i);
   assert.match(migrationSql, /REVOKE ALL ON FUNCTION public\.schoolflow_update_school_name/i);
-  assert.match(migrationSql, /GRANT EXECUTE ON FUNCTION public\.schoolflow_update_school_name\(uuid, text\) TO authenticated, service_role/i);
+  assert.match(migrationSql, /GRANT EXECUTE ON FUNCTION public\.schoolflow_update_school_name\(text\) TO authenticated, service_role/i);
   assert.match(migrationSql, /NOTIFY pgrst, 'reload schema'/i);
 
   const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
@@ -5620,10 +5694,12 @@ test("School Official Name: SQL migration and UI wiring security & consistency c
   assert.ok(portalHtml.includes('id="schoolBrandSaveNameBtn"'));
 
   const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(portalJs.includes("updateSchoolNameViaSupabaseClient("));
+  assert.ok(portalJs.includes("p_school_name:cleanName"));
+  assert.ok(portalJs.includes("db.rpc('schoolflow_update_school_name'"));
   assert.ok(portalJs.includes("applyOfficialSchoolName("));
   assert.ok(portalJs.includes("handleSaveOfficialSchoolName("));
   assert.ok(portalJs.includes("syncOfficialSchoolNameUi("));
-  assert.ok(portalJs.includes("saveOfficialSchoolNameApi"));
   assert.doesNotMatch(portalJs, /SUPABASE_SERVICE_ROLE_KEY/);
 });
 

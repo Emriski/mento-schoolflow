@@ -31,26 +31,81 @@ function isValidPublicSupabaseKey(value) {
   return value.startsWith("sb_publishable_") || value.startsWith("eyJ");
 }
 
+export function getSupabaseProjectRefFromUrl(url) {
+  try {
+    const host = new URL(String(url || "").trim()).hostname.toLowerCase();
+    if (!host.endsWith(".supabase.co")) return "";
+    return host.split(".")[0] || "";
+  } catch {
+    return "";
+  }
+}
+
+export function getJwtProjectRef(token) {
+  const raw = String(token || "").trim();
+  if (!raw.startsWith("eyJ")) return "";
+  const parts = raw.split(".");
+  if (parts.length < 2) return "";
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const decoded = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
+    return typeof decoded?.ref === "string" ? decoded.ref.trim().toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+export function doesSupabaseKeyMatchUrl(key, url) {
+  const cleanKey = String(key || "").trim();
+  if (!cleanKey) return false;
+  const urlRef = getSupabaseProjectRefFromUrl(url);
+  if (!urlRef) return true;
+  const keyRef = getJwtProjectRef(cleanKey);
+  if (keyRef && keyRef !== urlRef) return false;
+  // Guard against accidentally pairing the known production publishable key with staging URL or vice versa
+  if (cleanKey === DEFAULT_PROD_SUPABASE_KEY && urlRef !== getSupabaseProjectRefFromUrl(DEFAULT_PROD_SUPABASE_URL)) {
+    return false;
+  }
+  if (cleanKey === DEFAULT_STAGING_SUPABASE_KEY && urlRef !== getSupabaseProjectRefFromUrl(DEFAULT_STAGING_SUPABASE_URL)) {
+    return false;
+  }
+  return true;
+}
+
+export function getMatchingServiceRoleKey(url) {
+  const raw = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  if (!raw || /\s/.test(raw) || raw.length < 24) return "";
+  if (raw === "your_supabase_service_role_key") return "";
+  if (raw.startsWith("sb_publishable_")) return "";
+  if (!doesSupabaseKeyMatchUrl(raw, url)) return "";
+  return raw;
+}
+
 export function getSupabaseServerConfig(req) {
   const envUrl = String(
-    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
       process.env.VITE_SUPABASE_URL ||
-      process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      process.env.SUPABASE_URL ||
       ""
   )
     .trim()
     .replace(/\/+$/, "");
   const envKey = String(
-    process.env.SUPABASE_ANON_KEY ||
-      process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
       process.env.VITE_SUPABASE_ANON_KEY ||
       process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
       ""
   ).trim();
 
-  if (isValidSupabaseUrl(envUrl) && isValidPublicSupabaseKey(envKey)) {
+  if (
+    isValidSupabaseUrl(envUrl) &&
+    isValidPublicSupabaseKey(envKey) &&
+    doesSupabaseKeyMatchUrl(envKey, envUrl)
+  ) {
     return { url: envUrl, anonKey: envKey };
   }
 

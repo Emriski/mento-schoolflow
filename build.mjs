@@ -41,7 +41,37 @@ function isValidPublicSupabaseKey(value) {
   return value.startsWith("sb_publishable_") || value.startsWith("eyJ");
 }
 
-const hasValidPair = isValidSupabaseUrl(rawSupabaseUrl) && isValidPublicSupabaseKey(rawSupabaseAnonKey);
+function doesBuildKeyMatchUrl(url, key) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    const urlRef = host.endsWith(".supabase.co") ? host.split(".")[0] : "";
+    if (!urlRef) return true;
+    if (key.startsWith("eyJ")) {
+      const parts = key.split(".");
+      if (parts.length >= 2) {
+        const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+        const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+        const decoded = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
+        const keyRef = typeof decoded?.ref === "string" ? decoded.ref.trim().toLowerCase() : "";
+        if (keyRef && keyRef !== urlRef) return false;
+      }
+    }
+    if (key === "sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC" && urlRef !== "rkwcfkkckfitcgvstekr") {
+      return false;
+    }
+    if (key === "sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o" && urlRef !== "jzrxzbejnudzkhbjyxai") {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const hasValidPair =
+  isValidSupabaseUrl(rawSupabaseUrl) &&
+  isValidPublicSupabaseKey(rawSupabaseAnonKey) &&
+  doesBuildKeyMatchUrl(rawSupabaseUrl, rawSupabaseAnonKey);
 const buildSupabaseUrl = JSON.stringify(hasValidPair ? rawSupabaseUrl : "");
 const buildSupabaseAnonKey = JSON.stringify(hasValidPair ? rawSupabaseAnonKey : "");
 const commonBuildOptions = {

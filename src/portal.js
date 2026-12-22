@@ -8929,6 +8929,53 @@ function applyOfficialSchoolName(newName){
  if(typeof renderIdCardCustomizeLivePreview==='function')renderIdCardCustomizeLivePreview();
  if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();
 }
+function extractSavedSchoolNameFromRpc(rpcData){
+ if(typeof rpcData==='string'&&rpcData.trim())return rpcData.trim();
+ const row=Array.isArray(rpcData)?rpcData[0]:rpcData;
+ if(row&&typeof row==='object'){
+  const candidate=row.name??row.school_name??row.schoolName??'';
+  if(typeof candidate==='string'&&candidate.trim())return candidate.trim();
+ }
+ return '';
+}
+function isMissingSchoolNameRpcError(err){
+ const code=String(err?.code||'');
+ const message=String(err?.message||'');
+ return code==='PGRST202'||message.includes('PGRST202')||message.includes('Could not find the function');
+}
+async function updateSchoolNameViaSupabaseClient(cleanName){
+ // Use the exact same initialized `db` Supabase client (staging URL + publishable key + user JWT)
+ // that powers the rest of the application. Staging deploys schoolflow_update_school_name(p_school_name).
+ const attempts=[
+  {p_school_name:cleanName},
+  {p_school_id:profile?.school_id,p_name:cleanName},
+ ];
+ let lastErr=null;
+ let missingRpc=false;
+ for(const args of attempts){
+  const {data,error}=await db.rpc('schoolflow_update_school_name',args);
+  if(!error){
+   let savedName=extractSavedSchoolNameFromRpc(data);
+   if(!savedName&&profile?.school_id){
+    const verifyRes=await db.from('schools').select('id,name').eq('id',profile.school_id).maybeSingle();
+    if(!verifyRes.error&&verifyRes.data?.name){
+     savedName=String(verifyRes.data.name).trim();
+    }
+   }
+   if(savedName){
+    return {ok:true,persisted:true,schoolName:savedName};
+   }
+   return {ok:false,persisted:false,error:'Supabase did not confirm the updated school name. Please try again.'};
+  }
+  lastErr=error;
+  if(isMissingSchoolNameRpcError(error)){
+   missingRpc=true;
+   continue;
+  }
+  return {ok:false,persisted:false,error:error.message||'Could not save the school name.'};
+ }
+ return {ok:false,persisted:false,missingRpc,error:lastErr?.message||'School name update function is not available yet.'};
+}
 async function handleSaveOfficialSchoolName(rawValue,{source='settings'}={}){
  const setStatus=(text,type='')=>{
   if(source==='modal')schoolBrandStatus(text,type);
@@ -8957,22 +9004,13 @@ async function handleSaveOfficialSchoolName(rawValue,{source='settings'}={}){
  btns.forEach(b=>{b.disabled=true;b.textContent='Saving…';});
  setStatus('Saving school name…');
  try{
-  const {data}=await db.auth.getSession().catch(()=>({data:null}));
-  const token=data?.session?.access_token||'';
-  let result=await saveOfficialSchoolNameApi({token,schoolId:profile?.school_id||'',schoolName:cleanName});
-  if(!result.ok&&(result.networkError||result.status===404)){
-   const {data:rpcData,error:rpcErr}=await db.rpc('schoolflow_update_school_name',{p_school_id:profile?.school_id,p_name:cleanName});
-   if(rpcErr){
-    result={ok:false,persisted:false,error:rpcErr.message||'Could not save the school name.'};
-   }else{
-    const row=Array.isArray(rpcData)?rpcData[0]:rpcData;
-    const saved=String(row?.name||'').trim();
-    if(saved){
-     result={ok:true,persisted:true,schoolName:saved};
-    }else{
-     result={ok:false,persisted:false,error:'Supabase did not confirm the updated school name.'};
-    }
-   }
+  // Primary path: call the RPC via the same initialized `db` Supabase client as the rest of portal.js
+  let result=await updateSchoolNameViaSupabaseClient(cleanName);
+  // Secondary path: if neither RPC signature exists in DB yet, try the server API route
+  if(!result.ok&&result.missingRpc){
+   const {data}=await db.auth.getSession().catch(()=>({data:null}));
+   const token=data?.session?.access_token||'';
+   result=await saveOfficialSchoolNameApi({token,schoolId:profile?.school_id||'',schoolName:cleanName});
   }
   if(!result.ok||!result.persisted||!result.schoolName){
    throw new Error(result.error||'Could not save the school name. Please try again.');

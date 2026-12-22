@@ -1,24 +1,25 @@
 -- =============================================================================
 -- SchoolFlow Additive Migration: Admin-Only Official School Name Update RPC
+-- Matches live staging signature: public.schoolflow_update_school_name(p_school_name text)
 -- Safe, incremental, idempotent, multi-tenant SECURITY DEFINER RPC.
 --
 -- Security & Data Integrity Guarantees:
 --   1. Requires an authenticated user (auth.uid() IS NOT NULL).
---   2. Strictly restricted to authorized school administrators (role_key = 'admin'
+--   2. Resolves the caller's active school workspace server-side.
+--   3. Strictly restricted to authorized school administrators (role_key = 'admin'
 --      or active organization owner/admin for that school's organization).
 --      Teachers, head teachers, parents, and students are rejected with 42501.
---   3. Enforces active workspace scoping and active subscription access (when installed).
---   4. Validates trimmed name length between 2 and 120 characters and rejects
+--   4. Enforces active subscription access (when installed).
+--   5. Validates trimmed name length between 2 and 120 characters and rejects
 --      ASCII control characters.
---   5. Updates ONLY public.schools.name for the authorized p_school_id and
+--   6. Updates ONLY public.schools.name for the authorized active school and
 --      returns the persisted (id, name) row.
 -- =============================================================================
 
 BEGIN;
 
 CREATE OR REPLACE FUNCTION public.schoolflow_update_school_name(
-  p_school_id uuid,
-  p_name text
+  p_school_name text
 )
 RETURNS TABLE (
   id uuid,
@@ -30,8 +31,8 @@ SET search_path = ''
 AS $$
 DECLARE
   v_uid uuid := auth.uid();
+  v_school_id uuid;
   v_clean_name text;
-  v_active_school_id uuid;
   v_is_admin boolean := false;
   v_has_membership_row boolean := false;
   v_sub_allowed boolean := true;
@@ -43,30 +44,33 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
-  IF p_school_id IS NULL THEN
-    RAISE EXCEPTION 'School ID is required.'
-      USING ERRCODE = '22023';
-  END IF;
-
-  IF p_name IS NULL OR p_name ~ E'[\\x00-\\x1F\\x7F]' THEN
+  IF p_school_name IS NULL OR p_school_name ~ E'[\\x00-\\x1F\\x7F]' THEN
     RAISE EXCEPTION 'School name contains invalid characters.'
       USING ERRCODE = '22023';
   END IF;
 
-  v_clean_name := regexp_replace(btrim(p_name), E'\\s+', ' ', 'g');
+  v_clean_name := regexp_replace(btrim(p_school_name), E'\\s+', ' ', 'g');
 
   IF char_length(v_clean_name) < 2 OR char_length(v_clean_name) > 120 THEN
     RAISE EXCEPTION 'School name must be between 2 and 120 characters.'
       USING ERRCODE = '22023';
   END IF;
 
-  -- Respect active workspace context when configured
+  -- Resolve active school strictly server-side from active workspace or legacy profile
   IF to_regprocedure('public.schoolflow_my_school_id()') IS NOT NULL THEN
-    EXECUTE 'SELECT public.schoolflow_my_school_id()' INTO v_active_school_id;
-    IF v_active_school_id IS NOT NULL AND v_active_school_id <> p_school_id THEN
-      RAISE EXCEPTION 'Switch to this school workspace before updating its official name.'
-        USING ERRCODE = '42501';
-    END IF;
+    EXECUTE 'SELECT public.schoolflow_my_school_id()' INTO v_school_id;
+  END IF;
+
+  IF v_school_id IS NULL THEN
+    SELECT p.school_id INTO v_school_id
+    FROM public.profiles p
+    WHERE p.id = v_uid
+    LIMIT 1;
+  END IF;
+
+  IF v_school_id IS NULL THEN
+    RAISE EXCEPTION 'Active school workspace not found.'
+      USING ERRCODE = '42501';
   END IF;
 
   -- Check direct active school admin membership
@@ -75,7 +79,7 @@ BEGIN
       SELECT 1
       FROM public.school_memberships sm
       WHERE sm.user_id = v_uid
-        AND sm.school_id = p_school_id
+        AND sm.school_id = v_school_id
         AND sm.status = 'active'
     ) INTO v_has_membership_row;
 
@@ -83,7 +87,7 @@ BEGIN
       SELECT 1
       FROM public.school_memberships sm
       WHERE sm.user_id = v_uid
-        AND sm.school_id = p_school_id
+        AND sm.school_id = v_school_id
         AND sm.role_key = 'admin'
         AND sm.status = 'active'
     ) INTO v_is_admin;
@@ -98,7 +102,7 @@ BEGIN
       FROM public.schools s
       JOIN public.organizations o ON o.id = s.organization_id
       JOIN public.organization_memberships om ON om.organization_id = o.id
-      WHERE s.id = p_school_id
+      WHERE s.id = v_school_id
         AND o.status = 'active'
         AND om.user_id = v_uid
         AND om.status = 'active'
@@ -112,7 +116,7 @@ BEGIN
       SELECT 1
       FROM public.profiles p
       WHERE p.id = v_uid
-        AND p.school_id = p_school_id
+        AND p.school_id = v_school_id
         AND p.role = 'admin'
     ) INTO v_is_admin;
   END IF;
@@ -126,7 +130,7 @@ BEGIN
   IF to_regprocedure('private.schoolflow_current_user_subscription_access_allowed(uuid)') IS NOT NULL THEN
     EXECUTE 'SELECT private.schoolflow_current_user_subscription_access_allowed($1)'
       INTO v_sub_allowed
-      USING p_school_id;
+      USING v_school_id;
     IF NOT coalesce(v_sub_allowed, false) THEN
       RAISE EXCEPTION 'Your school subscription is currently locked. Renew to update school settings.'
         USING ERRCODE = '42501';
@@ -135,7 +139,7 @@ BEGIN
 
   UPDATE public.schools AS s
   SET name = v_clean_name
-  WHERE s.id = p_school_id
+  WHERE s.id = v_school_id
   RETURNING s.id, s.name
   INTO v_updated_id, v_updated_name;
 
@@ -148,8 +152,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.schoolflow_update_school_name(uuid, text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.schoolflow_update_school_name(uuid, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.schoolflow_update_school_name(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.schoolflow_update_school_name(text) TO authenticated, service_role;
 
 COMMIT;
 

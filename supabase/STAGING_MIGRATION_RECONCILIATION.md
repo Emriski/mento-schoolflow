@@ -4,12 +4,12 @@
 
 - Git branch: `fix/schoolflow-stabilization-2026-12-21`
 - Staging Supabase project: `schoolflow-staging` (`jzrxzbejnudzkhbjyxai`)
-- Repository migration files: **61**
-- Staging migration-history records: **69**
+- Repository migration files: **87**
+- Staging migration-history records: **72**
 - Repository-only migration versions: **15**
-- Staging-only migration-history records: **23**
+- Staging-only migration-history records: **0**
 
-This is a migration-history divergence, not proof that every listed migration is missing from the live schema. Some staging-only records may contain equivalent or consolidated changes from repository migrations with different versions/names. The live schema must be checked before any migration is marked applied or rerun.
+All staging-only migration SQL has now been restored verbatim from `supabase_migrations.schema_migrations.statements` into matching versioned files in this branch. The remaining mismatch is the set of repository-only migrations listed below; these must be mapped to the live staging schema or an equivalent consolidated migration before anyone attempts to apply them.
 
 ## Repository migrations not recorded in staging history
 
@@ -31,35 +31,13 @@ This is a migration-history divergence, not proof that every listed migration is
 
 ## Staging migration records without a matching repository filename
 
-- `20261113200833` — `schoolflow_schema_baseline`
-- `20261113201407` — `schoolflow_rls_initplan_optimization`
-- `20261113201630` — `schoolflow_function_grants`
-- `20261208183634` — `restrict_fee_proof_review_rpc_to_authenticated`
-- `20261214114105` — `schoolflow_academic_subjects_homework_and_sibling_links`
-- `20261214114700` — `schoolflow_announcements_branding_storage_hardening`
-- `20261221171320` — `restrict_homework_submission_reads_to_guardians_and_staff`
-- `20261221171809` — `restrict_learning_resource_reads_by_school_role_and_class`
-- `20261221210128` — `schoolflow_staff_population_rpc`
-- `20261221212829` — `student_activation_legacy_admin_compatibility`
-- `20261221212935` — `student_school_membership_switching`
-- `20261221212951` — `school_membership_list_security`
-- `20261221213041` — `student_class_visibility`
-- `20261221213116` — `student_activation_account_recovery`
-- `20261222072249` — `strict_class_result_completeness`
-- `20261222072413` — `lock_generated_class_results`
-- `20261222072610` — `require_explicit_result_scores`
-- `20261222072710` — `result_batches_use_active_workspace`
-- `20261222072919` — `result_completion_teacher_alerts`
-- `20261222072925` — `fix_result_completion_alert_assignment_join`
-- `20261222073100` — `subject_teacher_results_access_and_leadership_generation`
-- `20261222073134` — `restrict_teacher_result_completeness_details`
-- `20261222073917` — `restrict_result_entry_to_assigned_subject_teachers`
+- None. Every staging migration version now has a matching SQL file in this branch.
 
 ## Verified notes
 
 - The staging database currently has RLS enabled on all inspected public and private tables.
 - The broad subscription-access policies inspected on staging are already marked **RESTRICTIVE**, not permissive. Do not rewrite them just to silence an earlier warning.
-- The staging result-completeness, result-batch locking, score constraints, teacher alerts, subject-teacher result policies, and teacher-detail restrictions exist in the live schema. The result migrations are not all represented by source files on this branch; their exact original SQL has not yet been reconstructed.
+- The staging result-completeness, result-batch locking, score constraints, teacher alerts, subject-teacher result policies, teacher-detail restrictions, recursion-safe access helpers, and invite subscription guard are now represented by SQL files recovered from the staging migration ledger.
 - The three attendance/guardian policy helper functions have now been moved to the private schema for policy use, and authenticated execute access to the public helper RPCs has been revoked. The matching migration is `20261222073904_move_rls_helpers_to_private_schema.sql`.
 - The staging database's public SECURITY DEFINER functions are pinned to an empty search path. Eleven remaining authenticated SECURITY DEFINER warnings are for intentional public RPCs that still require authorization review; do not blanket-revoke them.
 - Leaked-password protection remains disabled in Supabase Auth and requires a Dashboard setting change; no supported Auth-settings write action is available through the connected Supabase tools.

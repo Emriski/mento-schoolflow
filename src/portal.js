@@ -3745,7 +3745,7 @@ $('feeForm')?.addEventListener('submit',async e=>{
   const {error}=await db.rpc('schoolflow_save_fee_record',{p_student_id:studentId,p_academic_year:year,p_term:term,p_amount_due:due,p_amount_paid_now:payment,p_payment_method:method,p_reference:reference,p_note:note});
   if(error){
    if(error.code==='42883'||error.code==='PGRST202'||/schoolflow_save_fee_record/i.test(error.message||'')){
-    throw new Error('The atomic fee-record database function (schoolflow_save_fee_record) is not yet deployed on this Supabase project. Apply migration 20261201100000_schoolflow_atomic_fee_record_and_payment.sql first.');
+    throw new Error('The atomic fee-record database function (schoolflow_save_fee_record) is not yet deployed on this Supabase project. Apply migration 20261222074739_harden_atomic_fee_record_rpc.sql and refresh the portal.');
    }
    throw error;
   }

@@ -9158,6 +9158,9 @@ function openSchoolBrandModal(){
  const logo=currentReportTemplate.logoDataUrl||getCachedSchoolLogo(profile?.school_id||'');
  renderSchoolBrandModalPreview(logo);
  if($('schoolBrandLogoFile'))$('schoolBrandLogoFile').value='';
+ const canRenameSchool=profile?.role==='admin';
+ if($('schoolBrandNameField'))$('schoolBrandNameField').classList.toggle('hidden',!canRenameSchool);
+ if($('schoolBrandNameInput'))$('schoolBrandNameInput').value=schoolDisplayName||'';
  $('schoolBrandBackdrop')?.classList.remove('hidden');
  $('schoolBrandBackdrop')?.setAttribute('aria-hidden','false');
 }
@@ -9225,6 +9228,28 @@ $('schoolSocialLinksList')?.addEventListener('click',async e=>{
  finally{button.disabled=false;}
 });
 $('schoolBrandBtn')?.addEventListener('click',openSchoolBrandModal);
+$('schoolBrandNameSaveBtn')?.addEventListener('click',async()=>{
+ const button=$('schoolBrandNameSaveBtn');
+ if(profile?.role!=='admin'){schoolBrandStatus('Only a school administrator can change the school name.','error');return;}
+ const nextName=String($('schoolBrandNameInput')?.value||'').trim();
+ if(nextName.length<2||nextName.length>120){schoolBrandStatus('School name must be between 2 and 120 characters.','error');return;}
+ button.disabled=true;
+ try{
+  schoolBrandStatus('Saving school name…');
+  const {data,error}=await db.rpc('schoolflow_update_school_name',{p_school_name:nextName});
+  if(error)throw error;
+  schoolDisplayName=typeof data==='string'?data:nextName;
+  if($('schoolBrandNameInput'))$('schoolBrandNameInput').value=schoolDisplayName;
+  if($('schoolBrandNameLabel'))$('schoolBrandNameLabel').textContent=schoolDisplayName;
+  applySchoolBrandLogo({logoDataUrl:getCachedSchoolLogo(profile?.school_id||'')||'',schoolName:schoolDisplayName,defaultName:'SchoolFlow',updateBrandName:true});
+  if($('welcomeSub'))$('welcomeSub').textContent=schoolDisplayName+' · '+String(profile?.role||'staff').replace('_',' ');
+  renderActiveReportCard();
+  schoolBrandStatus('School name updated across SchoolFlow.','success');
+  showToast('School name updated successfully.',{type:'success',title:'School name',key:'school-name'});
+ }catch(error){
+  schoolBrandStatus(error.message||'Could not update the school name.','error');
+ }finally{button.disabled=false;}
+});
 $('closeSchoolBrandBtn')?.addEventListener('click',closeSchoolBrandModal);
 document.querySelectorAll('[data-school-brand-close]').forEach(el=>el.addEventListener('click',closeSchoolBrandModal));
 $('schoolBrandBackdrop')?.addEventListener('click',e=>{if(e.target===$('schoolBrandBackdrop'))closeSchoolBrandModal()});

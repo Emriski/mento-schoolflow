@@ -3,7 +3,7 @@
 ## Current state
 
 - Git branch: `fix/schoolflow-stabilization-2026-12-21`
-- Current branch commit: `1d7aa66ad9938d1c5838580818ad74da0519cd45`
+- Current branch commit: `876582268ceba37adbf49748e4df0729b10caec7`
 - Staging Supabase project: `schoolflow-staging` (`jzrxzbejnudzkhbjyxai`)
 - Repository migration files: **89**
 - Staging migration-history records: **75**
@@ -60,6 +60,7 @@ All staging-only migration SQL has been restored from `supabase_migrations.schem
 - The three attendance/guardian policy helper functions have now been moved to the private schema for policy use, and authenticated execute access to the public helper RPCs has been revoked. The matching migration is `20261222073904_move_rls_helpers_to_private_schema.sql`.
 - The staging database's public SECURITY DEFINER functions are pinned to an empty search path. Eleven remaining authenticated SECURITY DEFINER warnings are for intentional public RPCs that still require authorization review; do not blanket-revoke them.
 - Leaked-password protection remains disabled in Supabase Auth and requires a Dashboard setting change; no supported Auth-settings write action is available through the connected Supabase tools.
+- The stabilisation branch has the staging Supabase URL and publishable key, plus `SCHOOLFLOW_READ_ONLY_PREVIEW=false`, scoped to Preview only. It does **not** have a verified staging `SUPABASE_SERVICE_ROLE_KEY`; server-side billing and public online-admissions endpoints therefore fail closed until that staging secret is added to this branch's Preview environment. Never reuse a production service-role key.
 
 ## Safe operating rule
 

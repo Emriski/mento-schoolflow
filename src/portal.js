@@ -2737,6 +2737,7 @@ async function removeStaffProfilePhoto(){
  setTopUserAvatar('');
 }
 
+$('topUserPhotoEditBtn')?.addEventListener('click',()=>$('staffProfilePhotoInput')?.click());
 $('changeStaffProfilePhotoBtn')?.addEventListener('click',()=>$('staffProfilePhotoInput')?.click());
 $('staffProfilePhotoInput')?.addEventListener('change',async e=>{
  const file=e.target.files?.[0];

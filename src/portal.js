@@ -4657,6 +4657,45 @@ const studentGradeBook=createGradeBookController({
  },
 });
 
+async function loadResultBatchStatus(classId,year,term){
+ const el=$('resultBatchStatus'),btn=$('reopenResultBatchBtn');
+ if(!el||!btn)return;
+ btn.classList.add('hidden');
+ if(!profile?.school_id||!classId||!year||!term){
+  el.textContent='';
+  el.classList.add('hidden');
+  return;
+ }
+ const {data,error}=await db.from('class_result_batches')
+  .select('id,status,version,generated_at')
+  .eq('school_id',profile.school_id)
+  .eq('class_id',classId)
+  .eq('academic_year',year)
+  .eq('term',term)
+  .maybeSingle();
+ if(error){
+  el.textContent='Result batch status could not be loaded. '+(error.message||'Please refresh and try again.');
+  el.classList.remove('hidden');
+  return;
+ }
+ if(!data){
+  el.textContent='';
+  el.classList.add('hidden');
+  return;
+ }
+ if(data.status==='locked'){
+  el.textContent='Results generated and locked (version '+data.version+'). Marks cannot be changed until an administrator or head teacher reopens this batch.';
+  el.classList.remove('hidden');
+  btn.classList.toggle('hidden',!['admin','head_teacher'].includes(String(profile.role||'').toLowerCase()));
+ }else if(data.status==='reopened'){
+  el.textContent='Results batch reopened for corrections (version '+data.version+'). Complete marks again before generating the next version.';
+  el.classList.remove('hidden');
+ }else{
+  el.textContent='';
+  el.classList.add('hidden');
+ }
+}
+
 async function loadResultCompletionAlerts(classId,year,term,{skipValidation=false}={}){
  const el=$('resultCompletionAlerts');
  if(!el)return;
@@ -4711,7 +4750,7 @@ async function loadResultCompletionAlerts(classId,year,term,{skipValidation=fals
 async function assertClassResultCompleteness(classId,year,term){
  if(!profile?.school_id)throw new Error('Your active school could not be confirmed. Refresh the portal and try again.');
  if(!classId||!year||!term)throw new Error('Choose a class, academic year and term first.');
- const {data,error}=await db.rpc('schoolflow_validate_class_result_completeness',{
+ const {data,error}=await db.rpc('schoolflow_lock_class_result_batch',{
   p_school_id:profile.school_id,
   p_class_id:classId,
   p_academic_year:year,
@@ -4719,6 +4758,7 @@ async function assertClassResultCompleteness(classId,year,term){
  });
  if(error)throw error;
  await loadResultCompletionAlerts(classId,year,term,{skipValidation:true});
+ await loadResultBatchStatus(classId,year,term);
  if(!data||data.ok!==true){
   const missing=Array.isArray(data?.missing)?data.missing:[];
   const details=missing.slice(0,8).map(item=>
@@ -4747,7 +4787,7 @@ async function loadResults(){
  if(typeof applyClassWeightingToResultsForm==='function'){
   applyClassWeightingToResultsForm(classId,{overwriteMax:!activeResultId});
  }
- if(!classId||!year){yearResultRecords=[];resultRecords=[];renderResults();await loadResultCompletionAlerts('',year,term);return}
+ if(!classId||!year){yearResultRecords=[];resultRecords=[];renderResults();await loadResultCompletionAlerts('',year,term);await loadResultBatchStatus('','','');return}
  const {data,error}=await db.from('student_results').select('id,student_id,class_id,subject,academic_year,term,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks,updated_at').eq('school_id',profile.school_id).eq('class_id',classId).eq('academic_year',year).order('subject');
  if(error)throw error;
  yearResultRecords=data||[];
@@ -5326,6 +5366,46 @@ $('generateCard').addEventListener('click',async()=>{
  }catch(err){msg(err.message||'Could not generate report card.','error')}
  finally{btn.disabled=false}
 });
+$('reopenResultBatchBtn')?.addEventListener('click',async()=>{
+ const classId=$('resultClass')?.value||'';
+ const year=($('resultYear')?.value||'').trim();
+ const term=$('resultTerm')?.value||'';
+ if(!classId||!year||!term){msg('Choose a class, academic year and term first.','error');return}
+ if(!['admin','head_teacher'].includes(String(profile?.role||'').toLowerCase())){
+  msg('Only an administrator or head teacher can reopen generated results.','error');return;
+ }
+ const reason=await openPromptModal({
+  title:'Reopen generated results',
+  subtitle:'Reopening unlocks this entire class, year and term for corrections. A new complete result version is required before printing again.',
+  label:'Reason for reopening',
+  placeholder:'Explain the correction required (at least 10 characters).',
+  minLength:10,
+  maxLength:500,
+  submitLabel:'Reopen results',
+  danger:true
+ });
+ if(!reason)return;
+ const btn=$('reopenResultBatchBtn');
+ btn.disabled=true;
+ try{
+  const {data,error}=await db.rpc('schoolflow_reopen_class_result_batch',{
+   p_school_id:profile.school_id,
+   p_class_id:classId,
+   p_academic_year:year,
+   p_term:term,
+   p_reason:reason
+  });
+  if(error)throw error;
+  if(!data||data.ok!==true)throw new Error(data?.message||'Could not reopen this result batch.');
+  msg(data.message||'Result batch reopened for corrections.','success');
+  await loadResults();
+ }catch(err){
+  msg(err.message||'Could not reopen this result batch.','error');
+ }finally{
+  btn.disabled=false;
+ }
+});
+
 $('printReportCard').addEventListener('click',()=>{
  const html=$('printReportCard').dataset.html;
  if(!html){msg('Generate a report card first.','error');return}

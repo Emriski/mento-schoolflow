@@ -6,8 +6,8 @@
 - Staging Supabase project: `schoolflow-staging` (`jzrxzbejnudzkhbjyxai`)
 - Repository migration files: **61**
 - Staging migration-history records: **69**
-- Repository-only migration versions: **16**
-- Staging-only migration-history records: **24**
+- Repository-only migration versions: **15**
+- Staging-only migration-history records: **23**
 
 This is a migration-history divergence, not proof that every listed migration is missing from the live schema. Some staging-only records may contain equivalent or consolidated changes from repository migrations with different versions/names. The live schema must be checked before any migration is marked applied or rerun.
 
@@ -28,7 +28,6 @@ This is a migration-history divergence, not proof that every listed migration is
 - `20261211193000_harden_school_announcements_rls.sql`
 - `20261211200000_reversible_class_archiving.sql`
 - `20261216120000_extend_subscription_enforcement.sql`
-- `20261222080000_move_rls_helpers_to_private_schema.sql`
 
 ## Staging migration records without a matching repository filename
 
@@ -54,7 +53,6 @@ This is a migration-history divergence, not proof that every listed migration is
 - `20261222072925` — `fix_result_completion_alert_assignment_join`
 - `20261222073100` — `subject_teacher_results_access_and_leadership_generation`
 - `20261222073134` — `restrict_teacher_result_completeness_details`
-- `20261222073904` — `move_rls_helpers_to_private_schema`
 - `20261222073917` — `restrict_result_entry_to_assigned_subject_teachers`
 
 ## Verified notes
@@ -62,7 +60,7 @@ This is a migration-history divergence, not proof that every listed migration is
 - The staging database currently has RLS enabled on all inspected public and private tables.
 - The broad subscription-access policies inspected on staging are already marked **RESTRICTIVE**, not permissive. Do not rewrite them just to silence an earlier warning.
 - The staging result-completeness, result-batch locking, score constraints, teacher alerts, subject-teacher result policies, and teacher-detail restrictions exist in the live schema. The result migrations are not all represented by source files on this branch; their exact original SQL has not yet been reconstructed.
-- The three attendance/guardian policy helper functions have now been moved to the private schema for policy use, and authenticated execute access to the public helper RPCs has been revoked. The matching migration is `20261222080000_move_rls_helpers_to_private_schema.sql`.
+- The three attendance/guardian policy helper functions have now been moved to the private schema for policy use, and authenticated execute access to the public helper RPCs has been revoked. The matching migration is `20261222073904_move_rls_helpers_to_private_schema.sql`.
 - The staging database's public SECURITY DEFINER functions are pinned to an empty search path. Eleven remaining authenticated SECURITY DEFINER warnings are for intentional public RPCs that still require authorization review; do not blanket-revoke them.
 - Leaked-password protection remains disabled in Supabase Auth and requires a Dashboard setting change; no supported Auth-settings write action is available through the connected Supabase tools.
 

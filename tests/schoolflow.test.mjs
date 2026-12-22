@@ -5197,3 +5197,13 @@ test("class archiving preserves history and disables direct hard-delete paths", 
   assert.ok(migration.includes("schoolflow_delete_class"));
   assert.ok(migration.includes("schoolflow_dedupe_school_classes"));
 });
+
+
+test("results page refreshes lock status and teacher alerts whenever class results load", () => {
+  const portal = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const loadStart = portal.indexOf("async function loadResults()");
+  const loadEnd = portal.indexOf("function gradeFromPercent", loadStart);
+  const loadBlock = portal.slice(loadStart, loadEnd);
+  assert.ok(loadBlock.includes("await loadResultCompletionAlerts(classId,year,term)"));
+  assert.ok(loadBlock.includes("await loadResultBatchStatus(classId,year,term)"));
+});

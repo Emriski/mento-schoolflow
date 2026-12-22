@@ -5243,3 +5243,13 @@ test("public admissions handlers are exposed through Vercel API routes", () => {
   assert.ok(schoolRoute.includes("handlePublicSchoolInfoRequest"));
   assert.ok(applyRoute.includes("handlePublicApplyRequest"));
 });
+
+
+test("AI and config API routes are consolidated without changing their public paths", () => {
+  const aiRoute = fs.readFileSync(path.resolve("api/ai/[action].js"), "utf8");
+  const configRoute = fs.readFileSync(path.resolve("api/config/[action].js"), "utf8");
+  assert.ok(aiRoute.includes('action === "chat"'));
+  assert.ok(aiRoute.includes('action === "transcribe"'));
+  assert.ok(configRoute.includes('action === "features"'));
+  assert.ok(configRoute.includes('action === "maps"'));
+});

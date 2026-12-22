@@ -3,14 +3,14 @@
 ## Current state
 
 - Git branch: `fix/schoolflow-stabilization-2026-12-21`
-- Current branch commit: `06ef005fb30fc2e58e42fb5d974e363dc6a2307a`
+- Current branch commit: `1d7aa66ad9938d1c5838580818ad74da0519cd45`
 - Staging Supabase project: `schoolflow-staging` (`jzrxzbejnudzkhbjyxai`)
-- Repository migration files: **88**
-- Staging migration-history records: **74**
+- Repository migration files: **89**
+- Staging migration-history records: **75**
 - Repository-only migration versions: **14**
 - Staging-only migration-history records: **0**
 
-All staging-only migration SQL has been restored from `supabase_migrations.schema_migrations.statements` into matching versioned files in this branch. There are no staging-only versions remaining. The remaining repository-only files are older migrations whose effects were checked against the current staging schema; see the verified notes below before deciding whether to apply or retire them.
+All staging-only migration SQL has been restored from `supabase_migrations.schema_migrations.statements` into matching versioned files in this branch. There are no staging-only versions remaining. The remaining repository-only files have been checked against the live schema and are mapped below; they should not be blindly replayed.
 
 ## Repository migrations not recorded in staging history
 
@@ -32,6 +32,25 @@ All staging-only migration SQL has been restored from `supabase_migrations.schem
 ## Staging migration records without a matching repository filename
 
 - None. Every staging migration version now has a matching SQL file in this branch.
+
+## Repository-only migration mapping
+
+| Repository migration | Staging finding | Safe disposition |
+|---|---|---|
+| `20261201175151_schoolflow_atomic_fee_record_and_payment` | Its RPC was absent; a hardened version is now installed and tracked as `20261222074739_harden_atomic_fee_record_rpc`. | Treat the old file as superseded; do not apply it separately. |
+| `20261209120000_schoolflow_role_messaging_and_meetings` | Conversation and meeting tables/RPCs are present in staging. | Existing functionality; no replay needed. |
+| `20261209130000_parent_appointment_booking_rls` | Parent appointment wrapper exists, but current parent portal code does not call it; current meeting policies cover parent cancellation. | Dormant/partially superseded; do not replay unchanged. |
+| `20261209140000_school_announcements_ticker` | Announcement table and policies are present in the recovered announcement/branding migration. | Superseded by staging migration `20261214114700`. |
+| `20261209150000_school_branding_logo` | `schools.logo_data_url` exists; current app uses the column directly and does not call the old logo RPC. | Superseded by storage-backed branding implementation. |
+| `20261209160000_class_management_edit_delete_dedupe` | Direct delete/dedupe RPCs are not active; hard delete is revoked. | Replaced by reversible class archiving. |
+| `20261209170000_meetings_and_announcements_rls_fallback` | The helper logic is present in the current private, non-recursive access helpers. | Superseded by later private helper migrations. |
+| `20261210120000_class_grade_weightings` | Grade-weighting table and policies exist. | Superseded by staging academic migration `20261214114105`. |
+| `20261210130000_subjects_timetable_homework_upgrade` | Subject, timetable and homework objects exist; homework access hardening is separately tracked. | Superseded by staging academic and homework RLS migrations. |
+| `20261210140000_announcement_reads_scales_and_reversals` | Announcement reads, grading scales and fee reversal functionality exist. | Already represented by later staging migrations. |
+| `20261210150000_multi_child_parent_guardians` | Guardian linking and multiple-guardian schema/RPCs exist. | Superseded by staging academic/guardian migrations. |
+| `20261211193000_harden_school_announcements_rls` | Announcement RLS helper and policies exist in the recovered hardening migration. | Superseded by staging migration `20261214114700`. |
+| `20261211200000_reversible_class_archiving` | The archive RPC and columns were already live but untracked; a reconciled migration is now installed as `20261222075105_reconcile_reversible_class_archiving`. | Keep old file for history; use the reconciled version for new environments. |
+| `20261216120000_extend_subscription_enforcement` | Subscription gates are already present as RESTRICTIVE policies on the inspected tables. | Do not replay without a per-table diff. |
 
 ## Verified notes
 

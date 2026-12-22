@@ -4659,21 +4659,42 @@ const studentGradeBook=createGradeBookController({
 
 async function loadResultCompletionAlerts(classId,year,term){
  const panel=$('resultCompletionAlerts');
- if(!panel||!profile)return;
- if(!classId||!year||!['admin','head_teacher','teacher'].includes(profile.role)){
-  panel.classList.add('hidden');panel.innerHTML='';return;
+ currentResultCompleteness=null;
+ if(!profile||!classId||!year||!['admin','head_teacher','teacher'].includes(profile.role)){
+  if(panel){panel.classList.add('hidden');panel.innerHTML='';}
+  return;
  }
- const {error:refreshError}=await db.rpc('schoolflow_validate_class_result_completeness',{
+ const {data:validation,error:refreshError}=await db.rpc('schoolflow_validate_class_result_completeness',{
   p_school_id:profile.school_id,p_class_id:classId,p_academic_year:year,p_term:term
  });
- if(refreshError){panel.classList.add('hidden');return;}
+ if(refreshError||!validation){
+  currentResultCompleteness={ok:false,message:'SchoolFlow could not verify that every student has complete marks. Result rankings and report cards remain blocked. '+(refreshError?.message||'Please retry the validation.')};
+  if(panel){
+   panel.innerHTML='<div class="section-bar"><div><h3>Result verification unavailable</h3><p class="muted">SchoolFlow could not verify every required mark. No class ranking or report card can be generated until verification succeeds.</p></div></div>';
+   panel.classList.remove('hidden');
+  }
+  return;
+ }
+ currentResultCompleteness=validation;
+ if(!panel)return;
  let query=db.from('class_result_completion_alerts')
   .select('id,class_id,subject_name,teacher_name,missing_count,missing_students,academic_year,term')
   .eq('school_id',profile.school_id).eq('class_id',classId)
   .eq('academic_year',year).eq('term',term).eq('status','open');
  if(profile.role==='teacher')query=query.eq('teacher_id',user.id);
  const {data,error}=await query.order('updated_at',{ascending:false}).limit(20);
- if(error||!data?.length){panel.classList.add('hidden');panel.innerHTML='';return;}
+ if(error){
+  panel.innerHTML='<div class="section-bar"><div><h3>Outstanding marks</h3><p class="muted">The class is not cleared for result generation. SchoolFlow could not load the teacher alert list. Please retry or contact the school administrator.</p></div></div>';
+  panel.classList.remove('hidden');
+  return;
+ }
+ if(!data?.length){
+  if(validation.ok){panel.classList.add('hidden');panel.innerHTML='';return;}
+  const note=profile.role==='teacher'?' No outstanding marks are assigned to you in this class. Other subject teachers or the school administrator may still have entries to complete.':' Check subject assignments and marks for every active, admitted student.';
+  panel.innerHTML='<div class="section-bar"><div><h3>Result generation is blocked</h3><p class="muted">'+esc((validation.message||'Some required marks are missing.')+note)+'</p></div></div>';
+  panel.classList.remove('hidden');
+  return;
+ }
  const className=classes.find(c=>c.id===classId)?.name||'Selected class';
  panel.innerHTML='<div class="section-bar"><div><h3>Outstanding marks — teacher action required</h3><p class="muted">These subjects still have students with missing or incomplete marks. Result generation remains blocked until every entry is complete.</p></div><span class="status">'+data.length+' subject alert'+(data.length===1?'':'s')+'</span></div>'+
   data.map(a=>{
@@ -4707,13 +4728,13 @@ async function loadResults(){
  if(typeof applyClassWeightingToResultsForm==='function'){
   applyClassWeightingToResultsForm(classId,{overwriteMax:!activeResultId});
  }
- if(!classId||!year){yearResultRecords=[];resultRecords=[];renderResults();return}
+ if(!classId||!year){yearResultRecords=[];resultRecords=[];currentResultCompleteness=null;renderResults();return}
  const {data,error}=await db.from('student_results').select('id,student_id,class_id,subject,academic_year,term,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks,updated_at').eq('school_id',profile.school_id).eq('class_id',classId).eq('academic_year',year).order('subject');
  if(error)throw error;
  yearResultRecords=data||[];
  resultRecords=yearResultRecords.filter(r=>r.term===term);
+ await loadResultCompletionAlerts(classId,year,term);
  renderResults();
- loadResultCompletionAlerts(classId,year,term).catch(()=>{});
  if(typeof syncAffectiveFormForSelectedStudent==='function')syncAffectiveFormForSelectedStudent().catch(()=>{});
 }
 function gradeFromPercent(pct){
@@ -4773,7 +4794,9 @@ function suggestTermRemarksFromAvg(avg,term=''){
   principal:isThird?'Academic benchmark not met. Advised to repeat or complete holiday remediation before promotion.':'Requires urgent academic support and closer supervision at home and school.'
  };
 }
+let currentResultCompleteness=null;
 function computeClassBroadsheet(records=resultRecords){
+ if(!currentResultCompleteness?.ok)return {subjects:[],rows:[],classAverage:0,incomplete:true,message:currentResultCompleteness?.message||'Class results have not yet passed completeness validation.'};
  if(!Array.isArray(records)||!records.length)return {subjects:[],rows:[],classAverage:0};
  const subjects=[...new Set(records.map(r=>String(r.subject||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
  const studentMap=new Map(students.map(s=>[s.id,s]));
@@ -4823,6 +4846,16 @@ function computeClassBroadsheet(records=resultRecords){
 function renderClassBroadsheet(){
  const wrap=$('classBroadsheetWrap');
  if(!wrap)return;
+ if(!$('resultClass')?.value||!$('resultYear')?.value.trim()){
+  wrap.innerHTML='<p class="muted" style="margin:0">Choose a class and academic year to view the broadsheet.</p>';
+  return;
+ }
+ if(!currentResultCompleteness?.ok){
+  const reason=currentResultCompleteness?.message||'SchoolFlow has not yet verified every student-subject mark.';
+  const teacherNote=profile?.role==='teacher'?' You can see outstanding marks for your assigned subjects; ask the administrator or head teacher to follow up on other subjects.':' Complete every missing mark before class positions and averages can be calculated.';
+  wrap.innerHTML='<div class="sf-alert" role="status" style="padding:14px;border:1px solid var(--border,#e2e8f0);border-radius:12px"><strong>Class broadsheet locked — results are incomplete</strong><p class="muted" style="margin:6px 0 0">'+esc(reason+teacherNote)+'</p></div>';
+  return;
+ }
  const bs=computeClassBroadsheet(resultRecords);
  if(!bs.rows.length){
   wrap.innerHTML='<p class="muted" style="margin:0">No subject results recorded for this class, academic year, and term yet.</p>';
@@ -4902,6 +4935,7 @@ $('autoSuggestSubjectRemarkBtn')?.addEventListener('click',()=>{
  if($('resultRemarks'))$('resultRemarks').value=suggestSubjectRemark(pct);
 });
 $('exportBroadsheetCsvBtn')?.addEventListener('click',()=>{
+ if(!currentResultCompleteness?.ok){msg('Broadsheet export is blocked until every student has complete marks for every assigned subject.','error');return;}
  const bs=computeClassBroadsheet(resultRecords);
  if(!bs.rows.length){msg('No results available to export as a broadsheet.','error');return}
  const classId=$('resultClass')?.value||'';
@@ -4923,6 +4957,7 @@ $('exportBroadsheetCsvBtn')?.addEventListener('click',()=>{
  msg('Exported class broadsheet ('+bs.rows.length+' students × '+bs.subjects.length+' subjects) to CSV.','success');
 });
 $('printBroadsheetBtn')?.addEventListener('click',()=>{
+ if(!currentResultCompleteness?.ok){msg('Broadsheet printing is blocked until every student has complete marks for every assigned subject.','error');return;}
  const bs=computeClassBroadsheet(resultRecords);
  if(!bs.rows.length){msg('No results available to print as a broadsheet.','error');return}
  const classId=$('resultClass')?.value||'';

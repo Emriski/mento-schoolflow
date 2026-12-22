@@ -5211,7 +5211,7 @@ test("results page refreshes lock status and teacher alerts whenever class resul
 
 test("staff profile photos use private storage and owner-scoped access policies", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261222150000_staff_profile_photo_storage.sql"),
+    path.resolve("supabase/migrations/20261222143947_staff_profile_photo_storage.sql"),
     "utf8"
   );
   assert.ok(migration.includes("CREATE TABLE IF NOT EXISTS public.staff_profile_photos"));

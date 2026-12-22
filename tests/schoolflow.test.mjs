@@ -5135,7 +5135,7 @@ test("individual and class report cards require complete marks for every admitte
 test("result completion alerts are loaded and rendered for the selected class and term", () => {
   const portal = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
   const html = fs.readFileSync(path.resolve("portal.html"), "utf8");
-  assert.ok(portal.includes("async function loadResultCompletionAlerts(classId,year,term)"));
+  assert.ok(portal.includes("async function loadResultCompletionAlerts(classId,year,term,{skipValidation=false}={})"));
   assert.ok(portal.includes("from('class_result_completion_alerts')"));
   assert.ok(portal.includes("await loadResultCompletionAlerts(classId,year,term)"));
   assert.ok(html.includes('id="resultCompletionAlerts"'));

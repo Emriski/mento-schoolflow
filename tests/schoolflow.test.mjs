@@ -5152,3 +5152,22 @@ test("report-card generation locks complete class batches and leadership can reo
   assert.ok(html.includes('id="resultBatchStatus"'));
   assert.ok(html.includes('id="reopenResultBatchBtn"'));
 });
+
+
+test("attendance and guardian RLS policy helpers are private-only SECURITY DEFINER functions", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261222080000_move_rls_helpers_to_private_schema.sql"),
+    "utf8"
+  );
+  for (const name of [
+    "private.schoolflow_staff_can_access_attendance",
+    "private.schoolflow_staff_can_access_session",
+    "private.schoolflow_student_in_school"
+  ]) {
+    assert.ok(migration.includes("CREATE OR REPLACE FUNCTION " + name));
+    assert.ok(migration.includes("GRANT EXECUTE ON FUNCTION " + name));
+  }
+  assert.match(migration, /REVOKE EXECUTE ON FUNCTION public\\.schoolflow_staff_can_access_attendance/);
+  assert.match(migration, /REVOKE EXECUTE ON FUNCTION public\\.schoolflow_staff_can_access_session/);
+  assert.match(migration, /REVOKE EXECUTE ON FUNCTION public\\.schoolflow_student_in_school/);
+});

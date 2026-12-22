@@ -2693,7 +2693,7 @@ async function saveStaffProfilePhoto(file){
  if(!user?.id||!profile?.school_id)throw new Error('Your staff workspace is not ready. Please sign in again.');
  if(!['admin','head_teacher','teacher'].includes(profile.role))throw new Error('Only school staff can update a profile photo.');
  if(!file||!/^image\/(png|jpeg|webp)$/i.test(file.type))throw new Error('Choose a PNG, JPG, or WebP image.');
- if(file.size>8*1024*1024)throw new Error('Choose an image smaller than 8 MB.');
+ if(file.size>6*1024*1024)throw new Error('Choose an image smaller than 6 MB.');
  const dataUrl=await compressStudentPhotoToDataUrl(file);
  const blob=await (await fetch(dataUrl)).blob();
  const objectPath=user.id+'/'+profile.school_id+'/avatar';

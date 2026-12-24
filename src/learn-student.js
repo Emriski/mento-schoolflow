@@ -3,29 +3,20 @@ import { schoolFlowSupabaseClientOptions } from "./supabase-preview-guard.js";
 import { showToast } from "./toast.js";
 import { mountSchoolFlowLearn } from "./learn-library.jsx";
 
-const PROD_HOSTS = [
-  "mento-schoolflow.vercel.app",
-  "mento-schoolflow-mento-solutions.vercel.app",
-  "mento-schoolflow-git-main-mento-solutions.vercel.app",
-];
-const isProductionHost =
-  __SCHOOLFLOW_ENV__ === "production" ||
-  (__SCHOOLFLOW_ENV__ !== "preview" && PROD_HOSTS.includes(window.location.hostname));
 const SUPABASE_URL =
-  __SCHOOLFLOW_SUPABASE_URL__ ||
-  (isProductionHost
-    ? "https://rkwcfkkckfitcgvstekr.supabase.co"
-    : "https://jzrxzbejnudzkhbjyxai.supabase.co");
-const SUPABASE_PUBLISHABLE_KEY =
-  __SCHOOLFLOW_SUPABASE_ANON_KEY__ ||
-  (isProductionHost
-    ? "sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC"
-    : "sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o");
+  typeof __SCHOOLFLOW_SUPABASE_URL__ !== "undefined" ? __SCHOOLFLOW_SUPABASE_URL__ : "";
+const SUPABASE_ANON_KEY =
+  typeof __SCHOOLFLOW_SUPABASE_ANON_KEY__ !== "undefined" ? __SCHOOLFLOW_SUPABASE_ANON_KEY__ : "";
+const READ_ONLY_PREVIEW =
+  typeof __SCHOOLFLOW_READ_ONLY_PREVIEW__ !== "undefined" && __SCHOOLFLOW_READ_ONLY_PREVIEW__;
 
-const db = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-  ...schoolFlowSupabaseClientOptions(SUPABASE_URL),
-  auth: { storageKey: "schoolflow-student-auth-token" },
-});
+const db =
+  SUPABASE_URL && SUPABASE_ANON_KEY
+    ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+        ...schoolFlowSupabaseClientOptions(SUPABASE_URL),
+        auth: { storageKey: "schoolflow-student-auth-token" },
+      })
+    : null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -35,6 +26,7 @@ let activeSchoolId = "";
 let unmountLearn = null;
 
 async function getAccessToken() {
+  if (!db) return "";
   const {
     data: { session },
   } = await db.auth.getSession();
@@ -112,6 +104,11 @@ function mountLearnForActiveSchool() {
 
 async function loadStudentWorkspace() {
   setBanner("");
+  if (!db) {
+    showWorkspace(false);
+    setBanner("This SchoolFlow environment is not configured for student access.", "error");
+    return;
+  }
   const {
     data: { session },
   } = await db.auth.getSession();
@@ -197,6 +194,14 @@ $("studentLoginForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = String($("studentEmail")?.value || "").trim();
   const password = String($("studentPassword")?.value || "");
+  if (!db) {
+    setBanner("Student access is not configured in this environment.", "error");
+    return;
+  }
+  if (READ_ONLY_PREVIEW) {
+    setBanner("This SchoolFlow Preview is read-only. Use the approved school environment to sign in.", "error");
+    return;
+  }
   if (!email || !password) return;
   const btn = $("studentSignInBtn");
   if (btn) btn.disabled = true;
@@ -214,6 +219,10 @@ $("studentLoginForm")?.addEventListener("submit", async (e) => {
 });
 
 $("studentResetBtn")?.addEventListener("click", async () => {
+  if (!db) {
+    setBanner("Student access is not configured in this environment.", "error");
+    return;
+  }
   const email = String($("studentEmail")?.value || "").trim();
   if (!email) {
     setBanner("Enter your student email address above first, then tap Forgot password.", "error");
@@ -231,6 +240,7 @@ $("studentResetBtn")?.addEventListener("click", async () => {
 });
 
 $("studentSignOutBtn")?.addEventListener("click", async () => {
+  if (!db) return;
   await db.auth.signOut();
   activeSchoolId = "";
   studentMemberships = [];
@@ -238,14 +248,16 @@ $("studentSignOutBtn")?.addEventListener("click", async () => {
   setBanner("You have signed out.", "info");
 });
 
-db.auth.onAuthStateChange((event) => {
-  if (event === "SIGNED_IN") {
-    loadStudentWorkspace().catch((err) => setBanner(err?.message || "Could not load library.", "error"));
-  } else if (event === "SIGNED_OUT") {
-    showWorkspace(false);
-  }
-});
+if (db) {
+  db.auth.onAuthStateChange((event) => {
+    if (event === "SIGNED_IN") {
+      loadStudentWorkspace().catch((err) => setBanner(err?.message || "Could not load library.", "error"));
+    } else if (event === "SIGNED_OUT") {
+      showWorkspace(false);
+    }
+  });
+}
 
 loadStudentWorkspace().catch((err) =>
-  setBanner(err?.message || "Unable to initialize Student Portal.", "error")
+  setBanner(err?.message || "Unable to initialize SchoolFlow Learn.", "error")
 );

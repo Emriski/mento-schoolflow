@@ -488,6 +488,72 @@ function buildSupabaseRestStore(req) {
       };
     },
 
+    async getReadingState(schoolId, userId, resourceId) {
+      const filter = `school_id=eq.${encodeURIComponent(schoolId)}&user_id=eq.${encodeURIComponent(userId)}&resource_id=eq.${encodeURIComponent(resourceId)}`;
+      const [bookmarks, progress] = await Promise.all([
+        rest(`learn_resource_bookmarks?${filter}&select=id,page_number,label,created_at&order=page_number.asc`, { useServiceRole: false }),
+        rest(`learn_reading_progress?${filter}&select=last_page,total_pages,completed_at,last_opened_at,updated_at&limit=1`, { useServiceRole: false }),
+      ]);
+      return {
+        bookmarks: Array.isArray(bookmarks) ? bookmarks : [],
+        progress: Array.isArray(progress) ? progress[0] || null : null,
+      };
+    },
+
+    async saveReadingProgress(params) {
+      const rows = await rest(
+        "learn_reading_progress?on_conflict=school_id,user_id,resource_id",
+        {
+          method: "POST",
+          useServiceRole: false,
+          prefer: "resolution=merge-duplicates,return=representation",
+          body: {
+            school_id: params.schoolId,
+            user_id: params.userId,
+            resource_id: params.resourceId,
+            last_page: params.lastPage,
+            total_pages: params.totalPages,
+            completed_at: params.completed ? new Date().toISOString() : null,
+            last_opened_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          },
+        }
+      );
+      return Array.isArray(rows) ? rows[0] || null : null;
+    },
+
+    async findReadingBookmark(schoolId, userId, resourceId, pageNumber) {
+      const rows = await rest(
+        `learn_resource_bookmarks?school_id=eq.${encodeURIComponent(schoolId)}&user_id=eq.${encodeURIComponent(userId)}&resource_id=eq.${encodeURIComponent(resourceId)}&page_number=eq.${pageNumber}&select=id,page_number,label&limit=1`,
+        { useServiceRole: false }
+      );
+      return Array.isArray(rows) ? rows[0] || null : null;
+    },
+
+    async addReadingBookmark(params) {
+      const rows = await rest("learn_resource_bookmarks", {
+        method: "POST",
+        useServiceRole: false,
+        prefer: "return=representation",
+        body: {
+          school_id: params.schoolId,
+          user_id: params.userId,
+          resource_id: params.resourceId,
+          page_number: params.pageNumber,
+          label: cleanText(params.label || "", 120),
+        },
+      });
+      return Array.isArray(rows) ? rows[0] || null : null;
+    },
+
+    async deleteReadingBookmark(schoolId, userId, resourceId, pageNumber) {
+      await rest(
+        `learn_resource_bookmarks?school_id=eq.${encodeURIComponent(schoolId)}&user_id=eq.${encodeURIComponent(userId)}&resource_id=eq.${encodeURIComponent(resourceId)}&page_number=eq.${pageNumber}`,
+        { method: "DELETE", useServiceRole: false }
+      );
+      return true;
+    },
+
     async getSchoolUsedStorageBytes(schoolId) {
       const rows = await rest(
         `learn_resources?school_id=eq.${encodeURIComponent(
@@ -1590,6 +1656,74 @@ export async function handleLearnRequest(req, res, deps = {}) {
       }
       await store.deleteResourceLink(schoolId, linkId);
       return sendJson(res, 200, { ok: true, deletedLinkId: linkId });
+    }
+
+    if (["reading_state", "save_progress", "toggle_bookmark"].includes(action)) {
+      const resourceId = cleanText(parsedBody.resourceId, 64);
+      if (!UUID_PATTERN.test(resourceId)) {
+        throw httpError(400, "Valid resourceId is required.");
+      }
+      const resource = await store.getResourceById(resourceId);
+      if (!resource || resource.school_id !== schoolId) {
+        throw httpError(404, "Learning resource not found.");
+      }
+      const [parentLinkedClassIds, teacherAssignedClassIds] = await Promise.all([
+        role === "parent" ? store.getParentLinkedClassIds(schoolId, auth.studentIds) : Promise.resolve([]),
+        role === "teacher" ? store.getTeacherAssignedClassIds(schoolId, auth.userId) : Promise.resolve([]),
+      ]);
+      const visibilityContext = {
+        schoolId,
+        userId: auth.userId,
+        role,
+        studentClassId: auth.classId || null,
+        parentLinkedClassIds,
+        teacherAssignedClassIds,
+        allowParentAccess: entitlement.allow_parent_access,
+        allowStudentDownloads: entitlement.allow_student_downloads,
+      };
+      if (!canUserViewLearnResource(resource, visibilityContext)) {
+        throw httpError(403, "You do not have permission to access this resource's reading data.");
+      }
+
+      if (action === "reading_state") {
+        const state = await store.getReadingState(schoolId, auth.userId, resourceId);
+        return sendJson(res, 200, { ok: true, ...state });
+      }
+
+      if (action === "save_progress") {
+        const lastPage = Number(parsedBody.lastPage);
+        const totalPages = Number(parsedBody.totalPages);
+        if (!Number.isInteger(lastPage) || lastPage < 1 || !Number.isInteger(totalPages) || totalPages < 1 || lastPage > totalPages) {
+          throw httpError(400, "Valid reading page and total page count are required.");
+        }
+        const progress = await store.saveReadingProgress({
+          schoolId,
+          userId: auth.userId,
+          resourceId,
+          lastPage,
+          totalPages,
+          completed: lastPage >= totalPages,
+        });
+        return sendJson(res, 200, { ok: true, progress });
+      }
+
+      const pageNumber = Number(parsedBody.pageNumber);
+      if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > 100000) {
+        throw httpError(400, "A valid bookmark page number is required.");
+      }
+      const existing = await store.findReadingBookmark(schoolId, auth.userId, resourceId, pageNumber);
+      if (existing) {
+        await store.deleteReadingBookmark(schoolId, auth.userId, resourceId, pageNumber);
+        return sendJson(res, 200, { ok: true, bookmarked: false, pageNumber });
+      }
+      const bookmark = await store.addReadingBookmark({
+        schoolId,
+        userId: auth.userId,
+        resourceId,
+        pageNumber,
+        label: parsedBody.label || "",
+      });
+      return sendJson(res, 200, { ok: true, bookmarked: true, bookmark });
     }
 
     if (action === "read_url") {

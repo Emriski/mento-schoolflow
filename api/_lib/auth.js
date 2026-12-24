@@ -177,67 +177,191 @@ export async function authenticateSupabaseRequest(req) {
     throw httpError(401, "Invalid sign-in session.");
   }
 
-  // Resolve staff profile strictly server-side using the user's own JWT (respecting RLS).
-  const profileUrl = `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(
-    userId
-  )}&select=id,school_id,role,full_name&limit=1`;
-  const profileRes = await fetch(profileUrl, {
-    method: "GET",
-    headers: authHeaders,
-  });
+  const requestedPortal = String(
+    req?.headers?.["x-schoolflow-portal"] || req?.headers?.["X-SchoolFlow-Portal"] || ""
+  )
+    .trim()
+    .toLowerCase();
+  const requestedSchoolId = String(
+    req?.headers?.["x-schoolflow-school-id"] || req?.headers?.["X-SchoolFlow-School-Id"] || ""
+  ).trim();
 
-  if (profileRes.ok) {
-    const rows = await profileRes.json().catch(() => []);
-    const profile = Array.isArray(rows) ? rows[0] : null;
-    if (profile && STAFF_ROLES.has(String(profile.role || "").toLowerCase())) {
-      // Resolve all memberships and the session-selected school using the caller JWT.
-      // The legacy profile remains a fallback for clients that have not selected a workspace.
-      let memberships = [];
-      let activeSchoolId = profile.school_id || null;
-      let activeRole = String(profile.role || "").toLowerCase();
-      try {
-        const [membershipsRes, schoolRes, roleRes] = await Promise.all([
-          fetch(`${url}/rest/v1/rpc/schoolflow_my_school_memberships`, {
-            method: "POST",
-            headers: { ...authHeaders, "Content-Type": "application/json" },
-            body: "{}",
-          }),
-          fetch(`${url}/rest/v1/rpc/schoolflow_my_school_id`, {
-            method: "POST",
-            headers: { ...authHeaders, "Content-Type": "application/json" },
-            body: "{}",
-          }),
-          fetch(`${url}/rest/v1/rpc/schoolflow_my_role`, {
-            method: "POST",
-            headers: { ...authHeaders, "Content-Type": "application/json" },
-            body: "{}",
-          }),
-        ]);
-        if (membershipsRes.ok) {
-          const membershipRows = await membershipsRes.json().catch(() => []);
-          memberships = Array.isArray(membershipRows) ? membershipRows : [];
-        }
-        if (schoolRes.ok) {
-          const resolvedSchoolId = await schoolRes.json().catch(() => null);
-          if (typeof resolvedSchoolId === "string" && resolvedSchoolId) activeSchoolId = resolvedSchoolId;
-        }
-        if (roleRes.ok) {
-          const resolvedRole = await roleRes.json().catch(() => null);
-          if (typeof resolvedRole === "string" && resolvedRole) activeRole = resolvedRole;
-        }
-      } catch {
-        // Keep legacy auth available if optional workspace resolution is unavailable.
+  async function resolveStudentWorkspace() {
+    const linkUrl = `${url}/rest/v1/student_user_links?user_id=eq.${encodeURIComponent(
+      userId
+    )}&status=eq.active&select=school_id,student_id,status&order=created_at.asc`;
+    const linkRes = await fetch(linkUrl, {
+      method: "GET",
+      headers: authHeaders,
+    });
+    if (!linkRes.ok) return null;
+    const rawLinks = await linkRes.json().catch(() => []);
+    const links = Array.isArray(rawLinks)
+      ? rawLinks.filter((row) => row?.school_id && row?.student_id)
+      : [];
+    if (!links.length) return null;
+
+    let memberships = [];
+    let sessionSchoolId = "";
+    try {
+      const [membershipsRes, schoolRes] = await Promise.all([
+        fetch(`${url}/rest/v1/rpc/schoolflow_my_school_memberships`, {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: "{}",
+        }),
+        fetch(`${url}/rest/v1/rpc/schoolflow_my_school_id`, {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: "{}",
+        }),
+      ]);
+      if (membershipsRes.ok) {
+        const rows = await membershipsRes.json().catch(() => []);
+        memberships = Array.isArray(rows)
+          ? rows.filter((m) => String(m?.role_key || "").toLowerCase() === "student")
+          : [];
       }
+      if (schoolRes.ok) {
+        const resolved = await schoolRes.json().catch(() => null);
+        if (typeof resolved === "string" && resolved) sessionSchoolId = resolved;
+      }
+    } catch {
+      // Proceed using verified student_user_links rows if RPC is unavailable.
+    }
 
-      return {
-        userId,
-        email: user.email || "",
-        portal: "staff",
-        role: activeRole,
-        schoolId: activeSchoolId,
-        fullName: profile.full_name || "",
-        memberships,
-      };
+    const schoolIds = [...new Set(links.map((row) => row.school_id))];
+    if (requestedSchoolId && !schoolIds.includes(requestedSchoolId)) {
+      throw httpError(403, "Your student account is not linked to the selected school.");
+    }
+    const activeSchoolId =
+      requestedSchoolId ||
+      (sessionSchoolId && schoolIds.includes(sessionSchoolId) ? sessionSchoolId : schoolIds[0]);
+
+    const activeLink = links.find((row) => row.school_id === activeSchoolId) || links[0];
+    let studentRecord = null;
+    try {
+      const stuRes = await fetch(
+        `${url}/rest/v1/students?id=eq.${encodeURIComponent(
+          activeLink.student_id
+        )}&school_id=eq.${encodeURIComponent(
+          activeSchoolId
+        )}&select=id,school_id,class_id,full_name,student_code,active,admission_status&limit=1`,
+        { method: "GET", headers: authHeaders }
+      );
+      if (stuRes.ok) {
+        const stuRows = await stuRes.json().catch(() => []);
+        studentRecord = Array.isArray(stuRows) ? stuRows[0] || null : null;
+      }
+    } catch {
+      studentRecord = null;
+    }
+
+    if (
+      studentRecord &&
+      (studentRecord.active === false ||
+        (studentRecord.admission_status && studentRecord.admission_status !== "admitted"))
+    ) {
+      throw httpError(403, "Your student enrolment in this school is not currently active.");
+    }
+
+    return {
+      userId,
+      email: user.email || "",
+      portal: "student",
+      role: "student",
+      schoolId: activeSchoolId,
+      schoolIds,
+      studentId: activeLink.student_id,
+      classId: studentRecord?.class_id || null,
+      studentCode: studentRecord?.student_code || "",
+      fullName: studentRecord?.full_name || user.user_metadata?.full_name || "",
+      memberships,
+    };
+  }
+
+  if (requestedPortal === "student") {
+    const studentAuth = await resolveStudentWorkspace();
+    if (studentAuth) return studentAuth;
+    throw httpError(403, "Your account is not linked to an active SchoolFlow student profile.");
+  }
+
+  // Resolve staff profile strictly server-side using the user's own JWT (respecting RLS).
+  if (requestedPortal !== "parent") {
+    const profileUrl = `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(
+      userId
+    )}&select=id,school_id,role,full_name&limit=1`;
+    const profileRes = await fetch(profileUrl, {
+      method: "GET",
+      headers: authHeaders,
+    });
+
+    if (profileRes.ok) {
+      const rows = await profileRes.json().catch(() => []);
+      const profile = Array.isArray(rows) ? rows[0] : null;
+      if (profile && STAFF_ROLES.has(String(profile.role || "").toLowerCase())) {
+        // Resolve all memberships and the session-selected school using the caller JWT.
+        // The legacy profile remains a fallback for clients that have not selected a workspace.
+        let memberships = [];
+        let activeSchoolId = profile.school_id || null;
+        let activeRole = String(profile.role || "").toLowerCase();
+        try {
+          const [membershipsRes, schoolRes, roleRes] = await Promise.all([
+            fetch(`${url}/rest/v1/rpc/schoolflow_my_school_memberships`, {
+              method: "POST",
+              headers: { ...authHeaders, "Content-Type": "application/json" },
+              body: "{}",
+            }),
+            fetch(`${url}/rest/v1/rpc/schoolflow_my_school_id`, {
+              method: "POST",
+              headers: { ...authHeaders, "Content-Type": "application/json" },
+              body: "{}",
+            }),
+            fetch(`${url}/rest/v1/rpc/schoolflow_my_role`, {
+              method: "POST",
+              headers: { ...authHeaders, "Content-Type": "application/json" },
+              body: "{}",
+            }),
+          ]);
+          if (membershipsRes.ok) {
+            const membershipRows = await membershipsRes.json().catch(() => []);
+            memberships = Array.isArray(membershipRows) ? membershipRows : [];
+          }
+          if (schoolRes.ok) {
+            const resolvedSchoolId = await schoolRes.json().catch(() => null);
+            if (typeof resolvedSchoolId === "string" && resolvedSchoolId) activeSchoolId = resolvedSchoolId;
+          }
+          if (roleRes.ok) {
+            const resolvedRole = await roleRes.json().catch(() => null);
+            if (typeof resolvedRole === "string" && resolvedRole) activeRole = resolvedRole;
+          }
+        } catch {
+          // Keep legacy auth available if optional workspace resolution is unavailable.
+        }
+
+        if (requestedSchoolId && requestedSchoolId !== activeSchoolId) {
+          const matchedMembership = memberships.find(
+            (m) =>
+              m?.school_id === requestedSchoolId &&
+              STAFF_ROLES.has(String(m?.role_key || "").toLowerCase())
+          );
+          if (!matchedMembership) {
+            throw httpError(403, "You do not have staff access to the selected school.");
+          }
+          activeSchoolId = requestedSchoolId;
+          activeRole = String(matchedMembership.role_key || activeRole).toLowerCase();
+        }
+
+        return {
+          userId,
+          email: user.email || "",
+          portal: "staff",
+          role: activeRole,
+          schoolId: activeSchoolId,
+          fullName: profile.full_name || "",
+          memberships,
+        };
+      }
     }
   }
 
@@ -258,9 +382,6 @@ export async function authenticateSupabaseRequest(req) {
     const schoolIds = [...new Set(links.map((row) => row.school_id))];
     const studentIds = [...new Set(links.map((row) => row.student_id))];
     if (schoolIds.length) {
-      const requestedSchoolId = String(
-        req?.headers?.["x-schoolflow-school-id"] || req?.headers?.["X-SchoolFlow-School-Id"] || ""
-      ).trim();
       if (requestedSchoolId && !schoolIds.includes(requestedSchoolId)) {
         throw httpError(403, "You are not linked to a child in the selected school.");
       }
@@ -277,8 +398,12 @@ export async function authenticateSupabaseRequest(req) {
     }
   }
 
+  // Finally check if the authenticated user is a linked student account.
+  const studentAuth = await resolveStudentWorkspace();
+  if (studentAuth) return studentAuth;
+
   throw httpError(
     403,
-    "Your account is not linked to an active SchoolFlow staff or parent workspace."
+    "Your account is not linked to an active SchoolFlow staff, parent, or student workspace."
   );
 }

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Mento SchoolFlow — Student Portal &amp; SchoolFlow Learn</title>
+  <meta name="description" content="Sign in to the Mento SchoolFlow Student Portal to read textbooks, study guides, and past questions in SchoolFlow Learn.">
+  <meta name="theme-color" content="#0A2540">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon-192.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/assets/schoolflow.css?v=20261224a">
+</head>
+<body class="sf-student-body">
+  <header class="sf-student-topbar">
+    <div class="sf-student-topbar-left">
+      <a href="/index.html" class="sf-student-brand">
+        <span class="sf-student-brand-mark" aria-hidden="true">SF</span>
+        <span>
+          <strong id="studentSchoolBrandName">SchoolFlow Learn</strong>
+          <small>Student Portal</small>
+        </span>
+      </a>
+    </div>
+
+    <div class="sf-student-topbar-right">
+      <select id="studentSchoolSwitcher" class="sf-student-school-select hidden" aria-label="Switch school workspace"></select>
+      <div id="studentUserBadge" class="sf-student-user-badge hidden">
+        <strong id="studentUserName">Student</strong>
+        <small id="studentUserClass"></small>
+      </div>
+      <button id="studentSignOutBtn" type="button" class="secondary hidden">Sign out</button>
+    </div>
+  </header>
+
+  <main class="sf-student-main">
+    <div id="studentStatusBanner" class="message hidden" role="status" aria-live="polite"></div>
+
+    <section id="studentAuthView" class="sf-student-auth-wrap">
+      <div class="sf-student-auth-card">
+        <span class="sf-learn-kicker">Student Portal</span>
+        <h1>Sign in to SchoolFlow Learn</h1>
+        <p class="muted">
+          Read your school's approved textbooks, class notes, and past examination papers right inside your browser.
+        </p>
+
+        <form id="studentLoginForm" class="sf-student-auth-form">
+          <label>
+            <span>Student Email</span>
+            <input id="studentEmail" type="email" required autocomplete="email" placeholder="student@school.edu.ng">
+          </label>
+          <label>
+            <span>Password</span>
+            <input id="studentPassword" type="password" required autocomplete="current-password" placeholder="Enter your password">
+          </label>
+          <button id="studentSignInBtn" type="submit" class="sf-learn-btn-primary sf-student-submit-btn">
+            Sign in to Library
+          </button>
+        </form>
+
+        <div class="sf-student-auth-links">
+          <button id="studentResetBtn" type="button" class="sf-learn-btn-ghost">Forgot password?</button>
+          <div class="sf-student-portal-links">
+            <a href="/portal.html">Staff Portal</a>
+            <span>·</span>
+            <a href="/parent.html">Parent Portal</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="studentAppView" class="sf-student-app hidden">
+      <div id="studentLearnRoot"></div>
+    </section>
+  </main>
+
+  <script type="module" src="/assets/student.js?v=20261224a"></script>
+</body>
+</html>

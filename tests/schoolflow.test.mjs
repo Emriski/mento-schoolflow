@@ -47,6 +47,17 @@ import {
   validateSchoolName,
 } from "../src/school-name-utils.js";
 import {
+  handleLearnRequest,
+} from "../api/_lib/learn.js";
+import {
+  inferEducationLevelFromClassName,
+  validatePdfUploadCandidate,
+  isLearnEntitlementActive,
+  buildLearnBreadcrumbs,
+  filterLearnResources,
+  DEFAULT_LEARN_COLLECTIONS,
+} from "../src/learn-utils.js";
+import {
   sanitizeStudentPhotoUrl,
   getStudentInitials,
   scopeRecordsToChild,
@@ -5702,5 +5713,745 @@ test("School Official Name: SQL migration and UI wiring security & consistency c
   assert.ok(portalJs.includes("syncOfficialSchoolNameUi("));
   assert.doesNotMatch(portalJs, /SUPABASE_SERVICE_ROLE_KEY/);
 });
+
+// ---------------------------------------------------------------------------
+// SchoolFlow Learn — Digital Learning Library Acceptance Suite (Fictional Data Only)
+// ---------------------------------------------------------------------------
+test("SchoolFlow Learn: pure helpers validate PDFs, infer education levels, check entitlements, and build breadcrumbs", () => {
+  // Education level inference from Nigerian school class naming
+  assert.equal(inferEducationLevelFromClassName("Nursery 2"), "nursery");
+  assert.equal(inferEducationLevelFromClassName("Primary 4B"), "primary");
+  assert.equal(inferEducationLevelFromClassName("JS 1A"), "junior_secondary");
+  assert.equal(inferEducationLevelFromClassName("JSS 3"), "junior_secondary");
+  assert.equal(inferEducationLevelFromClassName("SS 2 Science"), "senior_secondary");
+  assert.equal(inferEducationLevelFromClassName("Special Club"), "other");
+
+  // Strict PDF validation (blocks .exe, .html, non-PDF MIME, >25MB, bad magic bytes)
+  const pdfMagic = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]); // %PDF-
+  const exeMagic = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0x03]); // MZ
+  assert.equal(
+    validatePdfUploadCandidate({
+      filename: "New General Maths JS1.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 2 * 1024 * 1024,
+      headerBytes: pdfMagic,
+    }).valid,
+    true
+  );
+  assert.equal(
+    validatePdfUploadCandidate({
+      filename: "trojan.exe",
+      mimeType: "application/octet-stream",
+      fileSizeBytes: 1024,
+    }).valid,
+    false
+  );
+  assert.equal(
+    validatePdfUploadCandidate({
+      filename: "payload.html.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 1024,
+      headerBytes: pdfMagic,
+    }).valid,
+    false
+  );
+  assert.equal(
+    validatePdfUploadCandidate({
+      filename: "fake.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 1024,
+      headerBytes: exeMagic,
+    }).valid,
+    false
+  );
+  assert.equal(
+    validatePdfUploadCandidate(
+      {
+        filename: "huge.pdf",
+        mimeType: "application/pdf",
+        fileSizeBytes: 26 * 1024 * 1024,
+        headerBytes: pdfMagic,
+      },
+      { maxBytes: 40 * 1024 * 1024 } // hard 25 MB ceiling must still reject >25 MB
+    ).valid,
+    false
+  );
+
+  // Separate entitlement checks (inactive, future starts_at, expired, past_due grace, active)
+  const now = Date.parse("2026-12-24T12:00:00Z");
+  assert.equal(isLearnEntitlementActive(null, now), false);
+  assert.equal(isLearnEntitlementActive({ status: "inactive" }, now), false);
+  assert.equal(
+    isLearnEntitlementActive(
+      { status: "active", starts_at: "2027-01-01T00:00:00Z", expires_at: "2027-06-01T00:00:00Z" },
+      now
+    ),
+    false
+  );
+  assert.equal(
+    isLearnEntitlementActive({ status: "active", expires_at: "2026-12-01T00:00:00Z" }, now),
+    false
+  );
+  assert.equal(
+    isLearnEntitlementActive(
+      { status: "active", starts_at: "2026-12-01T00:00:00Z", expires_at: "2027-06-01T00:00:00Z" },
+      now
+    ),
+    true
+  );
+  assert.equal(
+    isLearnEntitlementActive({ status: "past_due", grace_ends_at: "2026-12-28T00:00:00Z" }, now),
+    true
+  );
+  assert.equal(
+    isLearnEntitlementActive({ status: "past_due", grace_ends_at: "2026-12-20T00:00:00Z" }, now),
+    false
+  );
+
+  // Breadcrumb generation
+  const crumbs = buildLearnBreadcrumbs({
+    collection: { id: "col-1", title: "Past Questions" },
+    levelKey: "senior_secondary",
+    classRow: { id: "cls-1", name: "SS 3" },
+    subjectName: "Biology",
+    academicYear: "2025",
+    resourceTitle: "WAEC Biology 2025 Paper 2",
+  });
+  assert.deepEqual(
+    crumbs.map((c) => c.label),
+    ["Library", "Past Questions", "Senior Secondary", "SS 3", "Biology", "2025", "WAEC Biology 2025 Paper 2"]
+  );
+
+  // Client filtering
+  const filtered = filterLearnResources(
+    [
+      { id: "r1", collection_id: "c1", education_level: "junior_secondary", subject_name: "Mathematics", title: "Algebra Basics", tags: ["algebra"], audience_scope: "specific_classes", class_ids: ["js1"] },
+      { id: "r2", collection_id: "c1", education_level: "senior_secondary", subject_name: "Physics", title: "Waves", tags: ["optics"], audience_scope: "specific_classes", class_ids: ["ss2"] },
+    ],
+    { classId: "js1", query: "algebra" }
+  );
+  assert.deepEqual(filtered.map((r) => r.id), ["r1"]);
+});
+
+test("SchoolFlow Learn API: enforces tenant isolation, separate entitlement, teacher scoping, student class access, Past Questions links, parent visibility, and multi-school switching", async () => {
+  const SCHOOL_A = "aaaa1111-1111-4111-8111-111111111111";
+  const SCHOOL_B = "bbbb2222-2222-4222-8222-222222222222";
+  const CLS_A_JS1 = "11111111-1111-4111-8111-111111111111";
+  const CLS_A_SS2 = "22222222-2222-4222-8222-222222222222";
+  const CLS_B_JS1 = "33333333-3333-4333-8333-333333333333";
+  const SUBJ_MATH = "44444444-4444-4444-8444-444444444444";
+
+  const COL_A_EBOOKS = "c1111111-1111-4111-8111-111111111111";
+  const COL_A_PQ = "c2222222-2222-4222-8222-222222222222";
+  const COL_B_EBOOKS = "c3333333-3333-4333-8333-333333333333";
+
+  // Fictional in-memory store simulating Supabase tables + private storage
+  const state = {
+    schools: {
+      [SCHOOL_A]: { id: SCHOOL_A, name: "Crescent Fictional Academy" },
+      [SCHOOL_B]: { id: SCHOOL_B, name: "Horizon Fictional College" },
+    },
+    entitlements: {
+      [SCHOOL_A]: {
+        school_id: SCHOOL_A,
+        status: "active",
+        expires_at: "2028-01-01T00:00:00Z",
+        storage_quota_bytes: 5 * 1024 * 1024 * 1024,
+        max_file_size_bytes: 25 * 1024 * 1024,
+        allow_student_downloads: false,
+        allow_parent_access: false,
+        trusted_teacher_publishing: false,
+      },
+      // School B has Standard active elsewhere, but Learn is INACTIVE
+      [SCHOOL_B]: {
+        school_id: SCHOOL_B,
+        status: "inactive",
+        storage_quota_bytes: 5 * 1024 * 1024 * 1024,
+        max_file_size_bytes: 25 * 1024 * 1024,
+        allow_student_downloads: false,
+        allow_parent_access: false,
+        trusted_teacher_publishing: false,
+      },
+    },
+    classes: [
+      { id: CLS_A_JS1, school_id: SCHOOL_A, name: "JS 1A", teacher_id: "u-teacher-a", education_level: "junior_secondary" },
+      { id: CLS_A_SS2, school_id: SCHOOL_A, name: "SS 2 Science", teacher_id: "u-other-teacher", education_level: "senior_secondary" },
+      { id: CLS_B_JS1, school_id: SCHOOL_B, name: "JS 1 Gold", teacher_id: "u-teacher-b", education_level: "junior_secondary" },
+    ],
+    subjects: [{ id: SUBJ_MATH, school_id: SCHOOL_A, name: "Mathematics", code: "MTH", is_active: true }],
+    collections: [
+      { ...DEFAULT_LEARN_COLLECTIONS[0], id: COL_A_EBOOKS, school_id: SCHOOL_A },
+      { ...DEFAULT_LEARN_COLLECTIONS[1], id: COL_A_PQ, school_id: SCHOOL_A },
+      { ...DEFAULT_LEARN_COLLECTIONS[0], id: COL_B_EBOOKS, school_id: SCHOOL_B },
+    ],
+    resources: [],
+    uploadIntents: new Map(), // resourceId -> intent
+    classLinks: [],
+    resourceLinks: [],
+    storageObjects: new Map(), // path -> { size, mimeType, isValidPdfSignature }
+  };
+
+  function makeLearnStore() {
+    return {
+      async getSchoolInfo(schoolId) { return state.schools[schoolId] || null; },
+      async getEntitlement(schoolId) { return state.entitlements[schoolId] || null; },
+      async setEntitlement(schoolId, payload) {
+        state.entitlements[schoolId] = {
+          ...(state.entitlements[schoolId] || { school_id: schoolId }),
+          status: payload.status,
+          expires_at: payload.expiresAt,
+          grace_ends_at: payload.graceEndsAt,
+          storage_quota_bytes: payload.storageQuotaBytes,
+          max_file_size_bytes: payload.maxFileSizeBytes,
+        };
+        return state.entitlements[schoolId];
+      },
+      async updateSettings(schoolId, settings) {
+        const cur = state.entitlements[schoolId];
+        if (typeof settings.allowStudentDownloads === "boolean") cur.allow_student_downloads = settings.allowStudentDownloads;
+        if (typeof settings.allowParentAccess === "boolean") cur.allow_parent_access = settings.allowParentAccess;
+        if (typeof settings.trustedTeacherPublishing === "boolean") cur.trusted_teacher_publishing = settings.trustedTeacherPublishing;
+        return cur;
+      },
+      async getClasses(schoolId) { return state.classes.filter((c) => c.school_id === schoolId); },
+      async getSubjects(schoolId) { return state.subjects.filter((s) => s.school_id === schoolId); },
+      async getTeacherAssignedClassIds(schoolId, userId) {
+        return state.classes.filter((c) => c.school_id === schoolId && c.teacher_id === userId).map((c) => c.id);
+      },
+      async getParentLinkedClassIds(schoolId, studentIds) {
+        if (schoolId === SCHOOL_A && studentIds?.includes("stu-a-js1")) return [CLS_A_JS1];
+        return [];
+      },
+      async listCollections(schoolId) { return state.collections.filter((c) => c.school_id === schoolId); },
+      async seedDefaultCollections(schoolId) { return state.collections.filter((c) => c.school_id === schoolId); },
+      async saveCollection(schoolId, payload) {
+        const row = { ...payload, id: payload.id || "c9999999-9999-4999-8999-999999999999", school_id: schoolId };
+        state.collections.push(row);
+        return row;
+      },
+      async listResources(schoolId) {
+        return {
+          resources: state.resources.filter((r) => r.school_id === schoolId),
+          classLinks: state.classLinks.filter((l) => l.school_id === schoolId),
+          resourceLinks: state.resourceLinks.filter((l) => l.school_id === schoolId),
+        };
+      },
+      async getResourceById(resourceId) {
+        const found = state.resources.find((r) => r.id === resourceId);
+        if (!found) return null;
+        return {
+          ...found,
+          class_ids: state.classLinks.filter((l) => l.resource_id === resourceId).map((l) => l.class_id),
+          links: state.resourceLinks.filter((l) => l.source_resource_id === resourceId || l.target_resource_id === resourceId),
+        };
+      },
+      async getSchoolUsedStorageBytes(schoolId) {
+        return state.resources
+          .filter((r) => r.school_id === schoolId && r.approval_status !== "archived")
+          .reduce((sum, r) => sum + Number(r.file_size_bytes || 0), 0);
+      },
+      async reserveUploadIntent(params) {
+        const ent = state.entitlements[params.schoolId];
+        const committed = state.resources
+          .filter((r) => r.school_id === params.schoolId && r.approval_status !== "archived")
+          .reduce((sum, r) => sum + Number(r.file_size_bytes || 0), 0);
+        const reserved = [...state.uploadIntents.values()]
+          .filter((i) => i.school_id === params.schoolId && i.status === "pending")
+          .reduce((sum, i) => sum + Number(i.reserved_bytes || 0), 0);
+        if (committed + reserved + params.fileSizeBytes > ent.storage_quota_bytes) {
+          const err = new Error("This upload would exceed your school's SchoolFlow Learn storage quota.");
+          err.statusCode = 413;
+          err.code = "LEARN_QUOTA_EXCEEDED";
+          throw err;
+        }
+        const intent = {
+          school_id: params.schoolId,
+          resource_id: params.resourceId,
+          collection_id: params.collectionId,
+          uploaded_by: params.uploadedBy,
+          audience_scope: params.audienceScope,
+          class_ids: params.classIds || [],
+          storage_path: params.storagePath,
+          original_filename: params.originalFilename,
+          reserved_bytes: params.fileSizeBytes,
+          status: "pending",
+        };
+        state.uploadIntents.set(params.resourceId, intent);
+        return intent;
+      },
+      async releaseUploadIntent(schoolId, resourceId, status = "cancelled") {
+        const intent = state.uploadIntents.get(resourceId);
+        if (intent && intent.school_id === schoolId && intent.status === "pending") {
+          intent.status = status;
+          return true;
+        }
+        return false;
+      },
+      async finalizeUpload(params) {
+        const intent = state.uploadIntents.get(params.resourceId);
+        if (!intent || intent.school_id !== params.schoolId || intent.status !== "pending") {
+          const err = new Error("No pending upload authorization found for this file.");
+          err.statusCode = 409;
+          err.code = "LEARN_INTENT_INVALID";
+          throw err;
+        }
+        const row = {
+          id: params.resourceId,
+          school_id: params.schoolId,
+          collection_id: intent.collection_id,
+          title: params.title,
+          description: params.description || "",
+          resource_type: params.resourceType,
+          document_role: params.documentRole,
+          education_level: params.educationLevel,
+          subject_id: params.subjectId || null,
+          subject_name: params.subjectName || "",
+          academic_year: params.academicYear || "",
+          term_label: params.termLabel || "",
+          exam_type: params.examType || "",
+          author_or_source: params.authorOrSource || "",
+          license_type: params.licenseType,
+          tags: params.tags || [],
+          audience_scope: intent.audience_scope,
+          visible_to_parents: Boolean(params.visibleToParents),
+          allow_download: Boolean(params.allowDownload),
+          approval_status: params.approvalStatus,
+          rejection_reason: "",
+          storage_bucket: "schoolflow-learn-files",
+          storage_path: intent.storage_path,
+          original_filename: intent.original_filename,
+          mime_type: "application/pdf",
+          file_size_bytes: params.actualFileSizeBytes,
+          uploaded_by: intent.uploaded_by,
+          approved_by: params.approvedBy || null,
+          approved_at: params.approvedAt || null,
+        };
+        state.resources.push(row);
+        for (const cid of intent.class_ids || []) {
+          state.classLinks.push({ resource_id: row.id, school_id: row.school_id, class_id: cid });
+        }
+        intent.status = "finalized";
+        return { ...row, class_ids: intent.class_ids || [] };
+      },
+      async updateResourceReview(schoolId, resourceId, decision, reason, actorUserId) {
+        const row = state.resources.find((r) => r.id === resourceId && r.school_id === schoolId);
+        row.approval_status = decision;
+        row.rejection_reason = decision === "rejected" ? reason : "";
+        if (decision === "approved") row.approved_by = actorUserId;
+        return row;
+      },
+      async deleteResource(schoolId, resourceId) {
+        state.resources = state.resources.filter((r) => !(r.id === resourceId && r.school_id === schoolId));
+        return true;
+      },
+      async createResourceLink(schoolId, src, tgt, linkType) {
+        const link = { id: `link-${state.resourceLinks.length + 1}`, school_id: schoolId, source_resource_id: src, target_resource_id: tgt, link_type: linkType };
+        state.resourceLinks.push(link);
+        return link;
+      },
+      async deleteResourceLink(schoolId, linkId) {
+        state.resourceLinks = state.resourceLinks.filter((l) => !(l.id === linkId && l.school_id === schoolId));
+        return true;
+      },
+      async createSignedUploadUrl(_bucket, objectPath) {
+        return { signedUrl: `https://storage.test/upload/${objectPath}`, token: "tok", path: objectPath };
+      },
+      async verifyUploadedObject(_bucket, objectPath) {
+        const obj = state.storageObjects.get(objectPath);
+        return obj ? { exists: true, ...obj } : { exists: false };
+      },
+      async createSignedReadUrl(_bucket, objectPath, { downloadName } = {}) {
+        return `https://storage.test/read/${objectPath}${downloadName ? `?download=${downloadName}` : ""}`;
+      },
+      async deleteStorageObject(_bucket, objectPath) {
+        state.storageObjects.delete(objectPath);
+      },
+    };
+  }
+
+  async function callLearn(auth, { method = "GET", url = "/api/learn?view=bootstrap", body, isPlatformOwner = false } = {}) {
+    const res = makeRes();
+    await handleLearnRequest(makeReq({ method, url, body }), res, {
+      authenticate: async () => auth,
+      createStore: () => makeLearnStore(),
+      isPlatformOwner: () => isPlatformOwner,
+      enforceRateLimit: () => ({ remaining: 99 }),
+    });
+    return res.out;
+  }
+
+  const adminA = { userId: "u-admin-a", email: "admin@school-a.test", portal: "staff", role: "admin", schoolId: SCHOOL_A };
+  const headA = { userId: "u-head-a", email: "head@school-a.test", portal: "staff", role: "head_teacher", schoolId: SCHOOL_A };
+  const teacherA = { userId: "u-teacher-a", email: "teacher@school-a.test", portal: "staff", role: "teacher", schoolId: SCHOOL_A };
+  const studentAJs1 = { userId: "u-stu-multi", email: "student@fictional.test", portal: "student", role: "student", schoolId: SCHOOL_A, studentId: "stu-a-js1", classId: CLS_A_JS1 };
+  const studentASs2 = { userId: "u-stu-ss2", email: "ss2@fictional.test", portal: "student", role: "student", schoolId: SCHOOL_A, studentId: "stu-a-ss2", classId: CLS_A_SS2 };
+  const parentA = { userId: "u-parent-a", email: "parent@school-a.test", portal: "parent", role: "parent", schoolId: SCHOOL_A, studentIds: ["stu-a-js1"] };
+  const adminB = { userId: "u-admin-b", email: "admin@school-b.test", portal: "staff", role: "admin", schoolId: SCHOOL_B };
+  const studentMultiInB = { userId: "u-stu-multi", email: "student@fictional.test", portal: "student", role: "student", schoolId: SCHOOL_B, studentId: "stu-b-js1", classId: CLS_B_JS1 };
+
+  // 1. Entitlement enforcement: School B has Learn inactive -> bootstrap shows entitled:false, mutations blocked with 403
+  const bBoot = await callLearn(adminB);
+  assert.equal(bBoot.statusCode, 200);
+  assert.equal(bBoot.json.entitled, false);
+  const bBlockedUpload = await callLearn(adminB, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_B_EBOOKS, filename: "book.pdf", mimeType: "application/pdf", fileSizeBytes: 5000, audienceScope: "all_students" },
+  });
+  assert.equal(bBlockedUpload.statusCode, 403);
+  assert.equal(bBlockedUpload.json.code, "LEARN_ENTITLEMENT_REQUIRED");
+
+  // 2. File validation & failed storage upload creates NO DB row
+  const badExe = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_A_EBOOKS, filename: "malware.exe", mimeType: "application/octet-stream", fileSizeBytes: 5000, audienceScope: "all_students" },
+  });
+  assert.equal(badExe.statusCode, 400);
+
+  const intentAdmin = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_A_EBOOKS, filename: "JS1 Maths Textbook.pdf", mimeType: "application/pdf", fileSizeBytes: 120000, audienceScope: "specific_classes", classIds: [CLS_A_JS1] },
+  });
+  assert.equal(intentAdmin.statusCode, 200);
+  // Attempting finalize BEFORE file actually reaches private Storage must fail with 400 and insert 0 rows!
+  const missingFileFinalize = await callLearn(adminA, {
+    method: "POST",
+    body: {
+      action: "finalize_upload",
+      resourceId: intentAdmin.json.resourceId,
+      storagePath: intentAdmin.json.storagePath,
+      collectionId: COL_A_EBOOKS,
+      filename: "JS1 Maths Textbook.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 120000,
+      title: "JS 1 Mathematics Core",
+      educationLevel: "junior_secondary",
+      subjectName: "Mathematics",
+      audienceScope: "specific_classes",
+      classIds: [CLS_A_JS1],
+      visibleToParents: true,
+      allowDownload: true,
+    },
+  });
+  assert.equal(missingFileFinalize.statusCode, 400);
+  assert.equal(state.resources.length, 0);
+  assert.equal(state.uploadIntents.get(intentAdmin.json.resourceId).status, "cancelled");
+
+  // Server-side %PDF- signature check rejects spoofed non-PDF bytes, deletes Storage object, and releases intent
+  const spoofIntent = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_A_EBOOKS, filename: "spoof.pdf", mimeType: "application/pdf", fileSizeBytes: 50000, audienceScope: "specific_classes", classIds: [CLS_A_JS1] },
+  });
+  assert.equal(spoofIntent.statusCode, 200);
+  state.storageObjects.set(spoofIntent.json.storagePath, { size: 50000, mimeType: "application/pdf", isValidPdfSignature: false });
+  const spoofFinalize = await callLearn(adminA, {
+    method: "POST",
+    body: {
+      action: "finalize_upload",
+      resourceId: spoofIntent.json.resourceId,
+      storagePath: spoofIntent.json.storagePath,
+      collectionId: COL_A_EBOOKS,
+      filename: "spoof.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 50000,
+      title: "Spoofed Document",
+      educationLevel: "junior_secondary",
+      audienceScope: "specific_classes",
+      classIds: [CLS_A_JS1],
+    },
+  });
+  assert.equal(spoofFinalize.statusCode, 400);
+  assert.equal(spoofFinalize.json.code, "LEARN_INVALID_FILE");
+  assert.equal(state.storageObjects.has(spoofIntent.json.storagePath), false, "Spoofed file must be deleted from private Storage");
+  assert.equal(state.uploadIntents.get(spoofIntent.json.resourceId).status, "cancelled");
+
+  // Now simulate fresh valid upload intent, valid PDF storage PUT, and atomic finalization
+  const validAdminIntent = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_A_EBOOKS, filename: "JS1 Maths Textbook.pdf", mimeType: "application/pdf", fileSizeBytes: 120000, audienceScope: "specific_classes", classIds: [CLS_A_JS1] },
+  });
+  assert.equal(validAdminIntent.statusCode, 200);
+  state.storageObjects.set(validAdminIntent.json.storagePath, { size: 120000, mimeType: "application/pdf", isValidPdfSignature: true });
+  const okAdminFinalize = await callLearn(adminA, {
+    method: "POST",
+    body: {
+      action: "finalize_upload",
+      resourceId: validAdminIntent.json.resourceId,
+      storagePath: validAdminIntent.json.storagePath,
+      collectionId: COL_A_EBOOKS,
+      filename: "JS1 Maths Textbook.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 120000,
+      title: "JS 1 Mathematics Core",
+      educationLevel: "junior_secondary",
+      subjectName: "Mathematics",
+      audienceScope: "specific_classes",
+      classIds: [CLS_A_JS1],
+      visibleToParents: true,
+      allowDownload: true,
+    },
+  });
+  assert.equal(okAdminFinalize.statusCode, 200);
+  assert.equal(okAdminFinalize.json.approvalStatus, "approved");
+  assert.equal(state.uploadIntents.get(validAdminIntent.json.resourceId).status, "finalized");
+  const js1BookId = okAdminFinalize.json.resource.id;
+
+  // 3. Teacher upload scoping: blocked on unassigned SS 2, blocked on all_students, allowed on assigned JS 1 -> pending_review
+  const teacherBlockedClass = await callLearn(teacherA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_A_PQ, filename: "ss2.pdf", mimeType: "application/pdf", fileSizeBytes: 50000, audienceScope: "specific_classes", classIds: [CLS_A_SS2] },
+  });
+  assert.equal(teacherBlockedClass.statusCode, 403);
+
+  const teacherBlockedAll = await callLearn(teacherA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_A_PQ, filename: "all.pdf", mimeType: "application/pdf", fileSizeBytes: 50000, audienceScope: "all_students" },
+  });
+  assert.equal(teacherBlockedAll.statusCode, 403);
+
+  // Teacher uploads JS 1 Past Question Paper -> enters pending_review
+  const pqIntent = await callLearn(teacherA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_A_PQ, filename: "JS1 Maths 2025 Term 1.pdf", mimeType: "application/pdf", fileSizeBytes: 85000, audienceScope: "specific_classes", classIds: [CLS_A_JS1] },
+  });
+  assert.equal(pqIntent.statusCode, 200);
+  state.storageObjects.set(pqIntent.json.storagePath, { size: 85000, mimeType: "application/pdf", isValidPdfSignature: true });
+  const pqFinal = await callLearn(teacherA, {
+    method: "POST",
+    body: {
+      action: "finalize_upload",
+      resourceId: pqIntent.json.resourceId,
+      storagePath: pqIntent.json.storagePath,
+      collectionId: COL_A_PQ,
+      filename: "JS1 Maths 2025 Term 1.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 85000,
+      title: "JS 1 Mathematics First Term 2025 Paper",
+      resourceType: "past_question",
+      documentRole: "question_paper",
+      educationLevel: "junior_secondary",
+      subjectName: "Mathematics",
+      academicYear: "2025",
+      termLabel: "First Term",
+      examType: "School Term Exam",
+      audienceScope: "specific_classes",
+      classIds: [CLS_A_JS1],
+      visibleToParents: false,
+    },
+  });
+  assert.equal(pqFinal.statusCode, 200);
+  assert.equal(pqFinal.json.approvalStatus, "pending_review");
+  const pqPaperId = pqFinal.json.resource.id;
+
+  // Student in JS 1 CANNOT see pending_review paper yet
+  const stuBeforeApprove = await callLearn(studentAJs1);
+  assert.deepEqual(stuBeforeApprove.json.resources.map((r) => r.id), [js1BookId]);
+
+  // Head Teacher approves teacher submission & uploads + links a Marking Scheme
+  const approveRes = await callLearn(headA, {
+    method: "POST",
+    body: { action: "review_resource", resourceId: pqPaperId, decision: "approved" },
+  });
+  assert.equal(approveRes.statusCode, 200);
+
+  const msIntent = await callLearn(headA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_A_PQ, filename: "JS1 Maths 2025 Marking Scheme.pdf", mimeType: "application/pdf", fileSizeBytes: 60000, audienceScope: "specific_classes", classIds: [CLS_A_JS1] },
+  });
+  state.storageObjects.set(msIntent.json.storagePath, { size: 60000, mimeType: "application/pdf", isValidPdfSignature: true });
+  const msFinal = await callLearn(headA, {
+    method: "POST",
+    body: {
+      action: "finalize_upload",
+      resourceId: msIntent.json.resourceId,
+      storagePath: msIntent.json.storagePath,
+      collectionId: COL_A_PQ,
+      filename: "JS1 Maths 2025 Marking Scheme.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 60000,
+      title: "JS 1 Mathematics 2025 Marking Scheme",
+      resourceType: "marking_scheme",
+      documentRole: "marking_scheme",
+      educationLevel: "junior_secondary",
+      subjectName: "Mathematics",
+      academicYear: "2025",
+      audienceScope: "specific_classes",
+      classIds: [CLS_A_JS1],
+      linkedResourceId: pqPaperId,
+      linkType: "marking_scheme",
+    },
+  });
+  assert.equal(msFinal.statusCode, 200);
+  const msId = msFinal.json.resource.id;
+
+  // Admin uploads a teachers_only memo (students and parents must NEVER see it)
+  const memoIntent = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_A_EBOOKS, filename: "Teachers Guide.pdf", mimeType: "application/pdf", fileSizeBytes: 40000, audienceScope: "teachers_only" },
+  });
+  state.storageObjects.set(memoIntent.json.storagePath, { size: 40000, mimeType: "application/pdf", isValidPdfSignature: true });
+  const memoFinal = await callLearn(adminA, {
+    method: "POST",
+    body: {
+      action: "finalize_upload",
+      resourceId: memoIntent.json.resourceId,
+      storagePath: memoIntent.json.storagePath,
+      collectionId: COL_A_EBOOKS,
+      filename: "Teachers Guide.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 40000,
+      title: "Internal Teachers Marking Guide",
+      educationLevel: "junior_secondary",
+      audienceScope: "teachers_only",
+      visibleToParents: true, // server must strip visibleToParents on teachers_only!
+    },
+  });
+  assert.equal(memoFinal.statusCode, 200);
+  assert.equal(memoFinal.json.resource.visible_to_parents, false);
+  const memoId = memoFinal.json.resource.id;
+
+  // 4. Student class-level access & Past Questions linking & download policy enforcement
+  const stuJs1Boot = await callLearn(studentAJs1);
+  assert.equal(stuJs1Boot.statusCode, 200);
+  const stuJs1Ids = stuJs1Boot.json.resources.map((r) => r.id);
+  assert.ok(stuJs1Ids.includes(js1BookId));
+  assert.ok(stuJs1Ids.includes(pqPaperId));
+  assert.ok(stuJs1Ids.includes(msId));
+  assert.ok(!stuJs1Ids.includes(memoId), "Student must never see teachers_only resource");
+
+  // Linked Marking Scheme appears on Question Paper
+  const pqFromStu = stuJs1Boot.json.resources.find((r) => r.id === pqPaperId);
+  assert.equal(pqFromStu.linked_resources.length, 1);
+  assert.equal(pqFromStu.linked_resources[0].resource_id, msId);
+
+  // SS 2 student CANNOT see JS 1 specific books or request signed read URL for them
+  const stuSs2Boot = await callLearn(studentASs2);
+  assert.equal(stuSs2Boot.json.resources.length, 0);
+  const stuSs2ReadBlocked = await callLearn(studentASs2, {
+    method: "POST",
+    body: { action: "read_url", resourceId: js1BookId },
+  });
+  assert.equal(stuSs2ReadBlocked.statusCode, 403);
+
+  // Student CAN read in-app (read_url download:false) but CANNOT download when allow_student_downloads=false
+  const stuReadOk = await callLearn(studentAJs1, {
+    method: "POST",
+    body: { action: "read_url", resourceId: js1BookId, download: false },
+  });
+  assert.equal(stuReadOk.statusCode, 200);
+  assert.equal(stuReadOk.json.canDownload, false);
+  const stuDownloadBlocked = await callLearn(studentAJs1, {
+    method: "POST",
+    body: { action: "read_url", resourceId: js1BookId, download: true },
+  });
+  assert.equal(stuDownloadBlocked.statusCode, 403);
+
+  // 5. Cross-school tenant isolation: Activate School B, ensure Admin B still cannot access School A's resource
+  const activateB = await callLearn(adminB, {
+    method: "POST",
+    body: { action: "set_entitlement", schoolId: SCHOOL_B, status: "active" },
+    isPlatformOwner: true,
+  });
+  assert.equal(activateB.statusCode, 200);
+  const crossTenantRead = await callLearn(adminB, {
+    method: "POST",
+    body: { action: "read_url", resourceId: js1BookId },
+  });
+  assert.equal(crossTenantRead.statusCode, 404);
+
+  // 6. Parent visibility boundaries: disabled by default, then when enabled only shows visible_to_parents=true for linked child's class
+  const parentDisabled = await callLearn(parentA);
+  assert.equal(parentDisabled.statusCode, 200);
+  assert.equal(parentDisabled.json.parentAccessEnabled, false);
+  assert.equal(parentDisabled.json.resources.length, 0);
+  const parentReadBlocked = await callLearn(parentA, {
+    method: "POST",
+    body: { action: "read_url", resourceId: js1BookId },
+  });
+  assert.equal(parentReadBlocked.statusCode, 403);
+
+  // Admin enables allow_parent_access -> Parent sees js1BookId (visible_to_parents=true), NOT pqPaperId (false), NOT teachers_only memoId
+  await callLearn(adminA, {
+    method: "POST",
+    body: { action: "update_settings", allowParentAccess: true },
+  });
+  const parentEnabled = await callLearn(parentA);
+  assert.equal(parentEnabled.json.parentAccessEnabled, true);
+  assert.deepEqual(parentEnabled.json.resources.map((r) => r.id), [js1BookId]);
+
+  // 7. Multi-school student switching: deactivate School B again -> same student has active library in School A, locked in School B
+  await callLearn(adminB, {
+    method: "POST",
+    body: { action: "set_entitlement", schoolId: SCHOOL_B, status: "inactive" },
+    isPlatformOwner: true,
+  });
+  const multiInA = await callLearn(studentAJs1);
+  const multiInB = await callLearn(studentMultiInB);
+  assert.equal(multiInA.json.entitled, true);
+  assert.equal(multiInB.json.entitled, false);
+  assert.equal(multiInB.json.resources.length, 0);
+});
+
+test("SchoolFlow Learn: SQL migrations, Storage RLS, Standard billing isolation, and portal wiring contracts", () => {
+  const schemaSql = fs.readFileSync(
+    path.resolve("supabase/migrations/20261224130000_schoolflow_learn_entitlements_and_schema.sql"),
+    "utf8"
+  );
+  assert.match(schemaSql, /create table if not exists public\.school_learn_entitlements/i);
+  assert.match(schemaSql, /create table if not exists public\.learn_collections/i);
+  assert.match(schemaSql, /create table if not exists public\.learn_upload_intents/i);
+  assert.match(schemaSql, /create table if not exists public\.learn_resources/i);
+  assert.match(schemaSql, /create table if not exists public\.learn_resource_classes/i);
+  assert.match(schemaSql, /create table if not exists public\.learn_resource_links/i);
+  assert.match(schemaSql, /as restrictive/i);
+  assert.match(schemaSql, /private\.schoolflow_has_school_role/i);
+  assert.match(schemaSql, /private\.schoolflow_learn_access_allowed/i);
+  assert.match(schemaSql, /private\.schoolflow_learn_upload_intent_authorized/i);
+  assert.match(schemaSql, /schoolflow_reserve_learn_upload_intent/i);
+  assert.match(schemaSql, /schoolflow_finalize_learn_upload/i);
+  assert.match(schemaSql, /schoolflow_release_learn_upload_intent/i);
+  assert.match(schemaSql, /schoolflow_seed_default_learn_collections/i);
+  assert.match(schemaSql, /schoolflow_review_learn_resource/i);
+  assert.match(schemaSql, /notify pgrst, 'reload schema'/i);
+  // Ensure no invalid PostgreSQL schema-qualified SQL grammar keywords exist
+  assert.doesNotMatch(schemaSql, /pg_catalog\.(coalesce|least|greatest)\s*\(/i);
+  // Direct client INSERT on learn_resources must remain omitted
+  assert.doesNotMatch(schemaSql, /create policy "learn_resources_insert_teacher"/i);
+
+  const storageSql = fs.readFileSync(
+    path.resolve("supabase/migrations/20261224130500_schoolflow_learn_storage_bucket.sql"),
+    "utf8"
+  );
+  assert.match(storageSql, /'schoolflow-learn-files'/);
+  assert.match(storageSql, /public = false/i);
+  assert.match(storageSql, /26214400/);
+  assert.match(storageSql, /application\/pdf/);
+  assert.match(storageSql, /private\.schoolflow_learn_upload_intent_authorized/i);
+  assert.doesNotMatch(storageSql, /pg_catalog\.(coalesce|least|greatest)\s*\(/i);
+
+  // Confirm Standard billing plans (₦10,000/mo, ₦70,000/yr) remain completely untouched
+  const billingJs = fs.readFileSync(path.resolve("api/_lib/billing.js"), "utf8");
+  assert.ok(billingJs.includes("priceNgn: 10000"));
+  assert.ok(billingJs.includes("priceNgn: 70000"));
+
+  // Confirm Staff, Student, and Parent portals + build + routing are wired
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('data-tab="learn"'));
+  assert.ok(portalHtml.includes('id="learnLibraryRoot"'));
+
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  assert.ok(parentHtml.includes('id="parentLearnNavBtn"'));
+  assert.ok(parentHtml.includes('id="parentLearnRoot"'));
+
+  const studentHtml = fs.readFileSync(path.resolve("student.html"), "utf8");
+  assert.ok(studentHtml.includes('id="studentSchoolSwitcher"'));
+  assert.ok(studentHtml.includes('id="studentLearnRoot"'));
+
+  const learnUi = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  const readerUi = fs.readFileSync(path.resolve("src/learn-pdf-reader.jsx"), "utf8");
+  assert.ok(readerUi.includes("/assets/pdf.worker.min.mjs"));
+  assert.doesNotMatch(learnUi, /SUPABASE_SERVICE_ROLE_KEY/);
+  assert.doesNotMatch(readerUi, /SUPABASE_SERVICE_ROLE_KEY/);
+});
+
 
 

@@ -81,6 +81,7 @@ import {
  buildAttendanceAlerts,
  buildAcademicUpdates,
 } from "./parent-family-utils.js";
+import { mountSchoolFlowLearn } from "./learn-library.jsx";
 
 installMapsQuotaDefense();
 initPhotoShowcases();
@@ -140,7 +141,44 @@ $('newPassword')?.addEventListener('input',()=>{
  if(fill)fill.style.width=pct+'%';
  if(lbl)lbl.textContent=text;
 });
-const PARENT_TAB_LABELS={overview:'Dashboard',children:'My Children',attendance:'Attendance',results:'Academic Results',academics:'Timetable & Homework',fees:'School Fees & Receipts',announcements:'Announcements',messages:'Teacher Messages',meetings:'School Meetings',campus:'School Information'};
+const PARENT_TAB_LABELS={overview:'Dashboard',children:'My Children',attendance:'Attendance',results:'Academic Results',academics:'Timetable & Homework',learn:'SchoolFlow Learn',fees:'School Fees & Receipts',announcements:'Announcements',messages:'Teacher Messages',meetings:'School Meetings',campus:'School Information'};
+let unmountParentLearn=null,parentLearnMountedSchoolId='';
+async function syncParentLearnAvailability(){
+ const navBtn=$('parentLearnNavBtn');
+ if(!navBtn||!schoolId){navBtn?.classList.add('hidden');return;}
+ try{
+  const token=await getSessionAccessToken();
+  if(!token){navBtn.classList.add('hidden');return;}
+  const res=await fetch('/api/learn?view=entitlement',{
+   headers:{Authorization:'Bearer '+token,Accept:'application/json','X-SchoolFlow-Portal':'parent','X-SchoolFlow-School-Id':schoolId}
+  });
+  const json=await res.json().catch(()=>({}));
+  const visible=Boolean(res.ok&&json?.entitled&&json?.parentAccessEnabled);
+  navBtn.classList.toggle('hidden',!visible);
+  if(!visible&&typeof unmountParentLearn==='function'){
+   unmountParentLearn();
+   unmountParentLearn=null;
+   parentLearnMountedSchoolId='';
+  }
+ }catch(_e){
+  navBtn.classList.add('hidden');
+ }
+}
+function mountParentLearnLibrary(){
+ const root=$('parentLearnRoot');
+ if(!root||!schoolId)return;
+ if(parentLearnMountedSchoolId!==schoolId&&typeof unmountParentLearn==='function'){
+  unmountParentLearn();
+  unmountParentLearn=null;
+ }
+ parentLearnMountedSchoolId=schoolId;
+ unmountParentLearn=mountSchoolFlowLearn(root,{
+  portalMode:'parent',
+  getAccessToken:getSessionAccessToken,
+  getSchoolId:()=>schoolId||'',
+  onNotify:(text,type)=>showToast(text,{type:type||'info'}),
+ });
+}
 const parentMobileMq=window.matchMedia('(max-width: 900px)');
 const isParentMobile=()=>parentMobileMq.matches;
 function closeParentMobileSidebar(){
@@ -181,9 +219,10 @@ function setParentTab(tab){
  closeParentMobileSidebar();
  document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x.dataset.tab===targetTab));
  document.querySelectorAll('[data-mobile-tab]').forEach(x=>x.classList.toggle('active',x.dataset.mobileTab===targetTab));
- ['overview','children','results','attendance','academics','fees','announcements','messages','meetings','campus'].forEach(id=>$(id)?.classList.toggle('hidden',id!==targetTab));
+ ['overview','children','results','attendance','academics','learn','fees','announcements','messages','meetings','campus'].forEach(id=>$(id)?.classList.toggle('hidden',id!==targetTab));
  const crumb=$('parentActiveCrumb');
  if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=PARENT_TAB_LABELS[targetTab]||'Parent Portal';}
+ if(targetTab==='learn'){mountParentLearnLibrary();}
  if(targetTab==='meetings'){prepareParentBookForm();loadParentMeetings().catch(e=>message(e.message||'Could not load meetings.','error'));}
  if(targetTab==='announcements'){loadParentAnnouncements().then(()=>render()).catch(()=>{});}
  if(targetTab==='campus'){renderParentSchoolInfo();initParentCampusMap();}
@@ -449,6 +488,7 @@ async function load(){
  const activeGuardianRows=(g.data||[]).filter(x=>x.school_id===schoolId);
  const activeSchoolName=parentSchools.find(s=>s.school_id===schoolId)?.school_name||'';
  showApp(true);
+ syncParentLearnAvailability().catch(()=>{});
  applySchoolBrandLogo({logoDataUrl:'',schoolName:activeSchoolName,defaultName:'SchoolFlow',updateBrandName:Boolean(activeSchoolName)});
  getSessionAccessToken().then(token=>fetchSchoolBrandLogo({token,schoolId})).then(logoDataUrl=>{
   if(schoolId)applySchoolBrandLogo({logoDataUrl,schoolName:activeSchoolName,defaultName:'SchoolFlow',updateBrandName:Boolean(activeSchoolName)});

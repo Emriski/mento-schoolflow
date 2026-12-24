@@ -16,6 +16,7 @@ import {
   handleRegisterStudentRequest,
 } from "./_lib/admission-numbers.js";
 import { handleAttendanceAlertsRequest } from "./_lib/attendance-alerts.js";
+import { handleLearnRequest } from "./_lib/learn.js";
 import { handleAcademicAiToolRequest, sendJson } from "./_lib/gemini.js";
 
 export default async function handler(req, res) {
@@ -40,6 +41,7 @@ export default async function handler(req, res) {
   if (route === "admission-numbers-config") return handleAdmissionNumberConfigRequest(req, res);
   if (route === "admissions-register-student") return handleRegisterStudentRequest(req, res);
   if (route === "attendance-absent-alerts") return handleAttendanceAlertsRequest(req, res);
+  if (route === "learn") return handleLearnRequest(req, res);
   if (route === "ai-academic") return handleAcademicAiToolRequest(req, res);
   return sendJson(res, 404, { error: "Roadmap API route not found." });
 }

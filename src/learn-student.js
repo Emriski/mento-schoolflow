@@ -9,12 +9,22 @@ const SUPABASE_ANON_KEY =
   typeof __SCHOOLFLOW_SUPABASE_ANON_KEY__ !== "undefined" ? __SCHOOLFLOW_SUPABASE_ANON_KEY__ : "";
 const READ_ONLY_PREVIEW =
   typeof __SCHOOLFLOW_READ_ONLY_PREVIEW__ !== "undefined" && __SCHOOLFLOW_READ_ONLY_PREVIEW__;
+const requestedPortal = new URLSearchParams(window.location.search).get("portal");
+const portalMode = ["staff", "parent"].includes(String(requestedPortal || "").toLowerCase())
+  ? String(requestedPortal).toLowerCase()
+  : "student";
+const portalStorageKey =
+  portalMode === "student"
+    ? "schoolflow-student-auth-token"
+    : portalMode === "parent"
+      ? "schoolflow-parent-auth-token"
+      : "";
 
 const db =
   SUPABASE_URL && SUPABASE_ANON_KEY
     ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
         ...schoolFlowSupabaseClientOptions(SUPABASE_URL),
-        auth: { storageKey: "schoolflow-student-auth-token" },
+        ...(portalStorageKey ? { auth: { storageKey: portalStorageKey } } : {}),
       })
     : null;
 
@@ -51,6 +61,22 @@ function showWorkspace(signedIn) {
   $("studentAppView")?.classList.toggle("hidden", !signedIn);
   $("studentSignOutBtn")?.classList.toggle("hidden", !signedIn);
   $("studentUserBadge")?.classList.toggle("hidden", !signedIn);
+  if (portalMode !== "student") {
+    $("studentLoginForm")?.classList.add("hidden");
+    $("studentResetBtn")?.classList.add("hidden");
+    const message = $("studentAuthMessage");
+    if (message) {
+      message.classList.remove("hidden");
+      message.textContent =
+        portalMode === "staff"
+          ? "Open SchoolFlow Learn from your signed-in staff workspace. If you are not signed in, return to the Staff Portal first."
+          : "Open SchoolFlow Learn from your signed-in parent workspace. If you are not signed in, return to the Parent Portal first.";
+    }
+    const links = document.querySelector(".sf-student-portal-links");
+    if (links) links.innerHTML = portalMode === "staff"
+      ? '<a href="/portal.html">Return to Staff Portal</a>'
+      : '<a href="/parent.html">Return to Parent Portal</a>';
+  }
   if (!signedIn) {
     $("studentSchoolSwitcher")?.classList.add("hidden");
     if (typeof unmountLearn === "function") {
@@ -87,7 +113,7 @@ function mountLearnForActiveSchool() {
     unmountLearn = null;
   }
   unmountLearn = mountSchoolFlowLearn(rootEl, {
-    portalMode: "student",
+    portalMode,
     getAccessToken,
     getSchoolId: () => activeSchoolId,
     onNotify: (msg, type) => showToast(msg, { type: type || "info" }),
@@ -102,7 +128,91 @@ function mountLearnForActiveSchool() {
   });
 }
 
+async function loadNonStudentWorkspace() {
+  setBanner("");
+  if (!db) {
+    showWorkspace(false);
+    setBanner("This SchoolFlow environment is not configured for portal access.", "error");
+    return;
+  }
+  const { data: { session } } = await db.auth.getSession();
+  currentUser = session?.user || null;
+  if (!currentUser) {
+    showWorkspace(false);
+    return;
+  }
+
+  let memberships = [];
+  if (portalMode === "staff") {
+    const { data: rows } = await db.rpc("schoolflow_my_school_memberships").catch(() => ({ data: [] }));
+    memberships = Array.isArray(rows)
+      ? rows.filter((row) => ["admin", "head_teacher", "teacher"].includes(String(row?.role_key || "").toLowerCase()))
+      : [];
+    if (!memberships.length) {
+      const { data: profile } = await db
+        .from("profiles")
+        .select("school_id,role,full_name")
+        .eq("id", currentUser.id)
+        .maybeSingle();
+      if (profile?.school_id && ["admin", "head_teacher", "teacher"].includes(String(profile.role || "").toLowerCase())) {
+        memberships = [{ school_id: profile.school_id, school_name: "School Workspace", role_key: profile.role }];
+      }
+    }
+  } else {
+    const { data: links } = await db
+      .from("student_guardians")
+      .select("school_id,student_id")
+      .eq("guardian_user_id", currentUser.id);
+    const uniqueSchoolIds = [...new Set((Array.isArray(links) ? links : []).map((row) => row.school_id).filter(Boolean))];
+    memberships = uniqueSchoolIds.map((school_id) => ({
+      school_id,
+      school_name: "School Workspace",
+      role_key: "parent",
+    }));
+  }
+
+  if (!memberships.length) {
+    showWorkspace(false);
+    setBanner(
+      portalMode === "staff"
+        ? "This account is not linked to an active SchoolFlow staff workspace."
+        : "This account is not linked to a parent account in a SchoolFlow school.",
+      "error"
+    );
+    return;
+  }
+
+  studentMemberships = memberships;
+  try {
+    const { data: activeId } = await db.rpc("schoolflow_my_school_id");
+    if (activeId && studentMemberships.some((m) => m.school_id === activeId)) activeSchoolId = activeId;
+  } catch {
+    // Use the first verified workspace if no active-school helper is available.
+  }
+  if (!activeSchoolId || !studentMemberships.some((m) => m.school_id === activeSchoolId)) {
+    activeSchoolId = studentMemberships[0].school_id;
+  }
+
+  if ($("studentSchoolBrandName")) {
+    $("studentSchoolBrandName").textContent = "SchoolFlow Learn";
+  }
+  if ($("studentUserName")) {
+    $("studentUserName").textContent =
+      currentUser.user_metadata?.full_name || currentUser.email || (portalMode === "staff" ? "Staff" : "Parent");
+  }
+  if ($("studentUserClass")) {
+    $("studentUserClass").textContent = portalMode === "staff" ? "Staff Library" : "Parent Reading Library";
+  }
+  renderSchoolSwitcher();
+  showWorkspace(true);
+  mountLearnForActiveSchool();
+}
+
 async function loadStudentWorkspace() {
+  if (portalMode !== "student") {
+    await loadNonStudentWorkspace();
+    return;
+  }
   setBanner("");
   if (!db) {
     showWorkspace(false);
@@ -177,7 +287,9 @@ $("studentSchoolSwitcher")?.addEventListener("change", async (e) => {
   const nextSchoolId = String(e.target.value || "").trim();
   if (!nextSchoolId || nextSchoolId === activeSchoolId) return;
   try {
-    await db.rpc("schoolflow_set_active_school", { p_school_id: nextSchoolId }).catch(() => {});
+    if (portalMode !== "parent") {
+      await db.rpc("schoolflow_set_active_school", { p_school_id: nextSchoolId }).catch(() => {});
+    }
     activeSchoolId = nextSchoolId;
     const match = studentMemberships.find((m) => m.school_id === activeSchoolId);
     if ($("studentSchoolBrandName") && match?.school_name) {

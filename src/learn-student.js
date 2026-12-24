@@ -64,6 +64,12 @@ function showWorkspace(signedIn) {
   if (portalMode !== "student") {
     $("studentLoginForm")?.classList.add("hidden");
     $("studentResetBtn")?.classList.add("hidden");
+    const kicker = document.querySelector(".sf-learn-kicker");
+    const heading = document.querySelector("#studentAuthView h1");
+    const brandLabel = document.querySelector(".sf-student-brand small");
+    if (kicker) kicker.textContent = portalMode === "staff" ? "Staff Portal" : "Parent Portal";
+    if (heading) heading.textContent = "Continue to SchoolFlow Learn";
+    if (brandLabel) brandLabel.textContent = portalMode === "staff" ? "Staff Portal" : "Parent Portal";
     const message = $("studentAuthMessage");
     if (message) {
       message.classList.remove("hidden");

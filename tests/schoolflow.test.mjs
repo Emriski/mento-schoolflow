@@ -6413,9 +6413,9 @@ test("SchoolFlow Learn: SQL migrations, Storage RLS, Standard billing isolation,
   // Failed finalize paths must therefore be released by the API after the RPC.
   const finalizeSql = schemaSql.split("create or replace function public.schoolflow_finalize_learn_upload")[1]
     ?.split("$function$;")[0] || "";
-  assert.doesNotMatch(finalizeSql, /update public\\.learn_upload_intents\\s+set status = '(?:expired|cancelled)'\\s+where id = v_intent\\.id/i);
+  assert.doesNotMatch(finalizeSql, /update public\.learn_upload_intents\s+set status = '(?:expired|cancelled)'\s+where id = v_intent\.id/i);
   const learnApi = fs.readFileSync(path.resolve("api/_lib/learn.js"), "utf8");
-  assert.match(learnApi, /catch \\(err\\) \\{[\\s\\S]{0,500}releaseUploadIntent\\([\\s\\S]{0,180}resourceId/i);
+  assert.match(learnApi, /catch \(err\) \{[\s\S]{0,500}releaseUploadIntent\([\s\S]{0,180}resourceId/i);
   assert.match(schemaSql, /schoolflow_seed_default_learn_collections/i);
   assert.match(schemaSql, /schoolflow_review_learn_resource/i);
   assert.match(schemaSql, /notify pgrst, 'reload schema'/i);

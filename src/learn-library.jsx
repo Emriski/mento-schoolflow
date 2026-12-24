@@ -277,6 +277,7 @@ function SchoolFlowLearnApp({
     termFilter,
     examTypeFilter,
     searchQuery,
+    data?.currentUserId,
   ]);
 
   const collectionCounts = useMemo(() => {

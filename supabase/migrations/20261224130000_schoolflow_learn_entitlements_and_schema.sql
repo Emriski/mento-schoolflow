@@ -1233,14 +1233,15 @@ begin
     raise exception 'LEARN_INTENT_INVALID: No pending upload authorization found for this file.';
   end if;
 
+  -- Do not update the intent and then raise: PostgreSQL rolls back all
+  -- changes in this function when an exception escapes. The API releases the
+  -- reservation through schoolflow_release_learn_upload_intent after this RPC fails.
   if v_intent.expires_at <= v_now then
-    update public.learn_upload_intents set status = 'expired' where id = v_intent.id;
     raise exception 'LEARN_INTENT_EXPIRED: Upload authorization expired before completion.';
   end if;
 
   v_effective_max := least(v_ent.max_file_size_bytes, 26214400::bigint);
   if p_actual_file_size_bytes is null or p_actual_file_size_bytes <= 0 or p_actual_file_size_bytes > v_effective_max then
-    update public.learn_upload_intents set status = 'cancelled' where id = v_intent.id;
     raise exception 'LEARN_INVALID_FILE: Uploaded PDF exceeds maximum allowed size.';
   end if;
 
@@ -1267,7 +1268,7 @@ begin
     and i.expires_at > v_now;
 
   if (v_committed + v_other_reserved + p_actual_file_size_bytes) > v_ent.storage_quota_bytes then
-    update public.learn_upload_intents set status = 'cancelled' where id = v_intent.id;
+    -- Reservation release is performed by the API after this transaction aborts.
     raise exception 'LEARN_QUOTA_EXCEEDED: Uploaded PDF exceeds your school''s remaining storage quota.';
   end if;
 

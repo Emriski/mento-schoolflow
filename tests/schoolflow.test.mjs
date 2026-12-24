@@ -5305,11 +5305,11 @@ test("SchoolFlow Learn uses a separate student entry and preserves the existing 
 
 test("SchoolFlow Learn migrations enforce separate entitlement, private PDF storage, and RPC privilege boundaries", () => {
   const schema = fs.readFileSync(
-    path.resolve("supabase/migrations/20261224130000_schoolflow_learn_entitlements_and_schema.sql"),
+    path.resolve("supabase/migrations/20261224200309_schoolflow_learn_entitlements_and_schema.sql"),
     "utf8"
   );
   const storage = fs.readFileSync(
-    path.resolve("supabase/migrations/20261224130500_schoolflow_learn_storage_bucket.sql"),
+    path.resolve("supabase/migrations/20261224200311_schoolflow_learn_storage_bucket.sql"),
     "utf8"
   );
   assert.ok(schema.includes("create table if not exists public.school_learn_entitlements"));
@@ -5360,7 +5360,7 @@ test("SchoolFlow Learn teacher access is limited to assigned classes and own upl
 
 test("SchoolFlow Learn access hardening migration revokes anon grants and avoids resource-link RLS recursion", () => {
   const migration = fs.readFileSync(
-    path.resolve("supabase/migrations/20261224223000_schoolflow_learn_access_hardening.sql"),
+    path.resolve("supabase/migrations/20261224202753_schoolflow_learn_access_hardening.sql"),
     "utf8"
   );
   const api = fs.readFileSync(path.resolve("api/_lib/learn.js"), "utf8");
@@ -5383,7 +5383,7 @@ test("SchoolFlow Learn access hardening migration revokes anon grants and avoids
 test("SchoolFlow Learn upload finalization failure releases the reservation and removes the uploaded object", () => {
   const api = fs.readFileSync(path.resolve("api/_lib/learn.js"), "utf8");
   const schema = fs.readFileSync(
-    path.resolve("supabase/migrations/20261224130000_schoolflow_learn_entitlements_and_schema.sql"),
+    path.resolve("supabase/migrations/20261224200309_schoolflow_learn_entitlements_and_schema.sql"),
     "utf8"
   );
   assert.match(api, /catch\s*\(err\)\s*\{[\s\S]{0,500}releaseUploadIntent[\s\S]{0,500}deleteStorageObject/);

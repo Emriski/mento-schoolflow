@@ -763,7 +763,16 @@ export function canUserViewLearnResource(resource, context) {
 
   if (role === "teacher") {
     if (resource.uploaded_by === context.userId) return true;
-    return resource.approval_status === "approved" && resource.audience_scope !== "admin_only";
+    if (resource.approval_status !== "approved") return false;
+    if (resource.audience_scope === "all_students" || resource.audience_scope === "teachers_only") return true;
+    if (resource.audience_scope === "specific_classes") {
+      const resourceClassIds = Array.isArray(resource.class_ids) ? resource.class_ids : [];
+      const assignedClassIds = new Set(
+        Array.isArray(context.teacherAssignedClassIds) ? context.teacherAssignedClassIds : []
+      );
+      return resourceClassIds.some((classId) => assignedClassIds.has(classId));
+    }
+    return false;
   }
 
   if (role === "student") {
@@ -1024,6 +1033,7 @@ export async function handleLearnRequest(req, res, deps = {}) {
         role,
         studentClassId: auth.classId || null,
         parentLinkedClassIds,
+        teacherAssignedClassIds,
         allowParentAccess: entitlement.allow_parent_access,
         allowStudentDownloads: entitlement.allow_student_downloads,
       };
@@ -1059,6 +1069,7 @@ export async function handleLearnRequest(req, res, deps = {}) {
         isPlatformOwner,
         role,
         portal: auth.portal,
+        currentUserId: auth.userId,
         schoolId,
         schoolName: schoolInfo?.name || "Your School",
         studentClassId: auth.classId || null,
@@ -1109,14 +1120,17 @@ export async function handleLearnRequest(req, res, deps = {}) {
         if (!resource || resource.school_id !== schoolId) {
           throw httpError(404, "Resource not found.");
         }
-        const parentLinkedClassIds =
-          role === "parent" ? await store.getParentLinkedClassIds(schoolId, auth.studentIds) : [];
+        const [parentLinkedClassIds, teacherAssignedClassIds] = await Promise.all([
+          role === "parent" ? store.getParentLinkedClassIds(schoolId, auth.studentIds) : Promise.resolve([]),
+          role === "teacher" ? store.getTeacherAssignedClassIds(schoolId, auth.userId) : Promise.resolve([]),
+        ]);
         const visibilityContext = {
           schoolId,
           userId: auth.userId,
           role,
           studentClassId: auth.classId || null,
           parentLinkedClassIds,
+          teacherAssignedClassIds,
           allowParentAccess: entitlement.allow_parent_access,
           allowStudentDownloads: entitlement.allow_student_downloads,
         };
@@ -1588,14 +1602,17 @@ export async function handleLearnRequest(req, res, deps = {}) {
       if (!resource || resource.school_id !== schoolId) {
         throw httpError(404, "Learning resource not found.");
       }
-      const parentLinkedClassIds =
-        role === "parent" ? await store.getParentLinkedClassIds(schoolId, auth.studentIds) : [];
+      const [parentLinkedClassIds, teacherAssignedClassIds] = await Promise.all([
+        role === "parent" ? store.getParentLinkedClassIds(schoolId, auth.studentIds) : Promise.resolve([]),
+        role === "teacher" ? store.getTeacherAssignedClassIds(schoolId, auth.userId) : Promise.resolve([]),
+      ]);
       const visibilityContext = {
         schoolId,
         userId: auth.userId,
         role,
         studentClassId: auth.classId || null,
         parentLinkedClassIds,
+        teacherAssignedClassIds,
         allowParentAccess: entitlement.allow_parent_access,
         allowStudentDownloads: entitlement.allow_student_downloads,
       };

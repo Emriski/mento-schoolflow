@@ -3958,23 +3958,8 @@ $('parentFeeProofsList')?.addEventListener('click',async e=>{
     if(res.status===409)await loadParentFeeProofs();
     throw new Error(j.error||'This transfer proof could not be approved.');
    }
-   // Find existing fee record for this student/year/term so amount_due is preserved
-   const existing=feeRecords.find(r=>r.student_id===proof.student_id&&String(r.academic_year||'').trim()===String(proof.academic_year||'').trim()&&String(r.term||'').trim()===String(proof.term||'').trim());
-   const amountDue=Math.max(Number(existing?.amount_due||0),Number(proof.amount_ngn||0));
-   const {error}=await db.rpc('schoolflow_save_fee_record',{
-    p_student_id:proof.student_id,
-    p_academic_year:proof.academic_year,
-    p_term:proof.term,
-    p_amount_due:amountDue,
-    p_amount_paid_now:Number(proof.amount_ngn),
-    p_payment_method:'bank_transfer',
-    p_reference:proof.transfer_reference,
-    p_note:(existing?.note?(existing.note+' · '):'')+'Parent bank transfer ('+proof.sender_name+', '+proof.sender_bank+')'
-   });
-   if(error){
-    await loadParentFeeProofs();
-    throw new Error('Transfer proof marked approved, but crediting the fee ledger failed ('+(error.message||'database error')+'). Please record ref '+proof.transfer_reference+' manually.');
-   }
+   // schoolflow_review_fee_transfer_proof already posts the payment and updates the fee balance atomically.
+   // Do not call schoolflow_save_fee_record here: that would credit the same transfer a second time.
    analyticsCentre.invalidate(['fees','finance']);
    await Promise.all([loadFeeRecords(),loadParentFeeProofs()]);
    renderFees();

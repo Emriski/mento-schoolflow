@@ -94,6 +94,7 @@ The four first-class library areas are:
 ## Cost and operational constraints
 
 - Prefer existing Supabase and browser capabilities; do not add paid APIs, paid video processing, or external vendors without explicit approval.
+- Check the actual Supabase project plan and global Storage limit before enabling uploads. Supabase documents a 50 MB global maximum on Free projects and 1 GB included storage; per-bucket limits cannot exceed the global limit. Never assume the current 5 GB per-school Learn quota means the Supabase project can physically store 5 GB on a Free plan. If project capacity is lower, enforce a safe aggregate platform quota and disclose the constraint rather than allowing schools to exceed it. See https://supabase.com/docs/guides/storage/uploads/file-limits and https://supabase.com/docs/guides/platform/manage-your-usage/storage-size.
 - Make storage quotas and video limits visible to school admins.
 - Avoid transcoding or background processing dependencies unless an approved provider and budget are supplied.
 - Record storage usage accurately and release reservations on failed/cancelled/expired uploads.

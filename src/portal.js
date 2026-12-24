@@ -9242,7 +9242,9 @@ $('schoolBrandNameSaveBtn')?.addEventListener('click',async()=>{
   if($('schoolBrandNameInput'))$('schoolBrandNameInput').value=schoolDisplayName;
   if($('schoolBrandNameLabel'))$('schoolBrandNameLabel').textContent=schoolDisplayName;
   applySchoolBrandLogo({logoDataUrl:currentReportTemplate.logoDataUrl||getCachedSchoolLogo(profile?.school_id||'')||'',schoolName:schoolDisplayName,defaultName:'SchoolFlow',updateBrandName:true});
-  workspaceMemberships=workspaceMemberships.map(m=>m.school_id===profile?.school_id?{...m,school_name:schoolDisplayName}:m);\n  renderWorkspaceSwitcher();\n  if($('welcomeSub'))$('welcomeSub').textContent=schoolDisplayName+' · '+String(profile?.role||'staff').replace('_',' ');
+  workspaceMemberships=workspaceMemberships.map(m=>m.school_id===profile?.school_id?{...m,school_name:schoolDisplayName}:m);
+  renderWorkspaceSwitcher();
+  if($('welcomeSub'))$('welcomeSub').textContent=schoolDisplayName+' · '+String(profile?.role||'staff').replace('_',' ');
   renderActiveReportCard();
   schoolBrandStatus('School name updated across SchoolFlow.','success');
   showToast('School name updated successfully.',{type:'success',title:'School name',key:'school-name'});

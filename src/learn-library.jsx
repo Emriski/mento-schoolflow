@@ -253,8 +253,7 @@ function SchoolFlowLearnApp({
     if (statusFilter === "pending_review") {
       list = list.filter((r) => r.approval_status === "pending_review");
     } else if (statusFilter === "my_uploads") {
-      // Teachers only see their own pending/rejected or all own uploads
-      list = list.filter((r) => r.approval_status !== "approved" || r.uploaded_by);
+      list = list.filter((r) => r.uploaded_by === data?.currentUserId);
     }
     return filterLearnResources(list, {
       collectionId: isFlatListMode ? "" : selectedCollectionId,
@@ -1490,6 +1489,18 @@ function SchoolFlowLearnApp({
           {canUpload ? (
             <button type="button" className="sf-learn-btn-primary" onClick={openUploadModalWithContext}>
               Upload PDF
+            </button>
+          ) : null}
+          {isTeacher ? (
+            <button
+              type="button"
+              className={`sf-learn-btn-secondary${statusFilter === "my_uploads" ? " is-active" : ""}`}
+              onClick={() => {
+                setSelectedResourceId("");
+                setStatusFilter((prev) => (prev === "my_uploads" ? "all" : "my_uploads"));
+              }}
+            >
+              My Uploads
             </button>
           ) : null}
           {isLeadership && pendingCount > 0 ? (

@@ -38,6 +38,7 @@ import {
   assertActiveSchoolSubscription,
 } from "../api/_lib/billing.js";
 import { getSupabaseServerConfig } from "../api/_lib/auth.js";
+import { canUserViewLearnResource } from "../api/_lib/learn.js";
 import {
   sanitizeStudentPhotoUrl,
   getStudentInitials,
@@ -5322,6 +5323,61 @@ test("SchoolFlow Learn migrations enforce separate entitlement, private PDF stor
   assert.ok(storage.includes("26214400"));
   assert.ok(storage.includes("schoolflow_learn_upload_intent_authorized(name)"));
   assert.ok(storage.includes('create policy "schoolflow_learn_storage_select_authorized"'));
+});
+
+test("SchoolFlow Learn teacher access is limited to assigned classes and own uploads", () => {
+  const base = {
+    school_id: "school-a",
+    uploaded_by: "another-teacher",
+    approval_status: "approved",
+    audience_scope: "specific_classes",
+    class_ids: ["class-a"],
+  };
+  const context = {
+    schoolId: "school-a",
+    userId: "teacher-1",
+    role: "teacher",
+    teacherAssignedClassIds: ["class-b"],
+  };
+  assert.equal(canUserViewLearnResource(base, context), false);
+  assert.equal(
+    canUserViewLearnResource(base, { ...context, teacherAssignedClassIds: ["class-a"] }),
+    true
+  );
+  assert.equal(
+    canUserViewLearnResource({ ...base, audience_scope: "all_students" }, context),
+    true
+  );
+  assert.equal(
+    canUserViewLearnResource({ ...base, uploaded_by: "teacher-1", approval_status: "pending_review" }, context),
+    true
+  );
+  assert.equal(
+    canUserViewLearnResource(base, { ...context, schoolId: "school-b", teacherAssignedClassIds: ["class-a"] }),
+    false
+  );
+});
+
+test("SchoolFlow Learn access hardening migration revokes anon grants and avoids resource-link RLS recursion", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261224223000_schoolflow_learn_access_hardening.sql"),
+    "utf8"
+  );
+  const api = fs.readFileSync(path.resolve("api/_lib/learn.js"), "utf8");
+  const ui = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  const staffHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  const learnStudent = fs.readFileSync(path.resolve("src/learn-student.js"), "utf8");
+  assert.ok(migration.includes("revoke all privileges on table"));
+  assert.ok(migration.includes("from anon, public"));
+  assert.ok(migration.includes("schoolflow_learn_resource_visible_to_current_user"));
+  assert.ok(migration.includes("security definer"));
+  assert.ok(api.includes("teacherAssignedClassIds"));
+  assert.ok(ui.includes("r.uploaded_by === data?.currentUserId"));
+  assert.ok(staffHtml.includes("/learn.html?portal=staff"));
+  assert.ok(parentHtml.includes("/learn.html?portal=parent"));
+  assert.ok(learnStudent.includes('portalMode === "parent"'));
+  assert.ok(learnStudent.includes('portalMode === "staff"'));
 });
 
 test("SchoolFlow Learn upload finalization failure releases the reservation and removes the uploaded object", () => {

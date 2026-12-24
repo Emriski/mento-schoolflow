@@ -38,7 +38,7 @@ import {
   assertActiveSchoolSubscription,
 } from "../api/_lib/billing.js";
 import { getSupabaseServerConfig } from "../api/_lib/auth.js";
-import { canUserViewLearnResource } from "../api/_lib/learn.js";
+import { canUserViewLearnResource, handleLearnRequest } from "../api/_lib/learn.js";
 import {
   sanitizeStudentPhotoUrl,
   getStudentInitials,
@@ -5389,4 +5389,109 @@ test("SchoolFlow Learn upload finalization failure releases the reservation and 
   assert.match(api, /catch\s*\(err\)\s*\{[\s\S]{0,500}releaseUploadIntent[\s\S]{0,500}deleteStorageObject/);
   assert.match(schema, /schoolflow_release_learn_upload_intent/);
   assert.match(schema, /PostgreSQL rolls back all/);
+});
+
+
+// ---------------------------------------------------------------------------
+// SchoolFlow Learn: private reading progress and bookmark API
+// ---------------------------------------------------------------------------
+test("SchoolFlow Learn reading state, progress, and bookmarks are scoped to a visible resource", async () => {
+  const userId = "11111111-1111-4111-8111-111111111111";
+  const schoolId = "22222222-2222-4222-8222-222222222222";
+  const resourceId = "33333333-3333-4333-8333-333333333333";
+  const resource = {
+    id: resourceId,
+    school_id: schoolId,
+    uploaded_by: userId,
+    approval_status: "approved",
+    audience_scope: "all_students",
+    class_ids: [],
+  };
+  let savedProgress = null;
+  let bookmark = null;
+  let deletedBookmark = false;
+  const store = {
+    getEntitlement: async () => ({ status: "active", allow_parent_access: false, allow_student_downloads: false }),
+    getResourceById: async () => resource,
+    getReadingState: async () => ({
+      bookmarks: [{ id: "bookmark-1", page_number: 4, label: "Important" }],
+      progress: { last_page: 6, total_pages: 20 },
+    }),
+    saveReadingProgress: async (params) => {
+      savedProgress = params;
+      return { last_page: params.lastPage, total_pages: params.totalPages };
+    },
+    findReadingBookmark: async () => bookmark,
+    addReadingBookmark: async (params) => {
+      bookmark = { id: "bookmark-2", page_number: params.pageNumber, label: params.label };
+      return bookmark;
+    },
+    deleteReadingBookmark: async () => {
+      deletedBookmark = true;
+      bookmark = null;
+      return true;
+    },
+  };
+  const authenticate = async () => ({
+    userId,
+    schoolId,
+    role: "admin",
+    portal: "staff",
+    email: "admin@school.test",
+  });
+  const deps = {
+    authenticate,
+    createStore: () => store,
+    isPlatformOwner: () => false,
+    enforceRateLimit: () => {},
+  };
+
+  const stateRes = makeRes();
+  await handleLearnRequest(
+    makeReq({ method: "POST", url: "/api/learn", body: { action: "reading_state", resourceId } }),
+    stateRes,
+    deps
+  );
+  assert.equal(stateRes.out.statusCode, 200);
+  assert.equal(stateRes.out.json.bookmarks[0].page_number, 4);
+  assert.equal(stateRes.out.json.progress.last_page, 6);
+
+  const progressRes = makeRes();
+  await handleLearnRequest(
+    makeReq({ method: "POST", url: "/api/learn", body: { action: "save_progress", resourceId, lastPage: 7, totalPages: 20 } }),
+    progressRes,
+    deps
+  );
+  assert.equal(progressRes.out.statusCode, 200);
+  assert.equal(savedProgress.userId, userId);
+  assert.equal(savedProgress.schoolId, schoolId);
+  assert.equal(savedProgress.lastPage, 7);
+
+  const invalidProgressRes = makeRes();
+  await handleLearnRequest(
+    makeReq({ method: "POST", url: "/api/learn", body: { action: "save_progress", resourceId, lastPage: 21, totalPages: 20 } }),
+    invalidProgressRes,
+    deps
+  );
+  assert.equal(invalidProgressRes.out.statusCode, 400);
+
+  const addBookmarkRes = makeRes();
+  await handleLearnRequest(
+    makeReq({ method: "POST", url: "/api/learn", body: { action: "toggle_bookmark", resourceId, pageNumber: 9, label: "Revision" } }),
+    addBookmarkRes,
+    deps
+  );
+  assert.equal(addBookmarkRes.out.statusCode, 200);
+  assert.equal(addBookmarkRes.out.json.bookmarked, true);
+  assert.equal(bookmark.page_number, 9);
+
+  const removeBookmarkRes = makeRes();
+  await handleLearnRequest(
+    makeReq({ method: "POST", url: "/api/learn", body: { action: "toggle_bookmark", resourceId, pageNumber: 9 } }),
+    removeBookmarkRes,
+    deps
+  );
+  assert.equal(removeBookmarkRes.out.statusCode, 200);
+  assert.equal(removeBookmarkRes.out.json.bookmarked, false);
+  assert.equal(deletedBookmark, true);
 });

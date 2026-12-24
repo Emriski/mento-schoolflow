@@ -1452,6 +1452,13 @@ export async function handleLearnRequest(req, res, deps = {}) {
           classIds: audienceScope === "specific_classes" ? classIds : [],
         });
       } catch (err) {
+        // The finalize RPC runs in one PostgreSQL transaction. Any exception rolls
+        // back its own status updates, so release the reservation explicitly here.
+        await store.releaseUploadIntent(
+          schoolId,
+          resourceId,
+          err?.code === "LEARN_INTENT_EXPIRED" ? "expired" : "cancelled"
+        );
         await store.deleteStorageObject(LEARN_STORAGE_BUCKET, storagePath);
         throw err;
       }

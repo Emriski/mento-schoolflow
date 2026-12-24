@@ -71,7 +71,6 @@ async function fileExists(p) {
 const bundles = [
   build({ ...commonBuildOptions, entryPoints: ["src/portal.js"], outfile: "dist/assets/portal.js" }),
   build({ ...commonBuildOptions, entryPoints: ["src/parent.js"], outfile: "dist/assets/parent.js" }),
-  ...(await fileExists("src/student.js") ? [build({ ...commonBuildOptions, entryPoints: ["src/student.js"], outfile: "dist/assets/student.js" })] : []),
   build({ ...commonBuildOptions, entryPoints: ["src/student.js"], outfile: "dist/assets/student.js" }),
   build({ ...commonBuildOptions, entryPoints: ["src/learn-student.js"], outfile: "dist/assets/learn-student.js" }),
 ];

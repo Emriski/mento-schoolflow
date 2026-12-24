@@ -5282,3 +5282,55 @@ test("school administrators can rename their school through a restricted RPC and
   assert.ok(portal.includes("db.rpc('schoolflow_update_school_name'"));
   assert.ok(portal.includes("profile?.role!=='admin'"));
 });
+
+
+test("SchoolFlow Learn uses a separate student entry and preserves the existing Student Portal", () => {
+  const learnHtml = fs.readFileSync(path.resolve("learn.html"), "utf8");
+  const studentHtml = fs.readFileSync(path.resolve("student.html"), "utf8");
+  const learnStudent = fs.readFileSync(path.resolve("src/learn-student.js"), "utf8");
+  const build = fs.readFileSync(path.resolve("build.mjs"), "utf8");
+  const route = fs.readFileSync(path.resolve("api/roadmap.js"), "utf8");
+  assert.ok(learnHtml.includes('/assets/learn-student.js'));
+  assert.ok(studentHtml.includes('/assets/student.js'));
+  assert.ok(build.includes('entryPoints: ["src/learn-student.js"]'));
+  assert.ok(build.includes('"learn.html"'));
+  assert.ok(route.includes('route === "learn"'));
+  assert.ok(route.includes("handleLearnRequest"));
+  assert.ok(learnStudent.includes("schoolFlowSupabaseClientOptions(SUPABASE_URL)"));
+  assert.ok(learnStudent.includes("typeof __SCHOOLFLOW_SUPABASE_URL__"));
+  assert.ok(!learnStudent.includes("rkwcfkkckfitcgvstekr.supabase.co"));
+  assert.ok(!learnStudent.includes("jzrxzbejnudzkhbjyxai.supabase.co"));
+});
+
+test("SchoolFlow Learn migrations enforce separate entitlement, private PDF storage, and RPC privilege boundaries", () => {
+  const schema = fs.readFileSync(
+    path.resolve("supabase/migrations/20261224130000_schoolflow_learn_entitlements_and_schema.sql"),
+    "utf8"
+  );
+  const storage = fs.readFileSync(
+    path.resolve("supabase/migrations/20261224130500_schoolflow_learn_storage_bucket.sql"),
+    "utf8"
+  );
+  assert.ok(schema.includes("create table if not exists public.school_learn_entitlements"));
+  assert.ok(schema.includes("private.schoolflow_learn_access_allowed"));
+  assert.ok(schema.includes("set search_path = ''"));
+  assert.ok(schema.includes("revoke all on function public.schoolflow_set_learn_entitlement"));
+  assert.ok(schema.includes("grant execute on function public.schoolflow_set_learn_entitlement"));
+  assert.ok(!/alter table public\.school_subscriptions/i.test(schema));
+  assert.ok(storage.includes("'schoolflow-learn-files'"));
+  assert.ok(storage.includes("false,"));
+  assert.ok(storage.includes("26214400"));
+  assert.ok(storage.includes("schoolflow_learn_upload_intent_authorized(name)"));
+  assert.ok(storage.includes('create policy "schoolflow_learn_storage_select_authorized"'));
+});
+
+test("SchoolFlow Learn upload finalization failure releases the reservation and removes the uploaded object", () => {
+  const api = fs.readFileSync(path.resolve("api/_lib/learn.js"), "utf8");
+  const schema = fs.readFileSync(
+    path.resolve("supabase/migrations/20261224130000_schoolflow_learn_entitlements_and_schema.sql"),
+    "utf8"
+  );
+  assert.match(api, /catch\s*\(err\)\s*\{[\s\S]{0,500}releaseUploadIntent[\s\S]{0,500}deleteStorageObject/);
+  assert.match(schema, /schoolflow_release_learn_upload_intent/);
+  assert.match(schema, /PostgreSQL rolls back all/);
+});

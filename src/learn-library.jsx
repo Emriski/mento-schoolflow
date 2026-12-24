@@ -437,11 +437,22 @@ function SchoolFlowLearnApp({
         resourceId: resource.id,
         download: false,
       });
+      let readingState = { bookmarks: [], progress: null };
+      try {
+        readingState = await apiCall("POST", "/api/learn", {
+          action: "reading_state",
+          resourceId: resource.id,
+        });
+      } catch {
+        // The PDF remains readable if personal reading-state storage is temporarily unavailable.
+      }
       setReaderState({
         resource,
         signedUrl: resp.signedUrl,
         canDownload: Boolean(resp.canDownload),
         filename: resp.filename || resource.original_filename,
+        bookmarks: Array.isArray(readingState.bookmarks) ? readingState.bookmarks : [],
+        initialPage: readingState.progress?.last_page || 1,
       });
     } catch (err) {
       notify(err?.message || "Could not open this PDF.", "error");
@@ -449,6 +460,45 @@ function SchoolFlowLearnApp({
       setOpeningReaderId("");
     }
   };
+
+  const saveReaderProgress = useCallback(async ({ pageNumber, totalPages }) => {
+    const resourceId = readerState?.resource?.id;
+    if (!resourceId || !Number.isInteger(pageNumber) || !Number.isInteger(totalPages)) return;
+    try {
+      await apiCall("POST", "/api/learn", {
+        action: "save_progress",
+        resourceId,
+        lastPage: pageNumber,
+        totalPages,
+      });
+    } catch {
+      // Keep reading uninterrupted; the next page change retries the save.
+    }
+  }, [apiCall, readerState?.resource?.id]);
+
+  const toggleReaderBookmark = useCallback(async (pageNumber) => {
+    const resourceId = readerState?.resource?.id;
+    if (!resourceId) return;
+    try {
+      const result = await apiCall("POST", "/api/learn", {
+        action: "toggle_bookmark",
+        resourceId,
+        pageNumber,
+      });
+      setReaderState((current) => {
+        if (!current || current.resource?.id !== resourceId) return current;
+        const currentBookmarks = Array.isArray(current.bookmarks) ? current.bookmarks : [];
+        return {
+          ...current,
+          bookmarks: result.bookmarked
+            ? [...currentBookmarks, result.bookmark]
+            : currentBookmarks.filter((item) => Number(item.page_number) !== Number(pageNumber)),
+        };
+      });
+    } catch (err) {
+      notify(err?.message || "Could not update this bookmark.", "error");
+    }
+  }, [apiCall, notify, readerState?.resource?.id]);
 
   const downloadResourcePdf = async (resource) => {
     if (!resource?.id) return;
@@ -2117,6 +2167,10 @@ function SchoolFlowLearnApp({
             .filter(Boolean)
             .join(" · ")}
           signedUrl={readerState.signedUrl}
+          initialPage={readerState.initialPage || 1}
+          bookmarkedPages={(readerState.bookmarks || []).map((item) => Number(item.page_number))}
+          onProgressChange={saveReaderProgress}
+          onToggleBookmark={toggleReaderBookmark}
           canDownload={readerState.canDownload}
           onDownload={() => downloadResourcePdf(readerState.resource)}
           onRefreshUrl={() => openResourceInReader(readerState.resource)}

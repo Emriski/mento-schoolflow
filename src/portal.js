@@ -13759,38 +13759,45 @@ async function saveActiveStudentPhoto(dataUrl){
  }
 
  const cleanPhoto=dataUrl?sanitizeStudentPhotoSource(dataUrl,220000):'';
+ if(dataUrl&&!cleanPhoto){
+  idCardSetStatus('The selected image could not be prepared. Please choose a PNG, JPEG, or WebP photo.','error');
+  return;
+ }
+ const previousPhoto=stu.photo_url||getCachedStudentPhoto(profile?.school_id,studentId)||'';
  const uploadBtn=$('idCardUploadPhotoBtn');
  const removeBtn=$('idCardRemovePhotoBtn');
  if(uploadBtn)uploadBtn.disabled=true;
  if(removeBtn)removeBtn.disabled=true;
  idCardSetStatus(cleanPhoto?'Saving student photo…':'Removing student photo…','');
 
- // Always update local fallback cache immediately so previews & prints reflect right away
- setCachedStudentPhoto(profile?.school_id,studentId,cleanPhoto);
- stu.photo_url=cleanPhoto||null;
- renderStudentIdCardModal();
- renderStudentDirectory();
-
  try{
-  const {error}=await db
-   .from('students')
-   .update({photo_url:cleanPhoto||null})
-   .eq('id',studentId)
-   .eq('school_id',profile.school_id);
+  const {data,error}=await db.rpc('schoolflow_update_student_photo',{
+   p_student_id:studentId,
+   p_photo_url:cleanPhoto||null
+  });
   if(error)throw error;
+  const savedRow=Array.isArray(data)?data[0]:data;
+  if(!savedRow||savedRow.id!==studentId){
+   throw new Error('The database did not confirm that the student photo was saved. Please try again.');
+  }
+
+  setCachedStudentPhoto(profile?.school_id,studentId,cleanPhoto);
+  stu.photo_url=cleanPhoto||null;
+  renderStudentIdCardModal();
+  renderStudentDirectory();
   idCardSetStatus(
    cleanPhoto
     ?('Student photo saved ('+estimateDataUrlKb(cleanPhoto)+' KB) and synced across staff & parent portals.')
     :'Student photo removed.',
    'success'
   );
- }catch(_dbErr){
-  idCardSetStatus(
-   cleanPhoto
-    ?('Photo applied on this device ('+estimateDataUrlKb(cleanPhoto)+' KB). Cloud sync will resume when permissions allow.')
-    :'Photo cleared on this device.',
-   'success'
-  );
+ }catch(error){
+  stu.photo_url=previousPhoto||null;
+  renderStudentIdCardModal();
+  renderStudentDirectory();
+  const detail=error?.message||'Could not save the student photo. Please try again.';
+  idCardSetStatus(detail,'error');
+  showToast(detail,{type:'error',title:'Student photo sync failed',key:'student-photo'});
  }finally{
   if(uploadBtn)uploadBtn.disabled=false;
   if(removeBtn)removeBtn.disabled=false;

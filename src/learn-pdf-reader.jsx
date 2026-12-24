@@ -12,6 +12,10 @@ export function LearnPdfReader({
   onDownload,
   onClose,
   onRefreshUrl,
+  initialPage = 1,
+  onProgressChange,
+  onToggleBookmark,
+  bookmarkedPages = [],
 }) {
   const canvasRef = useRef(null);
   const stageRef = useRef(null);
@@ -67,9 +71,11 @@ export function LearnPdfReader({
           return;
         }
         pdfDocRef.current = pdf;
-        setNumPages(pdf.numPages || 1);
-        setPageNumber(1);
-        setPageInput("1");
+        const totalPages = pdf.numPages || 1;
+        const startPage = Math.max(1, Math.min(totalPages, Number(initialPage) || 1));
+        setNumPages(totalPages);
+        setPageNumber(startPage);
+        setPageInput(String(startPage));
         setLoadingDoc(false);
       } catch (err) {
         if (cancelled) return;
@@ -105,7 +111,15 @@ export function LearnPdfReader({
         pdfDocRef.current = null;
       }
     };
-  }, [signedUrl]);
+  }, [signedUrl, initialPage]);
+
+  useEffect(() => {
+    if (!loadingDoc && numPages > 0 && typeof onProgressChange === "function") {
+      onProgressChange({ pageNumber, totalPages: numPages });
+    }
+  }, [pageNumber, numPages, loadingDoc, onProgressChange]);
+
+  const currentPageBookmarked = Array.isArray(bookmarkedPages) && bookmarkedPages.includes(pageNumber);
 
   // Render a single page at a time for low-RAM mobile devices
   const renderCurrentPage = useCallback(async () => {
@@ -333,6 +347,18 @@ export function LearnPdfReader({
             aria-label="Next page"
           >
             Next
+          </button>
+        </div>
+
+        <div className="sf-learn-reader-nav-group">
+          <button
+            type="button"
+            className="sf-learn-reader-btn"
+            onClick={() => onToggleBookmark?.(pageNumber)}
+            disabled={loadingDoc || !onToggleBookmark}
+            aria-pressed={currentPageBookmarked}
+          >
+            {currentPageBookmarked ? "★ Saved" : "☆ Bookmark"}
           </button>
         </div>
 

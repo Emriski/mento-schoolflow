@@ -39,6 +39,7 @@ export const DOCUMENT_ROLES = [
   { key: "marking_scheme", label: "Marking Scheme" },
   { key: "solution", label: "Worked Solution" },
   { key: "supplement", label: "Companion / Study Guide" },
+  { key: "presentation", label: "Presentation (PDF)" },
 ];
 
 export const LICENSE_TYPES = [
@@ -87,6 +88,17 @@ export const DEFAULT_LEARN_COLLECTIONS = [
     collection_type: "practical_videos",
     icon_key: "lab",
     sort_order: 30,
+    is_system: true,
+    is_active: true,
+    is_coming_soon: false,
+  },
+  {
+    slug: "presentation-slides",
+    title: "Presentations",
+    description: "Slide decks exported as PDF for in-app reading.",
+    collection_type: "general",
+    icon_key: "books",
+    sort_order: 50,
     is_system: true,
     is_active: true,
     is_coming_soon: false,

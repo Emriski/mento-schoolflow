@@ -5603,3 +5603,38 @@ test("SchoolFlow Learn supports slide presentations through the secure PDF workf
   assert.ok(migration.includes("schoolflow_seed_default_learn_collections"));
   assert.ok(migration.includes("on conflict (school_id, slug) do nothing"));
 });
+
+
+test("SchoolFlow Learn classroom discussions and live sessions enforce class-scoped access", () => {
+  const classroom = fs.readFileSync(path.resolve("src/learn-classroom.jsx"), "utf8");
+  const library = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  const meetingsApi = fs.readFileSync(path.resolve("api/_lib/meetings.js"), "utf8");
+  const discussionMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225220000_schoolflow_learn_classroom_discussions.sql"),
+    "utf8"
+  );
+  const immutabilityMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225223000_schoolflow_learn_discussion_immutability.sql"),
+    "utf8"
+  );
+
+  assert.ok(classroom.includes('from "./webrtc-meetings.js"'));
+  assert.ok(classroom.includes('from("learn_discussion_posts")'));
+  assert.ok(classroom.includes('from("learn_discussion_replies")'));
+  assert.ok(classroom.includes('on("postgres_changes"'));
+  assert.ok(classroom.includes('action: "create"'));
+  assert.ok(classroom.includes('action: "start"'));
+  assert.ok(classroom.includes("parentAccessEnabled"));
+  assert.ok(library.includes('import { LearnClassroomHub } from "./learn-classroom.jsx";'));
+  assert.ok(library.includes('selectedCollectionId === "__classroom__"'));
+  assert.ok(meetingsApi.includes('"class_students"'));
+  assert.ok(meetingsApi.includes('auth.portal === "student"'));
+  assert.ok(meetingsApi.includes("Only authorized school staff can create class meetings."));
+  assert.ok(meetingsApi.includes("Only authorized school staff can manage class meetings."));
+  assert.ok(discussionMigration.includes("student_user_links"));
+  assert.ok(discussionMigration.includes("allow_parent_access = true"));
+  assert.ok(discussionMigration.includes("schoolflow_learn_discussion_class_access"));
+  assert.ok(discussionMigration.includes("school_meetings_student_class_read"));
+  assert.ok(immutabilityMigration.includes("Discussion school, class, and author fields cannot be changed."));
+  assert.ok(immutabilityMigration.includes("Only the class teacher or school leadership can moderate a discussion."));
+});

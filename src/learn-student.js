@@ -310,9 +310,35 @@ $("studentSchoolSwitcher")?.addEventListener("change", async (e) => {
   }
 });
 
+let studentLoginMode = "admission";
+
+function setStudentLoginMode(mode) {
+  studentLoginMode = mode === "email" ? "email" : "admission";
+  const useEmail = studentLoginMode === "email";
+  $("studentEmailFields")?.classList.toggle("hidden", !useEmail);
+  $("studentAdmissionFields")?.classList.toggle("hidden", useEmail);
+  if ($("studentEmail")) $("studentEmail").required = useEmail;
+  if ($("studentSchoolCode")) $("studentSchoolCode").required = !useEmail;
+  if ($("studentAdmissionNumber")) $("studentAdmissionNumber").required = !useEmail;
+  $("studentLoginEmailMode")?.classList.toggle("sf-learn-btn-primary", useEmail);
+  $("studentLoginEmailMode")?.classList.toggle("sf-learn-btn-secondary", !useEmail);
+  $("studentLoginAdmissionMode")?.classList.toggle("sf-learn-btn-primary", !useEmail);
+  $("studentLoginAdmissionMode")?.classList.toggle("sf-learn-btn-secondary", useEmail);
+  $("studentLoginEmailMode")?.setAttribute("aria-pressed", String(useEmail));
+  $("studentLoginAdmissionMode")?.setAttribute("aria-pressed", String(!useEmail));
+  $("studentResetBtn")?.classList.toggle("hidden", !useEmail);
+  $("studentAdmissionResetHelp")?.classList.toggle("hidden", useEmail);
+}
+
+$("studentLoginAdmissionMode")?.addEventListener("click", () => setStudentLoginMode("admission"));
+$("studentLoginEmailMode")?.addEventListener("click", () => setStudentLoginMode("email"));
+setStudentLoginMode("admission");
+
 $("studentLoginForm")?.addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = String($("studentEmail")?.value || "").trim();
+  const schoolCode = String($("studentSchoolCode")?.value || "").trim();
+  const admissionNumber = String($("studentAdmissionNumber")?.value || "").trim();
   const password = String($("studentPassword")?.value || "");
   if (!db) {
     setBanner("Student access is not configured in this environment.", "error");
@@ -322,23 +348,46 @@ $("studentLoginForm")?.addEventListener("submit", async (e) => {
     setBanner("This SchoolFlow Preview is read-only. Use the approved school environment to sign in.", "error");
     return;
   }
-  if (!email || !password) return;
+  if (!password || (studentLoginMode === "email" ? !email : !schoolCode || !admissionNumber)) return;
   const btn = $("studentSignInBtn");
   if (btn) btn.disabled = true;
   setBanner("Signing in…");
   try {
-    const { error } = await db.auth.signInWithPassword({ email, password });
-    if (error) throw error;
+    if (studentLoginMode === "admission") {
+      const { data, error } = await db.functions.invoke("student-login", {
+        body: {
+          school_code: schoolCode,
+          admission_number: admissionNumber,
+          password,
+        },
+      });
+      if (error || !data?.session) {
+        throw new Error(data?.error || error?.message || "Unable to sign in. Check your school code, admission number, and password.");
+      }
+      const { error: sessionError } = await db.auth.setSession({
+        access_token: data.session.access_token,
+        refresh_token: data.session.refresh_token,
+      });
+      if (sessionError) throw sessionError;
+      activeSchoolId = data.student?.school_id || "";
+    } else {
+      const { error } = await db.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+    }
     setBanner("");
     await loadStudentWorkspace();
   } catch (err) {
-    setBanner(err?.message || "Invalid email or password.", "error");
+    setBanner(err?.message || "Invalid student sign-in details.", "error");
   } finally {
     if (btn) btn.disabled = false;
   }
 });
 
 $("studentResetBtn")?.addEventListener("click", async () => {
+  if (studentLoginMode !== "email") {
+    setBanner("For school-code and admission-number accounts, contact your school administrator to reset your student password.", "info");
+    return;
+  }
   if (!db) {
     setBanner("Student access is not configured in this environment.", "error");
     return;

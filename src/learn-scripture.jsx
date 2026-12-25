@@ -62,41 +62,45 @@ async function fetchScriptureJson(url, signal) {
   }
 }
 
-function loadReadingPosition() {
+function scriptureUserKey(userId, suffix) {
+  return SCRIPTURE_CACHE_PREFIX + ":user:" + encodeURIComponent(String(userId || "anonymous")) + ":" + suffix;
+}
+
+function loadReadingPosition(userId) {
   try {
-    return JSON.parse(window.localStorage.getItem(SCRIPTURE_CACHE_PREFIX + ":position") || "{}");
+    return JSON.parse(window.localStorage.getItem(scriptureUserKey(userId, "position")) || "{}");
   } catch {
     return {};
   }
 }
 
-function saveReadingPosition(value) {
+function saveReadingPosition(userId, value) {
   try {
-    window.localStorage.setItem(SCRIPTURE_CACHE_PREFIX + ":position", JSON.stringify(value));
+    window.localStorage.setItem(scriptureUserKey(userId, "position"), JSON.stringify(value));
   } catch {
     // Local reading position is an enhancement, not a blocker.
   }
 }
 
-function loadBookmarks() {
+function loadBookmarks(userId) {
   try {
-    const value = JSON.parse(window.localStorage.getItem(SCRIPTURE_CACHE_PREFIX + ":bookmarks") || "[]");
+    const value = JSON.parse(window.localStorage.getItem(scriptureUserKey(userId, "bookmarks")) || "[]");
     return Array.isArray(value) ? value : [];
   } catch {
     return [];
   }
 }
 
-function saveBookmarks(value) {
+function saveBookmarks(userId, value) {
   try {
-    window.localStorage.setItem(SCRIPTURE_CACHE_PREFIX + ":bookmarks", JSON.stringify(value));
+    window.localStorage.setItem(scriptureUserKey(userId, "bookmarks"), JSON.stringify(value));
   } catch {
     // Bookmark persistence is best-effort on this device.
   }
 }
 
-export function LearnScriptureReader() {
-  const [position] = useState(loadReadingPosition);
+export function LearnScriptureReader({ userId = "" }) {
+  const [position] = useState(() => loadReadingPosition(userId));
   const [mode, setMode] = useState(position.mode === "quran" ? "quran" : "bible");
   const [bookId, setBookId] = useState(position.bookId || "GEN");
   const [bibleChapter, setBibleChapter] = useState(Number(position.bibleChapter) || 1);
@@ -108,7 +112,7 @@ export function LearnScriptureReader() {
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [fontSize, setFontSize] = useState(19);
-  const [bookmarks, setBookmarks] = useState(loadBookmarks);
+  const [bookmarks, setBookmarks] = useState(() => loadBookmarks(userId));
   const [activeVerse, setActiveVerse] = useState(Number(position.activeVerse) || 1);
 
   const selectedBook = useMemo(
@@ -169,8 +173,8 @@ export function LearnScriptureReader() {
   }, [mode, bookId, bibleChapter, surahNumber]);
 
   useEffect(() => {
-    saveReadingPosition({ mode, bookId, bibleChapter, surahNumber, ayahJump, activeVerse });
-  }, [mode, bookId, bibleChapter, surahNumber, ayahJump, activeVerse]);
+    saveReadingPosition(userId, { mode, bookId, bibleChapter, surahNumber, ayahJump, activeVerse });
+  }, [userId, mode, bookId, bibleChapter, surahNumber, ayahJump, activeVerse]);
 
   const visibleVerses = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
@@ -191,7 +195,7 @@ export function LearnScriptureReader() {
   };
 
   const goToSurah = (nextSurah) => {
-    setSurahNumber(Number(nextSurah) || 1);
+    setSurahNumber(Math.max(1, Math.min(114, Number(nextSurah) || 1)));
     setAyahJump(1);
     setActiveVerse(1);
   };
@@ -212,7 +216,7 @@ export function LearnScriptureReader() {
           text: verseText,
         }, ...bookmarks].slice(0, 100);
     setBookmarks(next);
-    saveBookmarks(next);
+    saveBookmarks(userId, next);
   };
 
   const jumpToVerse = (verseNumber) => {

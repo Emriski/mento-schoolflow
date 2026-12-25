@@ -184,16 +184,16 @@ export function sanitizeLearnFilename(filename) {
 
 export function sanitizeLearnVideoFilename(filename) {
   const raw = String(filename || "").trim();
-  const baseOnly = raw.split(/[\\\\/]/).pop() || "lesson.mp4";
-  const withoutMp4 = baseOnly.replace(/\\.mp4$/i, "");
+  const baseOnly = raw.split(/[\\/]/).pop() || "lesson.mp4";
+  const withoutMp4 = baseOnly.replace(/\.mp4$/i, "");
   const cleaned = withoutMp4
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/\\.+/g, "-")
+    .replace(/\.+/g, "-")
     .replace(/-+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
-  return `${cleaned || "lesson"}.mp4`;
+  return (cleaned || "lesson") + ".mp4";
 }
 
 export function formatFileSize(bytes) {

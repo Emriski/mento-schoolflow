@@ -5621,6 +5621,10 @@ test("SchoolFlow Learn classroom discussions and live sessions enforce class-sco
     path.resolve("supabase/migrations/20261225224000_schoolflow_learn_discussion_indexes.sql"),
     "utf8"
   );
+  const subjectTeacherMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225225500_schoolflow_learn_subject_teacher_classroom_access.sql"),
+    "utf8"
+  );
   const meetingPolicyMigration = fs.readFileSync(
     path.resolve("supabase/migrations/20261225224500_school_meetings_merge_student_policies.sql"),
     "utf8"
@@ -5639,6 +5643,7 @@ test("SchoolFlow Learn classroom discussions and live sessions enforce class-sco
   assert.ok(meetingsApi.includes('auth.portal === "student"'));
   assert.ok(meetingsApi.includes("Only authorized school staff can create class meetings."));
   assert.ok(meetingsApi.includes("Only authorized school staff can manage class meetings."));
+  assert.ok(meetingsApi.includes("class_subject_assignments?select=class_id"));
   assert.ok(discussionMigration.includes("student_user_links"));
   assert.ok(discussionMigration.includes("allow_parent_access = true"));
   assert.ok(discussionMigration.includes("schoolflow_learn_discussion_class_access"));
@@ -5650,6 +5655,8 @@ test("SchoolFlow Learn classroom discussions and live sessions enforce class-sco
   assert.ok(meetingPolicyMigration.includes("create policy school_meetings_read"));
   assert.ok(meetingPolicyMigration.includes("audience_type = 'class_students'"));
   assert.ok(meetingPolicyMigration.includes("create policy school_meetings_insert"));
+  assert.ok(subjectTeacherMigration.includes("class_subject_assignments"));
+  assert.ok(subjectTeacherMigration.includes("schoolflow_learn_discussion_current_role"));
 });
 
 

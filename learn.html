@@ -47,11 +47,27 @@
         </p>
 
         <p id="studentAuthMessage" class="muted hidden"></p>
+        <div class="sf-student-auth-mode" role="group" aria-label="Choose student sign-in method">
+          <button id="studentLoginAdmissionMode" type="button" class="sf-learn-btn-primary" aria-pressed="true">School code + admission number</button>
+          <button id="studentLoginEmailMode" type="button" class="sf-learn-btn-secondary" aria-pressed="false">Email sign-in</button>
+        </div>
         <form id="studentLoginForm" class="sf-student-auth-form">
-          <label>
-            <span>Student Email</span>
-            <input id="studentEmail" type="email" required autocomplete="email" placeholder="student@school.edu.ng">
-          </label>
+          <div id="studentAdmissionFields">
+            <label>
+              <span>School Code</span>
+              <input id="studentSchoolCode" type="text" autocomplete="organization" placeholder="Enter your school's login code">
+            </label>
+            <label>
+              <span>Admission Number</span>
+              <input id="studentAdmissionNumber" type="text" autocomplete="username" placeholder="Enter your admission number">
+            </label>
+          </div>
+          <div id="studentEmailFields" class="hidden">
+            <label>
+              <span>Student Email</span>
+              <input id="studentEmail" type="email" autocomplete="email" placeholder="student@school.edu.ng">
+            </label>
+          </div>
           <label>
             <span>Password</span>
             <input id="studentPassword" type="password" required autocomplete="current-password" placeholder="Enter your password">
@@ -62,7 +78,8 @@
         </form>
 
         <div class="sf-student-auth-links">
-          <button id="studentResetBtn" type="button" class="sf-learn-btn-ghost">Forgot password?</button>
+          <button id="studentResetBtn" type="button" class="sf-learn-btn-ghost hidden">Forgot password?</button>
+          <p id="studentAdmissionResetHelp" class="muted">Forgot your password? Contact your school administrator to reset your student access.</p>
           <div class="sf-student-portal-links">
             <a href="/portal.html">Staff Portal</a>
             <span>·</span>

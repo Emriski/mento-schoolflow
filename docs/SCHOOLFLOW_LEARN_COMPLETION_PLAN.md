@@ -43,6 +43,23 @@
 - No sample schools, students, collections, resources, or upload intents were created. Authenticated upload/playback E2E tests remain pending because no authorized Staging test identity or school records are available.
 - The first CI run caught a filename-sanitization issue; the fix is committed. The subsequent GitHub Actions run passed all 83 tests, JavaScript syntax checks, and the SchoolFlow build. Authenticated upload/playback E2E acceptance is still pending, so Phase 1 is not yet fully release-verified.
 
+## Phase 2 Scripture reader status — 2026-12-25
+
+- Added an in-app Scripture Library reader shared by the Student, Staff, and Parent Learn views.
+- Bible: structured 66-book and chapter navigation using the public-domain World English Bible (WEB). It requests only the chapter selected by the reader from the free bible-api.com endpoint; it does not bulk-download the Bible. The service is rate-limited to 15 requests per 30 seconds and offers no availability guarantee, so previously opened chapters are cached locally.
+- Qur'an: 114-surah and ayah navigation using the Arabic Uthmani text from Tanzil, served through AlQuran Cloud. The verse text is rendered without trimming or rewriting and is separately attributed to Tanzil. The source permits use/storage/display but requires the text remain unchanged and source credit be retained.
+- English Qur'an translations are not bundled yet because the translator-specific redistribution terms have not been verified. The initial reader therefore presents the Arabic Uthmani text.
+- Added within-chapter search, previous/next navigation, text-size controls, bookmarks, and per-signed-in-user reading position/bookmarks saved on that user's device.
+- Chapter cache is bounded to the latest 20 chapter responses to avoid bulk downloading and to reduce repeat API calls. Uncached chapters require internet access.
+- Enabled the Scripture Library collection for existing and newly provisioned schools through a Staging migration and the default collection seed. No sample school data or scripture resource records were inserted.
+- Automated tests, syntax checks, and the build passed for the initial Scripture reader commit; a fresh CI run is required after the latest per-user persistence changes. Authenticated portal acceptance remains pending.
+
+Sources:
+- Bible text/source: https://ebible.org/eng-web/copyright.htm
+- Bible chapter API terms and rate limit: https://bible-api.com/
+- Qur'an text terms: https://alquran.cloud/terms-and-conditions
+- Tanzil source: https://tanzil.net/
+
 ## Delivery phases
 
 ### Phase 0 — Baseline and compatibility

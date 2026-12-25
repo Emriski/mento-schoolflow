@@ -24,9 +24,9 @@
 | Teacher resource upload | Implemented for PDF only | Add validated format-specific upload flows |
 | Practical video lessons | MP4 upload and playback implemented; CI passed | Complete authenticated role/class acceptance tests |
 | Bible and Quran library | Placeholder / future release | Structured reader, licensed/public-domain text sources, search, and navigation |
-| Presentations | Not supported by current PDF-only upload | Safe presentation ingestion or a documented PDF-conversion workflow |
-| Class discussion | Not verified as complete | Moderated class-scoped discussion threads and replies with RBAC |
-| Classroom whiteboard | Source file exists but portal wiring was not found | Integrate only after reviewing the module and verifying class/session authorization |
+| Presentations | PDF presentation collection and role implemented | Native PPT/PPTX remains deferred until a safe conversion pipeline is available |
+| Class discussion | Implemented with class-scoped threads, replies, realtime updates, and teacher moderation | Complete authenticated cross-class/tenant acceptance tests |
+| Classroom whiteboard | Existing whiteboard/chat are integrated in live meetings; Learn Classroom hub now exposes them | Complete authenticated student join and whiteboard acceptance tests |
 | Parent Learn access | Gated by school setting | Preserve opt-in, read-only, linked-child/class scope |
 | Student/Learn login | Separate routes appear to use different credentials | Reconcile the student admission-number portal and Learn sign-in without breaking either |
 
@@ -60,6 +60,18 @@ Sources:
 - Qur'an text terms: https://alquran.cloud/terms-and-conditions
 - Tanzil source: https://tanzil.net/
 
+## Phase 4 classroom interaction status — 2026-12-25
+
+- Added a Classroom entry in Learn with two areas: Class Discussions and Live Sessions.
+- Added persistent class discussion posts and replies with real-time updates. School and class membership are enforced by RLS; students are restricted to their active class, teachers to assigned classes, and parents only when Parent Learn access is enabled.
+- Discussion author identity, school, class, and role are set/guarded server-side. Teachers and school leadership can hide posts; non-staff cannot change moderation status or impersonate another author.
+- Added student access to live meetings addressed to their active class. Staff can create/start student or parent class sessions; students can join only class_students sessions, while parents see class_parents sessions through the existing invitation rules.
+- Reused the existing WebRTC meeting room, including its live chat and collaborative whiteboard, instead of creating a second video/whiteboard implementation.
+- Added Staging migrations for class discussion tables, tenant/class RLS, realtime publication, student meeting visibility, and staff-only meeting management.
+- Verified the new discussion tables have authenticated-only RLS policies, discussion helper functions are not executable by anon, and no discussion posts/replies or sample schools were created.
+- The first classroom CI run caught one overly strict static test assertion; the assertion was corrected. The subsequent run passed all 86 tests, JavaScript syntax checks, and the SchoolFlow build. A fresh run is pending after a small responsive-layout adjustment.
+- Authenticated classroom acceptance remains pending because Staging has no school, class, student, parent, or staff test records. No sample accounts or records were created.
+
 ## Delivery phases
 
 ### Phase 0 — Baseline and compatibility
@@ -91,10 +103,9 @@ Sources:
 - Keep source/download permissions and moderation consistent with existing Learn rules.
 
 ### Phase 4 — Classroom interaction
-- Review existing whiteboard and meeting modules before integration.
-- Add class-scoped discussion threads/replies only with tenant and class authorization, moderation/reporting controls, and privacy-safe notifications.
-- Verify students cannot see or post in other classes or schools.
-- Treat a meeting link/scheduler as distinct from a discussion board or collaborative whiteboard.
+- Implemented the class discussion board, role-scoped replies, teacher moderation, and realtime refresh.
+- Integrated the existing live meeting room and whiteboard into Learn; added class_students audience support for students.
+- Remaining: authenticated student/teacher/parent acceptance across different classes and schools, including meeting join, live chat, whiteboard, and parent opt-in.
 
 ### Phase 5 — Portal consistency and regression
 - Reconcile student portal and Learn authentication routes while preserving existing admission-number sign-in.

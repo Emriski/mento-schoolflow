@@ -39,10 +39,19 @@ async function fetchScriptureJson(url, signal) {
     if (!response.ok) throw new Error("The scripture source returned HTTP " + response.status + ".");
     const data = await response.json();
     try {
-      window.localStorage.setItem(
-        SCRIPTURE_CACHE_PREFIX + ":" + url,
-        JSON.stringify({ savedAt: Date.now(), data })
-      );
+      const cacheKey = SCRIPTURE_CACHE_PREFIX + ":" + url;
+      window.localStorage.setItem(cacheKey, JSON.stringify({ savedAt: Date.now(), data }));
+      const cacheEntries = Object.keys(window.localStorage)
+        .filter((key) => key.startsWith(SCRIPTURE_CACHE_PREFIX + ":https://"))
+        .map((key) => {
+          try {
+            return { key, savedAt: Number(JSON.parse(window.localStorage.getItem(key) || "{}").savedAt) || 0 };
+          } catch {
+            return { key, savedAt: 0 };
+          }
+        })
+        .sort((a, b) => b.savedAt - a.savedAt);
+      cacheEntries.slice(20).forEach((entry) => window.localStorage.removeItem(entry.key));
     } catch {
       // Reading still works when browser storage is unavailable or full.
     }
@@ -219,10 +228,6 @@ export function LearnScriptureReader() {
   const currentVerseNumber = mode === "bible"
     ? (verse) => Number(verse.verse)
     : (verse) => Number(verse.numberInSurah);
-  const maxVerseNumber = verses.length
-    ? currentVerseNumber(verses[verses.length - 1])
-    : 1;
-
   const changeChapter = (direction) => {
     if (mode === "bible") {
       const next = bibleChapter + direction;
@@ -387,7 +392,7 @@ export function LearnScriptureReader() {
         {mode === "bible" ? (
           <>World English Bible (WEB), public-domain text. Text service: <a href="https://bible-api.com/" target="_blank" rel="noreferrer">bible-api.com</a>. Translation source and copyright information: <a href="https://ebible.org/eng-web/copyright.htm" target="_blank" rel="noreferrer">eBible.org</a>.</>
         ) : (
-          <>Arabic Uthmani text from the Tanzil Project, served by <a href="https://alquran.cloud/" target="_blank" rel="noreferrer">AlQuran Cloud</a>. Text is displayed without modification. Source: <a href="https://tanzil.net/" target="_blank" rel="noreferrer">Tanzil Project</a>.</>
+          <>Arabic Uthmani text from the Tanzil Project, served by <a href="https://alquran.cloud/" target="_blank" rel="noreferrer">AlQuran Cloud</a>. Text is displayed without modification. Source: <a href="https://tanzil.net/" target="_blank" rel="noreferrer">Tanzil Project</a>. English translations are not bundled until their redistribution terms are verified.</>
         )}
       </p>
     </section>

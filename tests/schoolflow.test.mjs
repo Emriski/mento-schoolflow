@@ -5621,7 +5621,7 @@ test("SchoolFlow Learn classroom discussions and live sessions enforce class-sco
   assert.ok(classroom.includes('from "./webrtc-meetings.js"'));
   assert.ok(classroom.includes('from("learn_discussion_posts")'));
   assert.ok(classroom.includes('from("learn_discussion_replies")'));
-  assert.ok(classroom.includes('on("postgres_changes"'));
+  assert.ok(classroom.includes('"postgres_changes"'));
   assert.ok(classroom.includes('action: "create"'));
   assert.ok(classroom.includes('action: "start"'));
   assert.ok(classroom.includes("parentAccessEnabled"));

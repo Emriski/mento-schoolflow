@@ -5651,3 +5651,22 @@ test("SchoolFlow Learn classroom discussions and live sessions enforce class-sco
   assert.ok(meetingPolicyMigration.includes("audience_type = 'class_students'"));
   assert.ok(meetingPolicyMigration.includes("create policy school_meetings_insert"));
 });
+
+
+test("SchoolFlow Learn student sign-in supports admission numbers and preserves email sign-in", () => {
+  const html = fs.readFileSync(path.resolve("learn.html"), "utf8");
+  const login = fs.readFileSync(path.resolve("src/learn-student.js"), "utf8");
+
+  assert.ok(html.includes('id="studentSchoolCode"'));
+  assert.ok(html.includes('id="studentAdmissionNumber"'));
+  assert.ok(html.includes('id="studentLoginAdmissionMode"'));
+  assert.ok(html.includes('id="studentLoginEmailMode"'));
+  assert.ok(html.includes('id="studentEmail"'));
+  assert.ok(login.includes('db.functions.invoke("student-login"'));
+  assert.ok(login.includes("school_code: schoolCode"));
+  assert.ok(login.includes("admission_number: admissionNumber"));
+  assert.ok(login.includes("db.auth.setSession"));
+  assert.ok(login.includes("db.auth.signInWithPassword({ email, password })"));
+  assert.ok(login.includes("contact your school administrator to reset your student password"));
+  assert.ok(login.includes('let studentLoginMode = "admission"'));
+});

@@ -53,7 +53,7 @@ begin
 
   v_old := 'or pg_catalog.lower(coalesce(p_storage_path, '''')) not like ''%.pdf'' then';
   v_new := 'or (pg_catalog.lower(coalesce(p_storage_path, '''')) not like ''%.pdf'' and pg_catalog.lower(coalesce(p_storage_path, '''')) not like ''%.mp4'') then';
-  if pg_catalog.position(v_old in v_def) = 0 then
+  if pg_catalog.strpos(v_def, v_old) = 0 then
     raise exception 'Expected PDF-only path guard was not found in upload-intent RPC; migration stopped safely.';
   end if;
   v_def := pg_catalog.replace(v_def, v_old, v_new);
@@ -74,6 +74,26 @@ begin
   v_new := 'case when pg_catalog.lower(v_intent.storage_path) like ''%.mp4'' then ''video/mp4'' else ''application/pdf'' end,';
   if pg_catalog.position(v_old in v_def) = 0 then
     raise exception 'Expected PDF MIME assignment was not found in upload finalization RPC; migration stopped safely.';
+  end if;
+  v_def := pg_catalog.replace(v_def, v_old, v_new);
+  execute v_def;
+
+  -- Newly provisioned schools should receive the practical-video collection as enabled.
+  select pg_catalog.pg_get_functiondef(p.oid)
+    into v_def
+  from pg_catalog.pg_proc p
+  join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public'
+    and p.proname = 'schoolflow_seed_default_learn_collections';
+
+  if v_def is null then
+    raise exception 'Could not locate schoolflow_seed_default_learn_collections.';
+  end if;
+
+  v_old := '''practical_videos'',\n      ''lab'',\n      30,\n      true,\n      true,\n      true,\n      auth.uid()';
+  v_new := '''practical_videos'',\n      ''lab'',\n      30,\n      true,\n      true,\n      false,\n      auth.uid()';
+  if pg_catalog.strpos(v_def, v_old) = 0 then
+    raise exception 'Expected practical-video collection seed was not found; migration stopped safely.';
   end if;
   v_def := pg_catalog.replace(v_def, v_old, v_new);
   execute v_def;

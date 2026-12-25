@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { LearnPdfReader } from "./learn-pdf-reader.jsx";
+import { LearnScriptureReader } from "./learn-scripture.jsx";
 import {
   AUDIENCE_SCOPES,
   DOCUMENT_ROLES,
@@ -1250,6 +1251,10 @@ function SchoolFlowLearnApp({
           ) : null}
         </article>
       );
+    }
+
+    if (selectedCollection?.collection_type === "scripture") {
+      return <LearnScriptureReader />;
     }
 
     // Flat search results or approval queue list

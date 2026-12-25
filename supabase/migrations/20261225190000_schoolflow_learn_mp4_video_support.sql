@@ -72,7 +72,7 @@ begin
 
   v_old := '''application/pdf'',';
   v_new := 'case when pg_catalog.lower(v_intent.storage_path) like ''%.mp4'' then ''video/mp4'' else ''application/pdf'' end,';
-  if pg_catalog.position(v_old in v_def) = 0 then
+  if pg_catalog.strpos(v_def, v_old) = 0 then
     raise exception 'Expected PDF MIME assignment was not found in upload finalization RPC; migration stopped safely.';
   end if;
   v_def := pg_catalog.replace(v_def, v_old, v_new);

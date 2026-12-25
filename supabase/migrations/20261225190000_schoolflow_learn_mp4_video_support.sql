@@ -93,8 +93,8 @@ begin
   v_old := $old$'practical_videos',\s*'lab',\s*30,\s*true,\s*true,\s*true,\s*auth.uid\(\)$old$;
   v_new := $new$'practical_videos', 'lab', 30, true, true, false, auth.uid()$new$;
   v_def := pg_catalog.regexp_replace(v_def, v_old, v_new);
-  if v_def ~ $check
-    raise exception 'Expected practical-video collection seed was not found; migration stopped safely.';
+  if v_def ~ v_old then
+    raise exception 'Could not safely update the practical-video collection seed.';
   end if;
   execute v_def;
 end

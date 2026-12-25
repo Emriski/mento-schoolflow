@@ -79,7 +79,7 @@ Sources:
 - Admission-number password-reset guidance directs students to their school administrator; email-mode password reset remains available through Supabase email recovery.
 - Parent and staff authentication flows were not changed.
 - Updated classroom access to include subject-assigned teachers as well as homeroom teachers, matching the class list already supplied by the Learn bootstrap API.
-- The latest completed CI run before the final timestamp-immutability migration passed 87 tests, syntax checks, and the build. A fresh CI run is in progress for the newest migration/test commit.
+- The latest GitHub Actions run passed all 87 automated tests, JavaScript syntax checks, and the SchoolFlow build, including subject-teacher access and immutable discussion timestamps.
 - No test identities, schools, classes, or students were created. Authenticated portal acceptance still needs an authorized Staging school and test accounts.
 
 ## Delivery phases

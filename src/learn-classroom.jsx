@@ -384,7 +384,7 @@ export function LearnClassroomHub({
       </div>
 
       {tab === "discussions" ? (
-        <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1.4fr)", gap: 14 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: 14 }}>
           <div style={{ display: "grid", alignContent: "start", gap: 12 }}>
             <form onSubmit={createPost} className="sf-learn-card" style={{ display: "grid", gap: 9, padding: 14 }}>
               <strong>Start a discussion</strong>

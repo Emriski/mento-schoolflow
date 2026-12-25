@@ -22,13 +22,26 @@
 | E-books and textbooks | Implemented for PDF | Preserve PDF reader, bookmarks, progress, class targeting, and moderation |
 | Past questions | Implemented for PDF | Preserve paper, marking scheme, solution links, filters, and approval |
 | Teacher resource upload | Implemented for PDF only | Add validated format-specific upload flows |
-| Practical video lessons | Placeholder / future release | Secure MP4 upload, server-side file verification, moderation, signed playback, and progress |
+| Practical video lessons | MP4 upload and playback implemented on Staging branch; CI/E2E verification pending | Complete automated verification and authenticated role/class acceptance tests |
 | Bible and Quran library | Placeholder / future release | Structured reader, licensed/public-domain text sources, search, and navigation |
 | Presentations | Not supported by current PDF-only upload | Safe presentation ingestion or a documented PDF-conversion workflow |
 | Class discussion | Not verified as complete | Moderated class-scoped discussion threads and replies with RBAC |
 | Classroom whiteboard | Source file exists but portal wiring was not found | Integrate only after reviewing the module and verifying class/session authorization |
 | Parent Learn access | Gated by school setting | Preserve opt-in, read-only, linked-child/class scope |
 | Student/Learn login | Separate routes appear to use different credentials | Reconcile the student admission-number portal and Learn sign-in without breaking either |
+
+## Phase 1 implementation status — 2026-12-25
+
+- Added MP4-only upload support for the Practical Lessons & Videos collection; other collections remain PDF-only.
+- Added client and server MP4 container-signature checks, MIME/extension checks, 25 MiB maximum size, and sanitized MP4 filenames.
+- Added the video_file resource type and video/mp4 database constraints.
+- Applied migration 20261225190000_schoolflow_learn_mp4_video_support to Staging. The private bucket now allows application/pdf and video/mp4, remains private, and retains its 25 MiB limit.
+- Updated upload-intent reservation/finalization and the Storage insert policy to allow only school-scoped PDF/MP4 paths backed by an exact pending server-issued intent.
+- Added in-app HTML5 video playback and permission-controlled download; video signed URLs last 30 minutes to support longer playback sessions.
+- Enabled Practical Lessons for existing schools and in the default collection seed for new schools. Scripture remains gated.
+- Verified Staging bucket settings, media constraints, upload RPC definitions, Storage policy, and that upload-intent/finalization RPCs cannot be executed by anon or authenticated clients.
+- No sample schools, students, collections, resources, or upload intents were created. Authenticated upload/playback E2E tests remain pending because no authorized Staging test identity or school records are available.
+- Automated tests caught one filename-sanitization issue; the fix is committed. The latest CI run is in progress, so Phase 1 is not yet marked fully verified.
 
 ## Delivery phases
 
@@ -76,10 +89,10 @@
 
 ## Current blockers / facts to retain
 
-- The current Learn Storage bucket is private and has `allowed_mime_types = ['application/pdf']`, `file_size_limit = 26214400` (25 MiB), and zero stored objects at the time of audit.
-- The API currently validates PDF filenames/MIME and `%PDF-` magic bytes. The SQL resource and upload-intent schema/RPCs also enforce PDF MIME and 25 MiB limits. Video support therefore requires coordinated changes across UI, shared validation, API verification, database constraints/RPCs, and Storage configuration; changing only the bucket would not implement video safely.
+- Before the Phase 1 migration, the Learn Storage bucket was private and PDF-only. It is now private, permits `application/pdf` and `video/mp4`, and retains `file_size_limit = 26214400` (25 MiB).
+- PDF uploads remain validated with `%PDF-` signature checks. MP4 uploads now use a separate MP4 container signature check, server-side verification, matching MIME/path constraints, and the same 25 MiB quota ceiling. Changing only the bucket would not implement video safely.
 - The current staging database has no school/student/Learn resource records. Do not interpret schema checks as proof of live role-based workflows.
-- Bible/Quran and practical video collection types exist in the schema, but their seeded collections are marked `is_coming_soon`.
+- The practical-video collection is now enabled in Staging and its default seed. The Bible/Quran collection remains `is_coming_soon` until Phase 2.
 - The current PDF workflow is the known-good path and must remain backward compatible.
 
 ## Acceptance criteria

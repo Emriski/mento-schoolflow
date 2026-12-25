@@ -1560,7 +1560,7 @@ function SchoolFlowLearnApp({
         <div className="sf-learn-header-actions">
           {canUpload ? (
             <button type="button" className="sf-learn-btn-primary" onClick={openUploadModalWithContext}>
-              Upload PDF
+              Upload Resource
             </button>
           ) : null}
           {isTeacher ? (

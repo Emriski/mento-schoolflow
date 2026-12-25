@@ -1,0 +1,94 @@
+# SchoolFlow Learn — Completion Plan
+
+**Target:** Staging only  
+**Working branch:** `feat/schoolflow-learn-staging-clean`  
+**Related pull request:** #38 (draft; do not merge or deploy to Production as part of this work)  
+**Staging Supabase project:** `jzrxzbejnudzkhbjyxai`
+
+## Guardrails
+
+- Do not change Production, Standard SchoolFlow billing, or the working Winner Education production setup.
+- Preserve tenant isolation, authenticated access, school Learn entitlement checks, teacher class assignment restrictions, moderation, parent visibility controls, and private Storage.
+- Do not create sample schools, students, fees, or fabricated learning resources in Staging.
+- No paid video host, paid API, or third-party service is introduced without explicit approval.
+- Staging is on Supabase Free. The current Learn bucket is private, permits only `application/pdf`, and has a 25 MiB per-file limit. Keep the initial Learn upload cap at 25 MiB; do not raise the global or bucket limit based on assumptions. Supabase Free's documented global maximum is 50 MB, but the bucket's current 25 MiB cap is the tighter existing application limit.
+- Any media upload must use the existing server-issued upload intent, atomic quota reservation, private storage, post-upload verification, moderation, short-lived signed read URL, and tenant-scoped authorization pattern. Never expose a public bucket or permanent object URL.
+- A feature is not complete merely because its database type, collection card, or placeholder exists. It must be wired into the actual portal and tested.
+
+## Feature status from the repository audit
+
+| Capability | Current state | Completion requirement |
+|---|---|---|
+| E-books and textbooks | Implemented for PDF | Preserve PDF reader, bookmarks, progress, class targeting, and moderation |
+| Past questions | Implemented for PDF | Preserve paper, marking scheme, solution links, filters, and approval |
+| Teacher resource upload | Implemented for PDF only | Add validated format-specific upload flows |
+| Practical video lessons | Placeholder / future release | Secure MP4 upload, server-side file verification, moderation, signed playback, and progress |
+| Bible and Quran library | Placeholder / future release | Structured reader, licensed/public-domain text sources, search, and navigation |
+| Presentations | Not supported by current PDF-only upload | Safe presentation ingestion or a documented PDF-conversion workflow |
+| Class discussion | Not verified as complete | Moderated class-scoped discussion threads and replies with RBAC |
+| Classroom whiteboard | Source file exists but portal wiring was not found | Integrate only after reviewing the module and verifying class/session authorization |
+| Parent Learn access | Gated by school setting | Preserve opt-in, read-only, linked-child/class scope |
+| Student/Learn login | Separate routes appear to use different credentials | Reconcile the student admission-number portal and Learn sign-in without breaking either |
+
+## Delivery phases
+
+### Phase 0 — Baseline and compatibility
+- Keep changes on the Staging feature branch and PR #38.
+- Confirm current migrations, Storage policies, upload RPCs, API validators, and UI components before editing.
+- Add automated tests for current PDF behavior and authorization invariants.
+- Do not seed test data. Authenticated end-to-end checks require approved Staging test identities.
+
+### Phase 1 — Practical video lessons
+- Introduce a distinct video upload path; do not reuse PDF signature validation.
+- Initial format: MP4 only, with a conservative 25 MiB file ceiling, subject to the school's remaining Learn storage quota.
+- Verify MP4 container signature/structure server-side after upload; reject mismatched extension, MIME, size, or content.
+- Store in the existing private Learn bucket with school-scoped object paths.
+- Keep teacher class restrictions, leadership moderation, parent visibility rules, and short-lived signed playback URLs.
+- Add an accessible, mobile-friendly player and clear low-bandwidth guidance. Do not autoplay.
+- Record playback progress only if it can be added without collecting unnecessary tracking data.
+- If the Free-plan upload or playback constraints make a usable video experience impractical, stop and present alternatives rather than adding a paid provider.
+
+### Phase 2 — Scripture Library
+- Implement Bible and Quran as separate, navigable text collections.
+- Support book/chapter/verse and surah/ayah navigation, search, and reading position.
+- Use only public-domain or appropriately licensed translations/texts. Record the edition, translation, source, and license.
+- Do not bundle copyrighted translations or scrape text from unlicensed websites.
+- Keep school-controlled visibility and age-appropriate presentation.
+
+### Phase 3 — Presentations and learning documents
+- Preferred first release: allow teachers to upload/export presentations as PDF, reusing the secure, verified PDF pipeline.
+- Native PPT/PPTX support requires a safe conversion/rendering strategy and explicit validation of the ZIP-based Office format; do not simply whitelist the MIME type or file extension.
+- Keep source/download permissions and moderation consistent with existing Learn rules.
+
+### Phase 4 — Classroom interaction
+- Review existing whiteboard and meeting modules before integration.
+- Add class-scoped discussion threads/replies only with tenant and class authorization, moderation/reporting controls, and privacy-safe notifications.
+- Verify students cannot see or post in other classes or schools.
+- Treat a meeting link/scheduler as distinct from a discussion board or collaborative whiteboard.
+
+### Phase 5 — Portal consistency and regression
+- Reconcile student portal and Learn authentication routes while preserving existing admission-number sign-in.
+- Verify Student, Staff, and Parent experiences separately.
+- Run unit, API, migration, security, and build checks.
+- Run authenticated E2E tests only with approved Staging test accounts.
+- Check Supabase security/performance/health findings after schema changes.
+- Keep PR #38 draft until the user explicitly approves review/merge. Do not deploy Learn to Production without separate explicit approval.
+
+## Current blockers / facts to retain
+
+- The current Learn Storage bucket is private and has `allowed_mime_types = ['application/pdf']`, `file_size_limit = 26214400` (25 MiB), and zero stored objects at the time of audit.
+- The API currently validates PDF filenames/MIME and `%PDF-` magic bytes. The SQL resource and upload-intent schema/RPCs also enforce PDF MIME and 25 MiB limits. Video support therefore requires coordinated changes across UI, shared validation, API verification, database constraints/RPCs, and Storage configuration; changing only the bucket would not implement video safely.
+- The current staging database has no school/student/Learn resource records. Do not interpret schema checks as proof of live role-based workflows.
+- Bible/Quran and practical video collection types exist in the schema, but their seeded collections are marked `is_coming_soon`.
+- The current PDF workflow is the known-good path and must remain backward compatible.
+
+## Acceptance criteria
+
+A phase is complete only when:
+1. The feature is reachable from the correct Student/Staff/Parent portal.
+2. School, class, role, entitlement, moderation, and visibility rules are enforced server-side.
+3. Files/content are private and access is time-limited or otherwise appropriately scoped.
+4. Invalid, oversized, cross-school, unauthorized, and unapproved access cases are rejected.
+5. Existing PDF upload, reader, bookmarks, progress, and download settings continue to work.
+6. Automated checks pass and the remaining manual/authenticated checks are explicitly listed.
+7. The change remains on Staging until the user separately approves Production release.

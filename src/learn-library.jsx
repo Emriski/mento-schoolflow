@@ -1318,7 +1318,7 @@ function SchoolFlowLearnApp({
             </p>
             {canUpload ? (
               <button type="button" className="sf-learn-btn-primary" onClick={openUploadModalWithContext}>
-                Upload Resource Resource
+                Upload Resource
               </button>
             ) : null}
           </div>
@@ -2108,7 +2108,7 @@ function SchoolFlowLearnApp({
                       setUploadForm((p) => ({ ...p, allowDownload: e.target.checked }))
                     }
                   />
-                  <span>Allow PDF download (subject to school download setting)</span>
+                  <span>Allow file download (subject to school download setting)</span>
                 </label>
               </div>
 

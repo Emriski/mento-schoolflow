@@ -5,6 +5,7 @@ import { canonicalClassKey } from "./class-utils.js";
 
 export const LEARN_STORAGE_BUCKET = "schoolflow-learn-files";
 export const LEARN_MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB
+export const LEARN_MAX_VIDEO_FILE_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB; aligned with the Staging bucket ceiling
 export const LEARN_DEFAULT_STORAGE_QUOTA_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
 export const LEARN_ALLOWED_MIME_TYPES = ["application/pdf"];
 
@@ -181,6 +182,20 @@ export function sanitizeLearnFilename(filename) {
   return `${cleaned || "resource"}.pdf`;
 }
 
+export function sanitizeLearnVideoFilename(filename) {
+  const raw = String(filename || "").trim();
+  const baseOnly = raw.split(/[\\\\/]/).pop() || "lesson.mp4";
+  const withoutMp4 = baseOnly.replace(/\\.mp4$/i, "");
+  const cleaned = withoutMp4
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/\\.+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 80);
+  return `${cleaned || "lesson"}.mp4`;
+}
+
 export function formatFileSize(bytes) {
   const n = Number(bytes || 0);
   if (!Number.isFinite(n) || n <= 0) return "0 B";
@@ -201,6 +216,55 @@ export function hasValidPdfSignature(headerBytes) {
     headerBytes[4]
   );
   return signature === "%PDF-";
+}
+
+export function hasValidMp4Signature(headerBytes) {
+  if (!headerBytes || headerBytes.length < 12) return false;
+  const boxSize =
+    ((headerBytes[0] << 24) >>> 0) +
+    (headerBytes[1] << 16) +
+    (headerBytes[2] << 8) +
+    headerBytes[3];
+  const boxType = String.fromCharCode(headerBytes[4], headerBytes[5], headerBytes[6], headerBytes[7]);
+  const majorBrand = String.fromCharCode(headerBytes[8], headerBytes[9], headerBytes[10], headerBytes[11]);
+  const supportedBrands = new Set(["isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "M4V ", "MSNV", "dash"]);
+  return boxType === "ftyp" && boxSize >= 12 && supportedBrands.has(majorBrand);
+}
+
+export function validateMp4UploadCandidate(
+  { filename, mimeType, fileSizeBytes, headerBytes },
+  { maxBytes = LEARN_MAX_VIDEO_FILE_SIZE_BYTES } = {}
+) {
+  const name = String(filename || "").trim();
+  const mime = String(mimeType || "").trim().toLowerCase();
+  const size = Number(fileSizeBytes);
+  const limit = Math.min(
+    Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0
+      ? Number(maxBytes)
+      : LEARN_MAX_VIDEO_FILE_SIZE_BYTES,
+    LEARN_MAX_VIDEO_FILE_SIZE_BYTES
+  );
+  if (!name || !name.toLowerCase().endsWith(".mp4")) {
+    return { valid: false, error: "Only MP4 video files (.mp4) are supported for practical lessons." };
+  }
+  if (mime && mime !== "video/mp4") {
+    return { valid: false, error: "Only video/mp4 files are accepted for practical lessons." };
+  }
+  if (!Number.isFinite(size) || size <= 0) {
+    return { valid: false, error: "The selected video appears to be empty." };
+  }
+  if (size > limit) {
+    return { valid: false, error: `Video exceeds the maximum allowed file size of ${formatFileSize(limit)}.` };
+  }
+  if (headerBytes !== undefined && headerBytes !== null && !hasValidMp4Signature(headerBytes)) {
+    return { valid: false, error: "This file does not appear to be a supported MP4 video." };
+  }
+  return {
+    valid: true,
+    sanitizedFilename: sanitizeLearnVideoFilename(name),
+    fileSizeBytes: Math.round(size),
+    mimeType: "video/mp4",
+  };
 }
 
 export function validatePdfUploadCandidate(

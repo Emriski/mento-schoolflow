@@ -19,6 +19,7 @@ const VALID_AUDIENCES = new Set([
   "staff_only",
   "direct_parent",
   "class_parents",
+  "class_students",
   "school_community",
 ]);
 const VALID_CALL_MODES = new Set(["video", "audio"]);
@@ -180,6 +181,14 @@ function canUserViewMeeting(meeting, auth, { parentContext, teacherClassIds }) {
       return true;
     }
     return false;
+  }
+
+  // Student portal: only meetings explicitly assigned to the student's active class.
+  if (auth.portal === "student") {
+    if (meeting.status === "cancelled") return false;
+    return meeting.audience_type === "class_students" &&
+      Boolean(auth.classId) &&
+      meeting.class_id === auth.classId;
   }
 
   // Parent portal: strictly invited meetings only.
@@ -608,6 +617,9 @@ export async function handleMeetingsRequest(req, res) {
   }
 
   if (action === "create") {
+    if (auth.portal !== "staff" || !["admin", "head_teacher", "teacher"].includes(auth.role)) {
+      return sendJson(res, 403, { error: "Only authorized school staff can create class meetings." });
+    }
     const title = String(body?.title || "").trim().slice(0, 160);
     const description = String(body?.description || "").trim().slice(0, 600);
     const audienceType = String(body?.audienceType || "staff_only").trim().toLowerCase();
@@ -642,7 +654,7 @@ export async function handleMeetingsRequest(req, res) {
     let studentId = null;
     let targetUserId = null;
 
-    if (audienceType === "class_parents") {
+    if (audienceType === "class_parents" || audienceType === "class_students") {
       const clsCheck = await verifyClassOwnership(classIdRaw);
       if (!clsCheck.ok) return sendJson(res, clsCheck.status, { error: clsCheck.error });
       classId = classIdRaw;
@@ -742,6 +754,9 @@ export async function handleMeetingsRequest(req, res) {
   }
 
   if (["start", "end", "cancel", "reschedule"].includes(action)) {
+    if (auth.portal !== "staff" || !["admin", "head_teacher", "teacher"].includes(auth.role)) {
+      return sendJson(res, 403, { error: "Only authorized school staff can manage class meetings." });
+    }
     const meetingId = String(body?.id || "").trim();
     if (!UUID_RE.test(meetingId)) {
       return sendJson(res, 400, { error: "Invalid meeting ID." });

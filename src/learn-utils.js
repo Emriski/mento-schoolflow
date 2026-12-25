@@ -100,7 +100,7 @@ export const DEFAULT_LEARN_COLLECTIONS = [
     sort_order: 40,
     is_system: true,
     is_active: true,
-    is_coming_soon: true,
+    is_coming_soon: false,
   },
 ];
 

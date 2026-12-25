@@ -89,7 +89,7 @@ export const DEFAULT_LEARN_COLLECTIONS = [
     sort_order: 30,
     is_system: true,
     is_active: true,
-    is_coming_soon: true,
+    is_coming_soon: false,
   },
   {
     slug: "scripture-library",

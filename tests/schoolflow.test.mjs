@@ -5559,3 +5559,27 @@ test("SchoolFlow Learn MP4 migration preserves private upload-intent controls an
   assert.ok(migration.includes("schoolflow_finalize_learn_upload"));
   assert.ok(migration.includes("schoolflow_reserve_learn_upload_intent"));
 });
+
+
+test("SchoolFlow Learn Scripture Library supports structured Bible and Quran reading with attributed sources", () => {
+  const scripture = fs.readFileSync(path.resolve("src/learn-scripture.jsx"), "utf8");
+  const library = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  const defaults = fs.readFileSync(path.resolve("src/learn-utils.js"), "utf8");
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225203000_schoolflow_learn_scripture_reader.sql"),
+    "utf8"
+  );
+
+  assert.ok(scripture.includes("https://bible-api.com/data/web/"));
+  assert.ok(scripture.includes("https://api.alquran.cloud/v1/surah/"));
+  assert.ok(scripture.includes("https://tanzil.net/"));
+  assert.ok(scripture.includes("World English Bible (WEB), public-domain text"));
+  assert.ok(scripture.includes("English translations are not bundled until their redistribution terms are verified."));
+  assert.ok(scripture.includes("cacheEntries.slice(20)"));
+  assert.ok(scripture.includes("localStorage"));
+  assert.ok(library.includes('import { LearnScriptureReader } from "./learn-scripture.jsx";'));
+  assert.ok(library.includes('selectedCollection?.collection_type === "scripture"'));
+  assert.match(defaults, /slug: "scripture-library"[\s\S]*?is_coming_soon: false/);
+  assert.ok(migration.includes("set is_coming_soon = false"));
+  assert.ok(migration.includes("schoolflow_seed_default_learn_collections"));
+});

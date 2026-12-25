@@ -5617,6 +5617,14 @@ test("SchoolFlow Learn classroom discussions and live sessions enforce class-sco
     path.resolve("supabase/migrations/20261225223000_schoolflow_learn_discussion_immutability.sql"),
     "utf8"
   );
+  const indexMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225224000_schoolflow_learn_discussion_indexes.sql"),
+    "utf8"
+  );
+  const meetingPolicyMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225224500_school_meetings_merge_student_policies.sql"),
+    "utf8"
+  );
 
   assert.ok(classroom.includes('from "./webrtc-meetings.js"'));
   assert.ok(classroom.includes('from("learn_discussion_posts")'));
@@ -5637,4 +5645,9 @@ test("SchoolFlow Learn classroom discussions and live sessions enforce class-sco
   assert.ok(discussionMigration.includes("school_meetings_student_class_read"));
   assert.ok(immutabilityMigration.includes("Discussion school, class, and author fields cannot be changed."));
   assert.ok(immutabilityMigration.includes("Only the class teacher or school leadership can moderate a discussion."));
+  assert.ok(indexMigration.includes("idx_learn_discussion_posts_author"));
+  assert.ok(indexMigration.includes("idx_learn_discussion_replies_post_scope"));
+  assert.ok(meetingPolicyMigration.includes("create policy school_meetings_read"));
+  assert.ok(meetingPolicyMigration.includes("audience_type = 'class_students'"));
+  assert.ok(meetingPolicyMigration.includes("create policy school_meetings_insert"));
 });

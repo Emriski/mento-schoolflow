@@ -20,13 +20,17 @@ import {
   EDUCATION_LEVEL_KEYS,
   LEARN_DEFAULT_STORAGE_QUOTA_BYTES,
   LEARN_MAX_FILE_SIZE_BYTES,
+  LEARN_MAX_VIDEO_FILE_SIZE_BYTES,
   LEARN_STORAGE_BUCKET,
+  hasValidMp4Signature,
   hasValidPdfSignature,
   isLearnEntitlementActive,
   normalizeLearnTags,
   resolveClassEducationLevel,
   sanitizeLearnFilename,
+  sanitizeLearnVideoFilename,
   sanitizeLearnSlug,
+  validateMp4UploadCandidate,
   validatePdfUploadCandidate,
 } from "../../src/learn-utils.js";
 
@@ -47,6 +51,7 @@ const VALID_RESOURCE_TYPES = new Set([
   "lesson_notes",
   "worksheet",
   "video_external",
+  "video_file",
   "scripture_ref",
 ]);
 const VALID_DOCUMENT_ROLES = new Set([
@@ -178,7 +183,7 @@ function buildSupabaseRestStore(req) {
         throw httpError(
           400,
           parsedMsg.replace(/^.*LEARN_INVALID_FILE:\s*/i, "") ||
-            "Uploaded file is not a valid PDF within the 25 MB limit.",
+            "Uploaded file is not a valid supported document or MP4 video within the 25 MB limit.",
           "LEARN_INVALID_FILE"
         );
       }
@@ -712,7 +717,7 @@ function buildSupabaseRestStore(req) {
       if (!res.ok || !data?.url) {
         throw httpError(
           res.status >= 400 && res.status < 500 ? res.status : 502,
-          data?.message || data?.error || "Could not create a secure upload link for this PDF."
+          data?.message || data?.error || "Could not create a secure upload link for this file."
         );
       }
       const relativeOrFull = String(data.url);
@@ -726,7 +731,7 @@ function buildSupabaseRestStore(req) {
       };
     },
 
-    async verifyUploadedObject(bucket, objectPath) {
+    async verifyUploadedObject(bucket, objectPath, expectedMimeType = "application/pdf") {
       const encoded = encodeStorageObjectPath(objectPath);
       const authHeaders = headers({ useServiceRole: Boolean(serviceKey) });
       let size = 0;
@@ -744,26 +749,26 @@ function buildSupabaseRestStore(req) {
         });
         if (!headRes.ok) return { exists: false };
         size = Number(headRes.headers.get("content-length") || 0);
-        mimeType = String(headRes.headers.get("content-type") || "application/pdf")
+        mimeType = String(headRes.headers.get("content-type") || expectedMimeType)
           .split(";")[0]
           .trim()
           .toLowerCase();
       } else {
         const info = await res.json().catch(() => ({}));
         size = Number(info?.size || info?.metadata?.size || 0);
-        mimeType = String(info?.contentType || info?.metadata?.mimetype || "application/pdf")
+        mimeType = String(info?.contentType || info?.metadata?.mimetype || expectedMimeType)
           .split(";")[0]
           .trim()
           .toLowerCase();
       }
 
-      // Server-side %PDF- magic-byte signature verification (first 5 bytes from private Storage)
-      let isValidPdfSignature = false;
+      // Server-side format signature verification from private Storage.
+      let isValidFileSignature = false;
       try {
         const rangeHeaders = {
           apikey: authHeaders.apikey,
           Authorization: authHeaders.Authorization,
-          Range: "bytes=0-4",
+          Range: expectedMimeType === "video/mp4" ? "bytes=0-11" : "bytes=0-4",
         };
         const byteRes = await fetch(`${url}/storage/v1/object/authenticated/${bucket}/${encoded}`, {
           method: "GET",
@@ -772,17 +777,19 @@ function buildSupabaseRestStore(req) {
         if (byteRes.ok || byteRes.status === 206) {
           const buf = await byteRes.arrayBuffer();
           const headerBytes = new Uint8Array(buf);
-          isValidPdfSignature = hasValidPdfSignature(headerBytes);
+          isValidFileSignature = expectedMimeType === "video/mp4"
+            ? hasValidMp4Signature(headerBytes)
+            : hasValidPdfSignature(headerBytes);
         }
       } catch {
-        isValidPdfSignature = false;
+        isValidFileSignature = false;
       }
 
       return {
         exists: true,
         size,
         mimeType,
-        isValidPdfSignature,
+        isValidFileSignature,
       };
     },
 
@@ -1307,15 +1314,19 @@ export async function handleLearnRequest(req, res, deps = {}) {
         throw httpError(400, "This collection is not yet open for uploads.");
       }
 
-      const effectiveMaxBytes = Math.min(entitlement.max_file_size_bytes, LEARN_MAX_FILE_SIZE_BYTES);
-      const fileCheck = validatePdfUploadCandidate(
-        {
-          filename: parsedBody.filename,
-          mimeType: parsedBody.mimeType,
-          fileSizeBytes: parsedBody.fileSizeBytes,
-        },
-        { maxBytes: effectiveMaxBytes }
+      const isVideoCollection = collection.collection_type === "practical_videos";
+      const effectiveMaxBytes = Math.min(
+        entitlement.max_file_size_bytes,
+        isVideoCollection ? LEARN_MAX_VIDEO_FILE_SIZE_BYTES : LEARN_MAX_FILE_SIZE_BYTES
       );
+      const fileCandidate = {
+        filename: parsedBody.filename,
+        mimeType: parsedBody.mimeType,
+        fileSizeBytes: parsedBody.fileSizeBytes,
+      };
+      const fileCheck = isVideoCollection
+        ? validateMp4UploadCandidate(fileCandidate, { maxBytes: effectiveMaxBytes })
+        : validatePdfUploadCandidate(fileCandidate, { maxBytes: effectiveMaxBytes });
       if (!fileCheck.valid) {
         throw httpError(400, fileCheck.error, "LEARN_INVALID_FILE");
       }
@@ -1397,39 +1408,45 @@ export async function handleLearnRequest(req, res, deps = {}) {
         });
       }
 
-      // finalize_upload: confirm metadata + verify object exists, has valid %PDF- bytes, and fits quota atomically
+      // finalize_upload: verify the uploaded media type, file signature, size, and quota atomically.
       const resourceId = cleanText(parsedBody.resourceId, 64);
       const storagePath = String(parsedBody.storagePath || "").trim();
       if (!UUID_PATTERN.test(resourceId)) {
         throw httpError(400, "Valid resourceId is required to finalize upload.");
       }
-      if (!storagePath.startsWith(`${schoolId}/`) || !storagePath.toLowerCase().endsWith(".pdf")) {
+      const isVideoPath = storagePath.toLowerCase().endsWith(".mp4");
+      const isPdfPath = storagePath.toLowerCase().endsWith(".pdf");
+      if (!storagePath.startsWith(`${schoolId}/`) || (!isPdfPath && !isVideoPath)) {
         throw httpError(403, "Invalid storage path for this school.");
       }
+      if ((collection.collection_type === "practical_videos") !== isVideoPath) {
+        throw httpError(400, "Practical Lessons accepts MP4 videos only; other collections accept PDF documents.");
+      }
+      const expectedMimeType = isVideoPath ? "video/mp4" : "application/pdf";
 
       const title = cleanText(parsedBody.title, 180);
       if (title.length < 2) {
         throw httpError(400, "Please enter a clear title (at least 2 characters).");
       }
 
-      const verified = await store.verifyUploadedObject(LEARN_STORAGE_BUCKET, storagePath);
+      const verified = await store.verifyUploadedObject(LEARN_STORAGE_BUCKET, storagePath, expectedMimeType);
       if (!verified?.exists) {
         await store.releaseUploadIntent(schoolId, resourceId, "cancelled");
         throw httpError(
           400,
-          "The PDF upload did not complete in storage. No library record was saved; please try uploading again.",
+          "The file upload did not complete in storage. No library record was saved; please try uploading again.",
           "LEARN_UPLOAD_INCOMPLETE"
         );
       }
       if (
-        (verified.mimeType && verified.mimeType !== "application/pdf") ||
-        verified.isValidPdfSignature === false
+        (verified.mimeType && verified.mimeType !== expectedMimeType) ||
+        verified.isValidFileSignature !== true
       ) {
         await store.deleteStorageObject(LEARN_STORAGE_BUCKET, storagePath);
         await store.releaseUploadIntent(schoolId, resourceId, "cancelled");
         throw httpError(
           400,
-          "Uploaded file is not a valid PDF document (invalid PDF signature or MIME type).",
+          "Uploaded file is not a valid document or MP4 video (invalid file signature or MIME type).",
           "LEARN_INVALID_FILE"
         );
       }
@@ -1439,18 +1456,18 @@ export async function handleLearnRequest(req, res, deps = {}) {
         await store.releaseUploadIntent(schoolId, resourceId, "cancelled");
         throw httpError(
           400,
-          "Uploaded PDF exceeds the maximum allowed size of 25 MB.",
+          "Uploaded file exceeds the maximum allowed size of 25 MB.",
           "LEARN_INVALID_FILE"
         );
       }
 
       const resourceType = cleanText(
         parsedBody.resourceType ||
-          (collection.collection_type === "past_questions" ? "past_question" : "pdf_book"),
+          (isVideoPath ? "video_file" : collection.collection_type === "past_questions" ? "past_question" : "pdf_book"),
         40
       ).toLowerCase();
-      if (!VALID_RESOURCE_TYPES.has(resourceType)) {
-        throw httpError(400, "Invalid resource type.");
+      if (!VALID_RESOURCE_TYPES.has(resourceType) || (isVideoPath && resourceType !== "video_file") || (!isVideoPath && resourceType === "video_file")) {
+        throw httpError(400, "Invalid resource type for the selected file.");
       }
 
       const documentRole = cleanText(
@@ -1762,7 +1779,11 @@ export async function handleLearnRequest(req, res, deps = {}) {
         resource.storage_path,
         {
           expiresIn: SIGNED_READ_TTL_SECONDS,
-          downloadName: wantDownload ? sanitizeLearnFilename(resource.original_filename || resource.title) : "",
+          downloadName: wantDownload
+            ? resource.mime_type === "video/mp4"
+              ? sanitizeLearnVideoFilename(resource.original_filename || resource.title)
+              : sanitizeLearnFilename(resource.original_filename || resource.title)
+            : "",
         }
       );
       return sendJson(res, 200, {

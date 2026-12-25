@@ -1774,11 +1774,12 @@ export async function handleLearnRequest(req, res, deps = {}) {
       if (wantDownload && !canDownload) {
         throw httpError(403, "Downloading is disabled for this resource by your school.");
       }
+      const signedReadTtl = resource.mime_type === "video/mp4" ? 1800 : SIGNED_READ_TTL_SECONDS;
       const signedUrl = await store.createSignedReadUrl(
         resource.storage_bucket || LEARN_STORAGE_BUCKET,
         resource.storage_path,
         {
-          expiresIn: SIGNED_READ_TTL_SECONDS,
+          expiresIn: signedReadTtl,
           downloadName: wantDownload
             ? resource.mime_type === "video/mp4"
               ? sanitizeLearnVideoFilename(resource.original_filename || resource.title)
@@ -1789,7 +1790,7 @@ export async function handleLearnRequest(req, res, deps = {}) {
       return sendJson(res, 200, {
         ok: true,
         signedUrl,
-        expiresIn: SIGNED_READ_TTL_SECONDS,
+        expiresIn: signedReadTtl,
         canDownload,
         filename: resource.original_filename || `${sanitizeLearnFilename(resource.title)}`,
         title: resource.title,

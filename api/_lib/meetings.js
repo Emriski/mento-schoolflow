@@ -577,11 +577,20 @@ export async function handleMeetingsRequest(req, res) {
     const rows = clsRes.ok ? await clsRes.json().catch(() => []) : [];
     if (!rows[0]) return { ok: false, status: 404, error: "Class not found in your school." };
     if (auth.role === "teacher" && rows[0].teacher_id !== auth.userId) {
-      return {
-        ok: false,
-        status: 403,
-        error: "Teachers can only schedule class meetings for their assigned class.",
-      };
+      const assignmentRes = await fetch(
+        `${url}/rest/v1/class_subject_assignments?select=class_id&school_id=eq.${encodeURIComponent(
+          auth.schoolId
+        )}&class_id=eq.${encodeURIComponent(classId)}&teacher_id=eq.${encodeURIComponent(auth.userId)}&limit=1`,
+        { headers }
+      );
+      const assignments = assignmentRes.ok ? await assignmentRes.json().catch(() => []) : [];
+      if (!assignments[0]) {
+        return {
+          ok: false,
+          status: 403,
+          error: "Teachers can only schedule class meetings for their assigned class.",
+        };
+      }
     }
     return { ok: true, row: rows[0] };
   }

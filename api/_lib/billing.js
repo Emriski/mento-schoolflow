@@ -123,6 +123,31 @@ export function evaluateSubscriptionState(sub, nowMs = Date.now()) {
   const plan = BILLING_PLANS[planCode];
 
   if (planCode === "trial") {
+    // An explicitly activated trial subscription is an ongoing school-level
+    // access override (used for approved demo schools). Ordinary trialing
+    // subscriptions continue to expire after the configured 14-day window.
+    if (sub?.status === "active") {
+      const startMs = Date.parse(sub?.trial_started_at || "") || nowMs;
+      const endMs = Date.parse(sub?.trial_ends_at || "") || startMs + 14 * DAY_MS;
+      return {
+        planCode: "trial",
+        planLabel: "Demo Access",
+        priceNgn: 0,
+        accessState: "active",
+        isLocked: false,
+        trialStartedAt: new Date(startMs).toISOString(),
+        trialEndsAt: new Date(endMs).toISOString(),
+        currentPeriodStart: null,
+        currentPeriodEnd: null,
+        graceDaysTotal: 0,
+        graceEndsAt: new Date(endMs).toISOString(),
+        daysRemaining: null,
+        graceDaysRemaining: 0,
+        statusHeadline: "Demo access active",
+        statusDetail: "This school has ongoing access. The standard 14-day trial rules remain in effect for other schools.",
+      };
+    }
+
     const startMs = Date.parse(sub?.trial_started_at || "") || nowMs;
     const endMs = Date.parse(sub?.trial_ends_at || "") || startMs + 14 * DAY_MS;
     const msLeft = endMs - nowMs;

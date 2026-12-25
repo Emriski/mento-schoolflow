@@ -60,6 +60,7 @@ const VALID_DOCUMENT_ROLES = new Set([
   "marking_scheme",
   "solution",
   "supplement",
+  "presentation",
 ]);
 const VALID_LICENSE_TYPES = new Set([
   "school_authored",

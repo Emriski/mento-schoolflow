@@ -122,6 +122,8 @@ function mountLearnForActiveSchool() {
     portalMode,
     getAccessToken,
     getSchoolId: () => activeSchoolId,
+    db,
+    currentUserName: currentUser?.user_metadata?.full_name || currentUser?.email || "",
     onNotify: (msg, type) => showToast(msg, { type: type || "info" }),
     onBootstrapData: (payload) => {
       if (payload?.schoolName && $("studentSchoolBrandName")) {

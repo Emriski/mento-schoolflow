@@ -1840,6 +1840,9 @@ function SchoolFlowLearnApp({
                       <option key={r.key} value={r.key}>{r.label}</option>
                     ))}
                   </select>
+                  {uploadForm.documentRole === "presentation" ? (
+                    <small>Export PowerPoint or Google Slides as PDF before uploading. Native PPT/PPTX files are not enabled yet.</small>
+                  ) : null}
                 </label>
               </div>
 

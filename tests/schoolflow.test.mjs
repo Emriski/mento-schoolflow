@@ -5625,6 +5625,10 @@ test("SchoolFlow Learn classroom discussions and live sessions enforce class-sco
     path.resolve("supabase/migrations/20261225225500_schoolflow_learn_subject_teacher_classroom_access.sql"),
     "utf8"
   );
+  const immutableTimestampsMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225230000_schoolflow_learn_discussion_immutable_timestamps.sql"),
+    "utf8"
+  );
   const meetingPolicyMigration = fs.readFileSync(
     path.resolve("supabase/migrations/20261225224500_school_meetings_merge_student_policies.sql"),
     "utf8"
@@ -5657,6 +5661,8 @@ test("SchoolFlow Learn classroom discussions and live sessions enforce class-sco
   assert.ok(meetingPolicyMigration.includes("create policy school_meetings_insert"));
   assert.ok(subjectTeacherMigration.includes("class_subject_assignments"));
   assert.ok(subjectTeacherMigration.includes("schoolflow_learn_discussion_current_role"));
+  assert.ok(immutableTimestampsMigration.includes("new.created_at is distinct from old.created_at"));
+  assert.ok(immutableTimestampsMigration.includes("Discussion identity, scope, and original timestamp fields cannot be changed."));
 });
 
 

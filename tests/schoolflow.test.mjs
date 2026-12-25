@@ -40,6 +40,12 @@ import {
 import { getSupabaseServerConfig } from "../api/_lib/auth.js";
 import { canUserViewLearnResource, handleLearnRequest } from "../api/_lib/learn.js";
 import {
+  LEARN_MAX_VIDEO_FILE_SIZE_BYTES,
+  hasValidMp4Signature,
+  sanitizeLearnVideoFilename,
+  validateMp4UploadCandidate,
+} from "../src/learn-utils.js";
+import {
   sanitizeStudentPhotoUrl,
   getStudentInitials,
   scopeRecordsToChild,
@@ -5494,4 +5500,62 @@ test("SchoolFlow Learn reading state, progress, and bookmarks are scoped to a vi
   assert.equal(removeBookmarkRes.out.statusCode, 200);
   assert.equal(removeBookmarkRes.out.json.bookmarked, false);
   assert.equal(deletedBookmark, true);
+});
+
+
+test("SchoolFlow Learn accepts only valid MP4 practical lessons within the 25 MiB ceiling", () => {
+  const headerBytes = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+  assert.equal(hasValidMp4Signature(headerBytes), true);
+  assert.equal(hasValidMp4Signature(new Uint8Array([0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70, 0, 0, 0, 0])), false);
+  assert.equal(LEARN_MAX_VIDEO_FILE_SIZE_BYTES, 25 * 1024 * 1024);
+
+  const valid = validateMp4UploadCandidate({
+    filename: "Biology Lab.mp4",
+    mimeType: "video/mp4",
+    fileSizeBytes: 1024 * 1024,
+    headerBytes,
+  });
+  assert.equal(valid.valid, true);
+  assert.equal(valid.mimeType, "video/mp4");
+  assert.equal(valid.sanitizedFilename, "biology-lab.mp4");
+
+  assert.equal(validateMp4UploadCandidate({
+    filename: "malware.exe",
+    mimeType: "video/mp4",
+    fileSizeBytes: 1024,
+    headerBytes,
+  }).valid, false);
+  assert.equal(validateMp4UploadCandidate({
+    filename: "fake.mp4",
+    mimeType: "video/mp4",
+    fileSizeBytes: 1024,
+    headerBytes: new Uint8Array([1, 2, 3, 4]),
+  }).valid, false);
+  assert.equal(validateMp4UploadCandidate({
+    filename: "oversized.mp4",
+    mimeType: "video/mp4",
+    fileSizeBytes: LEARN_MAX_VIDEO_FILE_SIZE_BYTES + 1,
+    headerBytes,
+  }).valid, false);
+  assert.equal(validateMp4UploadCandidate({
+    filename: "wrong-type.mp4",
+    mimeType: "application/pdf",
+    fileSizeBytes: 1024,
+    headerBytes,
+  }).valid, false);
+  assert.equal(sanitizeLearnVideoFilename("../../Unsafe Name.MP4"), "unsafe-name.mp4");
+});
+
+test("SchoolFlow Learn MP4 migration preserves private upload-intent controls and the 25 MiB limit", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225190000_schoolflow_learn_mp4_video_support.sql"),
+    "utf8"
+  );
+  assert.ok(migration.includes("array['application/pdf', 'video/mp4']"));
+  assert.ok(migration.includes("public = false"));
+  assert.ok(migration.includes("file_size_limit = 26214400"));
+  assert.ok(migration.includes("schoolflow_learn_upload_intent_authorized(name)"));
+  assert.ok(migration.includes("resource_type = 'video_file'"));
+  assert.ok(migration.includes("schoolflow_finalize_learn_upload"));
+  assert.ok(migration.includes("schoolflow_reserve_learn_upload_intent"));
 });

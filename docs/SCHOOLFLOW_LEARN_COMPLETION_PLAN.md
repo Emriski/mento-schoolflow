@@ -52,7 +52,7 @@
 - Added within-chapter search, previous/next navigation, text-size controls, bookmarks, and per-signed-in-user reading position/bookmarks saved on that user's device.
 - Chapter cache is bounded to the latest 20 chapter responses to avoid bulk downloading and to reduce repeat API calls. Uncached chapters require internet access.
 - Enabled the Scripture Library collection for existing and newly provisioned schools through a Staging migration and the default collection seed. No sample school data or scripture resource records were inserted.
-- Automated tests, syntax checks, and the build passed for the initial Scripture reader commit; a fresh CI run is required after the latest per-user persistence changes. Authenticated portal acceptance remains pending.
+- The latest GitHub Actions run passed all 86 automated tests, JavaScript syntax checks, and the SchoolFlow build, including the per-user persistence changes. Authenticated portal acceptance remains pending.
 
 Sources:
 - Bible text/source: https://ebible.org/eng-web/copyright.htm
@@ -69,7 +69,7 @@ Sources:
 - Reused the existing WebRTC meeting room, including its live chat and collaborative whiteboard, instead of creating a second video/whiteboard implementation.
 - Added Staging migrations for class discussion tables, tenant/class RLS, realtime publication, student meeting visibility, and staff-only meeting management.
 - Verified the new discussion tables have authenticated-only RLS policies, discussion helper functions are not executable by anon, and no discussion posts/replies or sample schools were created.
-- The first classroom CI run caught one overly strict static test assertion; the assertion was corrected. The subsequent run passed all 86 tests, JavaScript syntax checks, and the SchoolFlow build. A fresh run is pending after a small responsive-layout adjustment.
+- The first classroom CI run caught one overly strict static test assertion; the assertion was corrected. The latest run passed all 86 tests, JavaScript syntax checks, and the SchoolFlow build, including the responsive layout and policy/index migrations.
 - Authenticated classroom acceptance remains pending because Staging has no school, class, student, parent, or staff test records. No sample accounts or records were created.
 
 ## Delivery phases

@@ -1059,6 +1059,7 @@ export async function handleLearnRequest(req, res, deps = {}) {
         isPlatformOwner,
         role,
         portal: auth.portal,
+        userId: auth.userId,
         schoolId,
         schoolName: schoolInfo?.name || "Your School",
         studentClassId: auth.classId || null,

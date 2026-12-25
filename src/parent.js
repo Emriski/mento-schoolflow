@@ -176,6 +176,8 @@ function mountParentLearnLibrary(){
   portalMode:'parent',
   getAccessToken:getSessionAccessToken,
   getSchoolId:()=>schoolId||'',
+  getUserName:()=>user?.user_metadata?.full_name||user?.email||'',
+  getUserId:()=>user?.id||'',
   onNotify:(text,type)=>showToast(text,{type:type||'info'}),
  });
 }

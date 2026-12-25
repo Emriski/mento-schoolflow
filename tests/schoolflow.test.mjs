@@ -6453,5 +6453,128 @@ test("SchoolFlow Learn: SQL migrations, Storage RLS, Standard billing isolation,
   assert.doesNotMatch(readerUi, /SUPABASE_SERVICE_ROLE_KEY/);
 });
 
+test("SchoolFlow Learn: reading progress, page bookmarks, Personal Library cross-check, and document-role filtering", async () => {
+  const {
+    buildLearnReadingStorageKey,
+    computeReadingProgressPercent,
+    recordResourceProgress,
+    toggleResourceBookmark,
+    toggleResourceSaved,
+    buildContinueLearningList,
+    buildPersonalLibraryData,
+    filterLearnResources,
+    getLearnFirstName,
+  } = await import("../src/learn-utils.js");
+
+  assert.equal(getLearnFirstName("Adaeze Okonkwo", "student"), "Adaeze");
+  assert.equal(getLearnFirstName("ada@school.edu.ng", "student"), "Scholar");
+  assert.equal(getLearnFirstName("", "teacher"), "Teacher");
+
+  // Scoped storage keys isolate different schools and users
+  assert.notEqual(
+    buildLearnReadingStorageKey("school-1", "user-a"),
+    buildLearnReadingStorageKey("school-2", "user-a")
+  );
+  assert.notEqual(
+    buildLearnReadingStorageKey("school-1", "user-a"),
+    buildLearnReadingStorageKey("school-1", "user-b")
+  );
+
+  assert.equal(computeReadingProgressPercent(5, 20), 25);
+  assert.equal(computeReadingProgressPercent(25, 20), 100);
+  assert.equal(computeReadingProgressPercent(1, 0), 0);
+
+  let state = {};
+  state = recordResourceProgress(state, "res-1", {
+    page: 12,
+    totalPages: 48,
+    openedAt: "2026-12-24T10:00:00.000Z",
+  });
+  state = toggleResourceBookmark(state, "res-1", 12);
+  state = toggleResourceBookmark(state, "res-1", 4);
+  state = toggleResourceSaved(state, "res-1", "2026-12-24T10:05:00.000Z");
+
+  // Record progress on a second resource that the user later loses access to
+  state = recordResourceProgress(state, "res-revoked", {
+    page: 3,
+    totalPages: 10,
+    openedAt: "2026-12-24T11:00:00.000Z",
+  });
+  state = toggleResourceSaved(state, "res-revoked", "2026-12-24T11:01:00.000Z");
+
+  const authorizedResources = [
+    {
+      id: "res-1",
+      title: "Senior Mathematics Book 1",
+      subject_name: "Mathematics",
+      document_role: "primary",
+      approval_status: "approved",
+    },
+    {
+      id: "res-2",
+      title: "2026 WAEC Maths Marking Scheme",
+      subject_name: "Mathematics",
+      document_role: "marking_scheme",
+      approval_status: "approved",
+    },
+  ];
+
+  const continueList = buildContinueLearningList(authorizedResources, state, 4);
+  assert.equal(continueList.length, 1);
+  assert.equal(continueList[0].resource.id, "res-1");
+  assert.equal(continueList[0].lastPage, 12);
+  assert.equal(continueList[0].percent, 25);
+
+  const personal = buildPersonalLibraryData(authorizedResources, state);
+  assert.deepEqual(personal.savedItems.map((i) => i.resource.id), ["res-1"]);
+  assert.deepEqual(personal.bookmarkedPages.map((b) => b.page), [4, 12]);
+  assert.deepEqual(personal.recentItems.map((i) => i.resource.id), ["res-1"]);
+
+  // Toggle bookmark off removes page cleanly
+  state = toggleResourceBookmark(state, "res-1", 4);
+  const personalAfterUnbookmark = buildPersonalLibraryData(authorizedResources, state);
+  assert.deepEqual(personalAfterUnbookmark.bookmarkedPages.map((b) => b.page), [12]);
+
+  // Document role filtering works in filterLearnResources
+  const schemesOnly = filterLearnResources(authorizedResources, { documentRole: "marking_scheme" });
+  assert.deepEqual(schemesOnly.map((r) => r.id), ["res-2"]);
+});
+
+test("SchoolFlow Learn: Scripture Library (Bible/Quran index), Practical Lessons hub, and upgraded PDF reader contracts", async () => {
+  const { BIBLE_BOOKS_INDEX, QURAN_SURAHS_INDEX } = await import("../src/learn-scripture-index.js");
+  assert.equal(BIBLE_BOOKS_INDEX.length, 66);
+  assert.equal(BIBLE_BOOKS_INDEX.filter((b) => b.testament === "Old Testament").length, 39);
+  assert.equal(BIBLE_BOOKS_INDEX.filter((b) => b.testament === "New Testament").length, 27);
+  assert.equal(QURAN_SURAHS_INDEX.length, 114);
+  assert.equal(QURAN_SURAHS_INDEX[0].name, "Al-Fatihah");
+  assert.equal(QURAN_SURAHS_INDEX[113].name, "An-Nas");
+
+  const scriptureHub = fs.readFileSync(path.resolve("src/learn-scripture-hub.jsx"), "utf8");
+  assert.ok(scriptureHub.includes("Open Bible Reader"));
+  assert.ok(scriptureHub.includes("Open Quran Reader"));
+  assert.ok(scriptureHub.includes("Licensed Scripture Text Backend Not Connected Yet"));
+  assert.doesNotMatch(scriptureHub, /SUPABASE_SERVICE_ROLE_KEY/);
+
+  const practicalHub = fs.readFileSync(path.resolve("src/learn-practical-hub.jsx"), "utf8");
+  assert.ok(practicalHub.includes("Video Streaming Backend Not Yet Connected"));
+  assert.doesNotMatch(practicalHub, /<video/i);
+  assert.doesNotMatch(practicalHub, /SUPABASE_SERVICE_ROLE_KEY/);
+
+  const readerUi = fs.readFileSync(path.resolve("src/learn-pdf-reader.jsx"), "utf8");
+  assert.ok(readerUi.includes("initialPage"));
+  assert.ok(readerUi.includes("onToggleBookmark"));
+  assert.ok(readerUi.includes("onProgressChange"));
+  assert.ok(readerUi.includes("Bookmarked Pages"));
+
+  const learnUi = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  assert.ok(learnUi.includes("Continue Learning"));
+  assert.ok(learnUi.includes("Personal Library"));
+  assert.ok(learnUi.includes("E-books &amp; Textbooks"));
+  assert.ok(learnUi.includes("Past Questions &amp; Test Papers"));
+  assert.ok(learnUi.includes("Practical Lessons"));
+  assert.ok(learnUi.includes("Scripture Library"));
+});
+
+
 
 

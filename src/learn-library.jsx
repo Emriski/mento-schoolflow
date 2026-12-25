@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { LearnPdfReader } from "./learn-pdf-reader.jsx";
+import { LearnScriptureHub } from "./learn-scripture-hub.jsx";
+import { LearnPracticalHub } from "./learn-practical-hub.jsx";
 import {
   AUDIENCE_SCOPES,
   DOCUMENT_ROLES,
@@ -9,20 +11,39 @@ import {
   LEARN_MAX_FILE_SIZE_BYTES,
   LICENSE_TYPES,
   TERM_LABELS,
+  buildContinueLearningList,
   buildLearnBreadcrumbs,
+  buildLearnReadingStorageKey,
+  buildPersonalLibraryData,
+  computeReadingProgressPercent,
   filterLearnResources,
   formatFileSize,
   getDocumentRoleLabel,
   getEducationLevelLabel,
+  getLearnFirstName,
   getLicenseTypeLabel,
+  normalizeReadingEntry,
+  recordResourceProgress,
   resolveClassEducationLevel,
+  toggleResourceBookmark,
+  toggleResourceSaved,
   validatePdfUploadCandidate,
 } from "./learn-utils.js";
 
-function CollectionIcon({ iconKey }) {
-  if (iconKey === "exam") {
+function CategoryIcon({ categoryKey }) {
+  if (categoryKey === "past_questions" || categoryKey === "exam") {
     return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg
+        width="22"
+        height="22"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
         <polyline points="14 2 14 8 20 8" />
         <line x1="9" y1="13" x2="15" y2="13" />
@@ -30,27 +51,64 @@ function CollectionIcon({ iconKey }) {
       </svg>
     );
   }
-  if (iconKey === "lab") {
+  if (categoryKey === "practical_videos" || categoryKey === "lab") {
     return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg
+        width="22"
+        height="22"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
         <path d="M9 3h6" />
         <path d="M10 3v6.2l-4.7 8.1A2 2 0 0 0 7 20.3h10a2 2 0 0 0 1.7-3L14 9.2V3" />
       </svg>
     );
   }
-  if (iconKey === "scroll") {
+  if (categoryKey === "scripture" || categoryKey === "scroll") {
     return (
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M8 21h12a2 2 0 0 0 2-2v-2H10v2a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v3h4" />
-        <path d="M19 17V5a2 2 0 0 0-2-2H4" />
+      <svg
+        width="22"
+        height="22"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+        <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
       </svg>
     );
   }
   return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
       <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
     </svg>
   );
+}
+
+function getCategoryAccentKey(collectionType) {
+  if (collectionType === "past_questions") return "past";
+  if (collectionType === "practical_videos") return "practical";
+  if (collectionType === "scripture") return "scripture";
+  return "ebooks";
 }
 
 function uploadFileWithProgress(signedUrl, file, onProgress) {
@@ -80,7 +138,8 @@ function uploadFileWithProgress(signedUrl, file, onProgress) {
         reject(new Error(errText));
       }
     };
-    xhr.onerror = () => reject(new Error("Network error while uploading PDF. Please check your connection and try again."));
+    xhr.onerror = () =>
+      reject(new Error("Network error while uploading PDF. Please check your connection and try again."));
     xhr.onabort = () => reject(new Error("Upload was cancelled."));
     xhr.send(file);
   });
@@ -90,6 +149,8 @@ function SchoolFlowLearnApp({
   portalMode = "staff",
   getAccessToken,
   getSchoolId,
+  getUserName,
+  getUserId,
   onNotify,
   onBootstrapData,
 }) {
@@ -97,20 +158,33 @@ function SchoolFlowLearnApp({
   const [error, setError] = useState("");
   const [data, setData] = useState(null);
 
-  // Navigation hierarchy state
+  // Top-level Learn section: home | browse | personal | scripture | practical
+  const [activeSection, setActiveSection] = useState("home");
+  const [personalTab, setPersonalTab] = useState("saved"); // saved | bookmarks | recent
+
+  // Navigation hierarchy state (for E-books, Past Questions, & custom collections)
   const [selectedCollectionId, setSelectedCollectionId] = useState("");
   const [selectedLevel, setSelectedLevel] = useState("");
   const [selectedClassId, setSelectedClassId] = useState("");
   const [selectedSubject, setSelectedSubject] = useState("");
   const [selectedYear, setSelectedYear] = useState("");
+
+  // Discovery filters
+  const [discoveryCollectionId, setDiscoveryCollectionId] = useState("");
+  const [discoverySubject, setDiscoverySubject] = useState("");
+  const [discoveryClassId, setDiscoveryClassId] = useState("");
+  const [discoveryDocRole, setDiscoveryDocRole] = useState("");
   const [termFilter, setTermFilter] = useState("");
   const [examTypeFilter, setExamTypeFilter] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all"); // all | pending_review | my_uploads
   const [selectedResourceId, setSelectedResourceId] = useState("");
 
+  // Per-user device-local reading state (progress, page bookmarks, saved resources)
+  const [readingState, setReadingState] = useState({});
+
   // Modals & reader state
-  const [readerState, setReaderState] = useState(null); // { resource, signedUrl, canDownload, filename }
+  const [readerState, setReaderState] = useState(null); // { resource, signedUrl, canDownload, filename, initialPage }
   const [openingReaderId, setOpeningReaderId] = useState("");
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showAdminDrawer, setShowAdminDrawer] = useState(false);
@@ -119,9 +193,11 @@ function SchoolFlowLearnApp({
   const [rejectingId, setRejectingId] = useState("");
   const [rejectReason, setRejectReason] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState("");
+  const [busyAction, setBusyAction] = useState("");
+
+  // Related document linking state
   const [linkTargetId, setLinkTargetId] = useState("");
   const [linkType, setLinkType] = useState("marking_scheme");
-  const [busyAction, setBusyAction] = useState("");
 
   // Upload form state
   const [uploadForm, setUploadForm] = useState({
@@ -150,45 +226,59 @@ function SchoolFlowLearnApp({
   const [uploadError, setUploadError] = useState("");
   const [uploading, setUploading] = useState(false);
 
-  // Collection creation form state
+  // Admin custom collection form
   const [newCollectionForm, setNewCollectionForm] = useState({
     title: "",
     description: "",
     collectionType: "general",
   });
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const notify = useCallback(
     (msg, type = "info") => {
-      if (typeof onNotify === "function") onNotify(msg, type);
+      if (typeof onNotify === "function") {
+        onNotify(msg, type);
+      }
     },
     [onNotify]
   );
 
   const apiCall = useCallback(
-    async (method, path, body) => {
+    async (method, path, body = null) => {
       const token = await getAccessToken?.();
-      if (!token) throw new Error("Your sign-in session has expired. Please sign in again.");
-      const schoolId = typeof getSchoolId === "function" ? getSchoolId() : "";
+      if (!token) {
+        throw new Error("Your session has expired. Please sign in again.");
+      }
+      const schoolId = getSchoolId?.() || "";
       const headers = {
         Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "X-SchoolFlow-Portal": portalMode,
       };
-      if (schoolId) headers["X-SchoolFlow-School-Id"] = schoolId;
-      if (body !== undefined) headers["Content-Type"] = "application/json";
+      if (schoolId) headers["x-schoolflow-school-id"] = schoolId;
+      if (body) headers["Content-Type"] = "application/json";
 
       const res = await fetch(path, {
         method,
         headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
+        body: body ? JSON.stringify(body) : undefined,
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(json?.error || "SchoolFlow Learn request failed.");
+        const message = json?.error || json?.message || "Request failed.";
+        const err = new Error(message);
+        err.status = res.status;
+        err.code = json?.code || "";
+        throw err;
       }
       return json;
     },
-    [getAccessToken, getSchoolId, portalMode]
+    [getAccessToken, getSchoolId]
   );
 
   const loadLibrary = useCallback(
@@ -197,12 +287,14 @@ function SchoolFlowLearnApp({
       setError("");
       try {
         const payload = await apiCall("GET", "/api/learn?view=bootstrap");
+        if (!mountedRef.current) return;
         setData(payload);
-        if (typeof onBootstrapData === "function") onBootstrapData(payload);
+        onBootstrapData?.(payload);
       } catch (err) {
+        if (!mountedRef.current) return;
         setError(err?.message || "Unable to load SchoolFlow Learn.");
       } finally {
-        setLoading(false);
+        if (mountedRef.current && !silent) setLoading(false);
       }
     },
     [apiCall, onBootstrapData]
@@ -212,11 +304,50 @@ function SchoolFlowLearnApp({
     loadLibrary();
   }, [loadLibrary]);
 
+  // Load & persist reading progress/bookmarks/saved state scoped to schoolId + userId
+  const effectiveSchoolId = data?.schoolId || getSchoolId?.() || "";
+  const effectiveUserId = data?.userId || getUserId?.() || "";
+  const readingStorageKey = useMemo(
+    () => buildLearnReadingStorageKey(effectiveSchoolId, effectiveUserId),
+    [effectiveSchoolId, effectiveUserId]
+  );
+
+  useEffect(() => {
+    if (!effectiveSchoolId) return;
+    try {
+      const raw = window.localStorage.getItem(readingStorageKey);
+      const parsed = raw ? JSON.parse(raw) : {};
+      setReadingState(parsed && typeof parsed === "object" ? parsed : {});
+    } catch {
+      setReadingState({});
+    }
+  }, [readingStorageKey, effectiveSchoolId]);
+
+  const updateReadingState = useCallback(
+    (updater) => {
+      setReadingState((prev) => {
+        const next = updater(prev || {});
+        try {
+          window.localStorage.setItem(readingStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore localStorage quota errors
+        }
+        return next;
+      });
+    },
+    [readingStorageKey]
+  );
+
   const role = data?.role || (portalMode === "student" ? "student" : portalMode === "parent" ? "parent" : "teacher");
-  const isLeadership = role === "admin" || role === "head_teacher";
-  const isAdmin = role === "admin";
+  const isAdmin = role === "admin" || role === "super_admin";
+  const isHeadTeacher = role === "head_teacher";
+  const isLeadership = isAdmin || isHeadTeacher;
   const isTeacher = role === "teacher";
   const canUpload = isLeadership || isTeacher;
+  const firstName = useMemo(
+    () => getLearnFirstName(getUserName?.() || "", role),
+    [getUserName, role]
+  );
 
   const collections = useMemo(() => data?.collections || [], [data]);
   const resources = useMemo(() => data?.resources || [], [data]);
@@ -227,58 +358,43 @@ function SchoolFlowLearnApp({
     [data]
   );
 
+  const collectionMap = useMemo(
+    () => new Map(collections.map((c) => [c.id, c])),
+    [collections]
+  );
+
+  // Core 4 primary categories + any custom collections
+  const primaryCategoryCollections = useMemo(() => {
+    const ebooks = collections.find((c) => c.collection_type === "ebooks") || null;
+    const pastQuestions = collections.find((c) => c.collection_type === "past_questions") || null;
+    const practical = collections.find((c) => c.collection_type === "practical_videos") || null;
+    const scripture = collections.find((c) => c.collection_type === "scripture") || null;
+    return { ebooks, pastQuestions, practical, scripture };
+  }, [collections]);
+
+  const customCollections = useMemo(
+    () =>
+      collections.filter(
+        (c) =>
+          !["ebooks", "past_questions", "practical_videos", "scripture"].includes(c.collection_type)
+      ),
+    [collections]
+  );
+
   const selectedCollection = useMemo(
     () => collections.find((c) => c.id === selectedCollectionId) || null,
     [collections, selectedCollectionId]
   );
-
   const selectedClassRow = useMemo(
     () => classes.find((c) => c.id === selectedClassId) || null,
     [classes, selectedClassId]
   );
-
   const selectedResource = useMemo(
     () => resources.find((r) => r.id === selectedResourceId) || null,
     [resources, selectedResourceId]
   );
 
   const isPastQuestionsCollection = selectedCollection?.collection_type === "past_questions";
-
-  // Search or status queue bypasses drill-down to show direct matches
-  const isFlatListMode =
-    Boolean(searchQuery.trim()) || statusFilter !== "all";
-
-  const scopedResources = useMemo(() => {
-    let list = resources;
-    if (statusFilter === "pending_review") {
-      list = list.filter((r) => r.approval_status === "pending_review");
-    } else if (statusFilter === "my_uploads") {
-      // Teachers only see their own pending/rejected or all own uploads
-      list = list.filter((r) => r.approval_status !== "approved" || r.uploaded_by);
-    }
-    return filterLearnResources(list, {
-      collectionId: isFlatListMode ? "" : selectedCollectionId,
-      educationLevel: isFlatListMode ? "" : selectedLevel,
-      classId: isFlatListMode ? "" : selectedClassId,
-      subjectName: isFlatListMode ? "" : selectedSubject,
-      academicYear: isFlatListMode ? "" : selectedYear,
-      termLabel: termFilter,
-      examType: examTypeFilter,
-      query: searchQuery,
-    });
-  }, [
-    resources,
-    statusFilter,
-    isFlatListMode,
-    selectedCollectionId,
-    selectedLevel,
-    selectedClassId,
-    selectedSubject,
-    selectedYear,
-    termFilter,
-    examTypeFilter,
-    searchQuery,
-  ]);
 
   const collectionCounts = useMemo(() => {
     const map = new Map();
@@ -289,7 +405,98 @@ function SchoolFlowLearnApp({
     return map;
   }, [resources]);
 
-  // Available education levels inside selected collection
+  // Derived Continue Learning & Personal Library (strictly cross-checked against live authorized resources)
+  const continueLearningItems = useMemo(
+    () => buildContinueLearningList(resources, readingState, 4),
+    [resources, readingState]
+  );
+
+  const personalLibrary = useMemo(
+    () => buildPersonalLibraryData(resources, readingState),
+    [resources, readingState]
+  );
+
+  const personalCount =
+    personalLibrary.savedItems.length + personalLibrary.bookmarkedPages.length;
+
+  // Resources for Scripture & Practical hubs
+  const scriptureResources = useMemo(() => {
+    const colId = primaryCategoryCollections.scripture?.id;
+    if (!colId) return [];
+    return resources.filter((r) => r.collection_id === colId && r.approval_status !== "archived");
+  }, [resources, primaryCategoryCollections.scripture]);
+
+  const practicalResources = useMemo(() => {
+    const colId = primaryCategoryCollections.practical?.id;
+    if (!colId) return [];
+    return resources.filter((r) => r.collection_id === colId && r.approval_status !== "archived");
+  }, [resources, primaryCategoryCollections.practical]);
+
+  // Distinct subject list from school subjects + existing resources
+  const availableSubjectNames = useMemo(() => {
+    const set = new Set();
+    for (const s of subjects) {
+      if (s?.name) set.add(s.name.trim());
+    }
+    for (const r of resources) {
+      if (r?.subject_name) set.add(r.subject_name.trim());
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [subjects, resources]);
+
+  // Resources filtered for Browse / Search / Moderation / My Uploads
+  const discoveryResources = useMemo(() => {
+    let list = resources.filter((r) => r.approval_status !== "archived");
+    if (statusFilter === "pending_review") {
+      list = list.filter((r) => r.approval_status === "pending_review");
+    } else if (statusFilter === "my_uploads") {
+      list = effectiveUserId
+        ? list.filter((r) => r.uploaded_by === effectiveUserId)
+        : list.filter((r) => r.approval_status !== "approved" || r.uploaded_by);
+    }
+    return filterLearnResources(list, {
+      collectionId: discoveryCollectionId,
+      subjectName: discoverySubject,
+      classId: discoveryClassId,
+      documentRole: discoveryDocRole,
+      query: searchQuery,
+    });
+  }, [
+    resources,
+    statusFilter,
+    effectiveUserId,
+    discoveryCollectionId,
+    discoverySubject,
+    discoveryClassId,
+    discoveryDocRole,
+    searchQuery,
+  ]);
+
+  // Hierarchical drill-down memos (preserved for E-books, Past Questions, & Custom Collections)
+  const scopedDrillResources = useMemo(() => {
+    return filterLearnResources(
+      resources.filter((r) => r.approval_status !== "archived"),
+      {
+        collectionId: selectedCollectionId,
+        educationLevel: selectedLevel,
+        classId: selectedClassId,
+        subjectName: selectedSubject,
+        academicYear: selectedYear,
+        termLabel: termFilter,
+        examType: examTypeFilter,
+      }
+    );
+  }, [
+    resources,
+    selectedCollectionId,
+    selectedLevel,
+    selectedClassId,
+    selectedSubject,
+    selectedYear,
+    termFilter,
+    examTypeFilter,
+  ]);
+
   const levelsInCollection = useMemo(() => {
     if (!selectedCollectionId) return [];
     const inCol = resources.filter(
@@ -302,7 +509,6 @@ function SchoolFlowLearnApp({
     })).filter((lvl) => lvl.count > 0 || (isLeadership && lvl.classCount > 0));
   }, [selectedCollectionId, resources, classes, isLeadership]);
 
-  // Classes inside selected level
   const classesInLevel = useMemo(() => {
     if (!selectedCollectionId || !selectedLevel) return [];
     const inLevel = resources.filter(
@@ -311,7 +517,7 @@ function SchoolFlowLearnApp({
         r.education_level === selectedLevel &&
         r.approval_status !== "archived"
     );
-    const matchingClasses = classes
+    return classes
       .filter((c) => resolveClassEducationLevel(c) === selectedLevel)
       .map((c) => ({
         ...c,
@@ -327,10 +533,16 @@ function SchoolFlowLearnApp({
         }
         return c.count > 0 || isLeadership;
       });
-    return matchingClasses;
-  }, [selectedCollectionId, selectedLevel, resources, classes, role, data?.studentClassId, isLeadership]);
+  }, [
+    selectedCollectionId,
+    selectedLevel,
+    resources,
+    classes,
+    role,
+    data?.studentClassId,
+    isLeadership,
+  ]);
 
-  // Subjects inside selected class (or level if no classes)
   const subjectsInScope = useMemo(() => {
     if (!selectedCollectionId || !selectedLevel) return [];
     const list = filterLearnResources(resources, {
@@ -349,7 +561,6 @@ function SchoolFlowLearnApp({
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [selectedCollectionId, selectedLevel, selectedClassId, resources]);
 
-  // Academic years inside Past Questions subject
   const yearsInSubject = useMemo(() => {
     if (!isPastQuestionsCollection || !selectedSubject) return [];
     const list = filterLearnResources(resources, {
@@ -386,21 +597,54 @@ function SchoolFlowLearnApp({
         academicYear: selectedYear,
         resourceTitle: selectedResource?.title || "",
       }),
-    [selectedCollection, selectedLevel, selectedClassRow, selectedSubject, selectedYear, selectedResource]
+    [
+      selectedCollection,
+      selectedLevel,
+      selectedClassRow,
+      selectedSubject,
+      selectedYear,
+      selectedResource,
+    ]
   );
+
+  // Recent school resources preview for Home
+  const recentSchoolResources = useMemo(() => {
+    return resources
+      .filter((r) => r.approval_status === "approved")
+      .slice(0, 6);
+  }, [resources]);
+
+  const resetDrillDown = () => {
+    setSelectedCollectionId("");
+    setSelectedLevel("");
+    setSelectedClassId("");
+    setSelectedSubject("");
+    setSelectedYear("");
+    setTermFilter("");
+    setExamTypeFilter("");
+    setSelectedResourceId("");
+  };
+
+  const navigateSection = (section, { status = "all", clearSearch = false } = {}) => {
+    resetDrillDown();
+    setShowAdminDrawer(false);
+    setStatusFilter(status);
+    if (clearSearch) {
+      setSearchQuery("");
+      setDiscoveryCollectionId("");
+      setDiscoverySubject("");
+      setDiscoveryClassId("");
+      setDiscoveryDocRole("");
+    }
+    setActiveSection(section);
+  };
 
   const handleBreadcrumbClick = (step) => {
     setSelectedResourceId("");
-    setSearchQuery("");
     setStatusFilter("all");
     if (step === "home") {
-      setSelectedCollectionId("");
-      setSelectedLevel("");
-      setSelectedClassId("");
-      setSelectedSubject("");
-      setSelectedYear("");
-      setTermFilter("");
-      setExamTypeFilter("");
+      resetDrillDown();
+      setActiveSection("home");
     } else if (step === "collection") {
       setSelectedLevel("");
       setSelectedClassId("");
@@ -428,9 +672,14 @@ function SchoolFlowLearnApp({
     }
   };
 
-  const openResourceInReader = async (resource) => {
+  const openResourceInReader = async (resource, explicitPage = null) => {
     if (!resource?.id) return;
     setOpeningReaderId(resource.id);
+    const savedEntry = normalizeReadingEntry(readingState[resource.id]);
+    const startPage = Math.max(
+      1,
+      Math.floor(Number(explicitPage || savedEntry.lastPage || 1))
+    );
     try {
       const resp = await apiCall("POST", "/api/learn", {
         action: "read_url",
@@ -442,7 +691,14 @@ function SchoolFlowLearnApp({
         signedUrl: resp.signedUrl,
         canDownload: Boolean(resp.canDownload),
         filename: resp.filename || resource.original_filename,
+        initialPage: startPage,
       });
+      updateReadingState((prev) =>
+        recordResourceProgress(prev, resource.id, {
+          page: startPage,
+          totalPages: savedEntry.totalPages,
+        })
+      );
     } catch (err) {
       notify(err?.message || "Could not open this PDF.", "error");
     } finally {
@@ -471,16 +727,47 @@ function SchoolFlowLearnApp({
     }
   };
 
-  const openUploadModalWithContext = () => {
+  const handleToggleSaveResource = (resourceId) => {
+    const wasSaved = Boolean(normalizeReadingEntry(readingState[resourceId]).saved);
+    updateReadingState((prev) => toggleResourceSaved(prev, resourceId));
+    notify(
+      wasSaved ? "Removed from Personal Library." : "Saved to Personal Library.",
+      "info"
+    );
+  };
+
+  const handleToggleBookmarkPage = (resourceId, page) => {
+    const hadBookmark = normalizeReadingEntry(readingState[resourceId]).bookmarkedPages.includes(
+      page
+    );
+    updateReadingState((prev) => toggleResourceBookmark(prev, resourceId, page));
+    notify(
+      hadBookmark ? `Removed bookmark on page ${page}.` : `Bookmarked page ${page}.`,
+      "info"
+    );
+  };
+
+  const handleReaderProgressChange = useCallback(
+    (page, totalPages) => {
+      const resId = readerState?.resource?.id;
+      if (!resId) return;
+      updateReadingState((prev) =>
+        recordResourceProgress(prev, resId, { page, totalPages })
+      );
+    },
+    [readerState?.resource?.id, updateReadingState]
+  );
+
+  const openUploadModalWithContext = (forcedCollectionId = "") => {
     const firstActiveCol =
+      collections.find((c) => c.id === forcedCollectionId) ||
       collections.find((c) => c.id === selectedCollectionId && !c.is_coming_soon) ||
       collections.find((c) => !c.is_coming_soon && c.is_active !== false);
-    const defaultClasses =
-      selectedClassId
-        ? [selectedClassId]
-        : isTeacher
-          ? [...teacherAssignedClassIds].slice(0, 1)
-          : [];
+    const defaultClasses = selectedClassId
+      ? [selectedClassId]
+      : isTeacher
+        ? [...teacherAssignedClassIds].slice(0, 1)
+        : [];
     const defaultLevel =
       selectedLevel ||
       (defaultClasses[0]
@@ -785,21 +1072,29 @@ function SchoolFlowLearnApp({
     }
   };
 
+  // Loading Skeleton State
   if (loading && !data) {
     return (
-      <div className="sf-learn-shell">
-        <div className="sf-learn-empty-card">
-          <div className="sf-learn-spinner" aria-hidden="true" />
-          <p>Loading SchoolFlow Learn…</p>
+      <div className="sf-learn-shell" aria-busy="true" aria-label="Loading SchoolFlow Learn">
+        <div className="sf-learn-skeleton-hero" />
+        <div className="sf-learn-category-grid">
+          <div className="sf-learn-skeleton-card" />
+          <div className="sf-learn-skeleton-card" />
+          <div className="sf-learn-skeleton-card" />
+          <div className="sf-learn-skeleton-card" />
         </div>
       </div>
     );
   }
 
+  // Error State
   if (error && !data) {
     return (
       <div className="sf-learn-shell">
         <div className="sf-learn-empty-card">
+          <div className="sf-learn-empty-icon" aria-hidden="true">
+            <CategoryIcon categoryKey="books" />
+          </div>
           <h3>Could not open SchoolFlow Learn</h3>
           <p className="muted">{error}</p>
           <button type="button" className="sf-learn-btn-primary" onClick={() => loadLibrary()}>
@@ -816,19 +1111,23 @@ function SchoolFlowLearnApp({
       <div className="sf-learn-shell">
         <div className="sf-learn-locked-card">
           <div className="sf-learn-locked-icon" aria-hidden="true">
-            <CollectionIcon iconKey="books" />
+            <CategoryIcon categoryKey="books" />
           </div>
           <span className="sf-learn-kicker">Premium Add-On Module</span>
           <h2>SchoolFlow Learn — Digital Learning Library</h2>
           <p className="muted">
             SchoolFlow Learn gives your school a structured, private library for E-books, Textbooks,
-            and Past Questions with an in-app mobile PDF reader for teachers and students. It is
-            provisioned separately from your Standard SchoolFlow subscription.
+            Past Questions, Practical Lessons, and Scripture Study with an in-app mobile PDF reader.
+            It is provisioned separately from your Standard SchoolFlow subscription.
           </p>
           <div className="sf-learn-locked-meta">
-            <span>Status: <strong>{data.entitlement?.status || "Inactive"}</strong></span>
+            <span>
+              Status: <strong>{data.entitlement?.status || "Inactive"}</strong>
+            </span>
             <span>·</span>
-            <span>School: <strong>{data.schoolName || "Your School"}</strong></span>
+            <span>
+              School: <strong>{data.schoolName || "Your School"}</strong>
+            </span>
           </div>
           {isAdmin ? (
             <p className="sf-learn-locked-hint">
@@ -865,51 +1164,395 @@ function SchoolFlowLearnApp({
     );
   }
 
-  // Parent portal when school turned off allow_parent_access
-  if (data && role === "parent" && !data.parentAccessEnabled) {
+  // Parent access disabled by school settings
+  if (data && role === "parent" && data.parentAccessEnabled === false) {
     return (
       <div className="sf-learn-shell">
-        <div className="sf-learn-empty-card">
-          <h3>Parent library access is currently disabled</h3>
+        <div className="sf-learn-locked-card">
+          <div className="sf-learn-locked-icon" aria-hidden="true">
+            <CategoryIcon categoryKey="books" />
+          </div>
+          <span className="sf-learn-kicker">SchoolFlow Learn</span>
+          <h2>Parent Library Access Is Not Enabled</h2>
           <p className="muted">
-            Your school has not enabled parent browsing for SchoolFlow Learn. Students can continue
-            reading approved materials directly in the Student Portal.
+            Your school has not enabled parent read-only access to SchoolFlow Learn. Students can
+            sign in through the Student Portal to access their assigned study resources.
           </p>
         </div>
       </div>
     );
   }
 
-  const pendingCount = Number(data?.stats?.pendingReview || 0);
+  // Reusable polished Resource Card
+  const renderResourceCard = (res) => {
+    const col = collectionMap.get(res.collection_id);
+    const accentKey = getCategoryAccentKey(col?.collection_type);
+    const readingEntry = normalizeReadingEntry(readingState[res.id]);
+    const hasStarted = Boolean(readingEntry.lastOpenedAt && readingEntry.lastPage >= 1);
+    const pct = computeReadingProgressPercent(readingEntry.lastPage, readingEntry.totalPages);
+
+    const metaParts = [
+      res.subject_name || "General",
+      res.audience_scope === "all_students"
+        ? "All Students"
+        : res.audience_scope === "teachers_only"
+          ? "Teachers Only"
+          : res.audience_scope === "admin_only"
+            ? "Leadership Only"
+            : res.class_names?.length
+              ? res.class_names.slice(0, 2).join(", ") +
+                (res.class_names.length > 2 ? ` +${res.class_names.length - 2}` : "")
+              : getEducationLevelLabel(res.education_level),
+      "PDF",
+      formatFileSize(res.file_size_bytes),
+    ];
+    if (res.academic_year && col?.collection_type === "past_questions") {
+      metaParts.splice(2, 0, res.academic_year);
+    }
+
+    return (
+      <article key={res.id} className="sf-learn-resource-card">
+        <div className="sf-learn-resource-card-top">
+          <span className={`sf-learn-card-category sf-learn-card-category--${accentKey}`}>
+            {col?.title || "Library"}
+            {res.document_role && res.document_role !== "primary"
+              ? ` · ${getDocumentRoleLabel(res.document_role)}`
+              : ""}
+          </span>
+
+          <div className="sf-learn-resource-card-top-right">
+            {res.approval_status !== "approved" ? (
+              <span className={`sf-learn-status sf-learn-status--${res.approval_status}`}>
+                {res.approval_status.replace("_", " ")}
+              </span>
+            ) : null}
+            <button
+              type="button"
+              className={`sf-learn-icon-btn ${readingEntry.saved ? "is-saved" : ""}`}
+              onClick={() => handleToggleSaveResource(res.id)}
+              aria-pressed={readingEntry.saved}
+              aria-label={readingEntry.saved ? `Remove ${res.title} from saved` : `Save ${res.title}`}
+              title={readingEntry.saved ? "Saved in Personal Library" : "Save to Personal Library"}
+            >
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill={readingEntry.saved ? "currentColor" : "none"}
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          className="sf-learn-resource-card-body"
+          onClick={() => setSelectedResourceId(res.id)}
+        >
+          <h4 className="sf-learn-resource-card-title">{res.title}</h4>
+          {res.description ? <p className="sf-learn-resource-desc">{res.description}</p> : null}
+          <p className="sf-learn-resource-meta sf-num">{metaParts.filter(Boolean).join(" · ")}</p>
+        </button>
+
+        {hasStarted ? (
+          <div className="sf-learn-card-progress">
+            <div className="sf-learn-mini-progress-track">
+              <div
+                className="sf-learn-mini-progress-fill"
+                style={{ width: `${pct || 8}%` }}
+              />
+            </div>
+            <span className="sf-learn-card-progress-text sf-num">
+              {readingEntry.totalPages > 0
+                ? `Page ${readingEntry.lastPage} of ${readingEntry.totalPages} · ${pct}%`
+                : `Last opened at page ${readingEntry.lastPage}`}
+              {readingEntry.bookmarkedPages.length > 0
+                ? ` · ${readingEntry.bookmarkedPages.length} ${
+                    readingEntry.bookmarkedPages.length === 1 ? "bookmark" : "bookmarks"
+                  }`
+                : ""}
+            </span>
+          </div>
+        ) : null}
+
+        <div className="sf-learn-resource-card-actions">
+          <button
+            type="button"
+            className="sf-learn-btn-ghost sf-learn-btn-compact"
+            onClick={() => setSelectedResourceId(res.id)}
+          >
+            Details
+          </button>
+          <button
+            type="button"
+            className="sf-learn-btn-primary sf-learn-btn-compact"
+            disabled={openingReaderId === res.id}
+            onClick={() => openResourceInReader(res)}
+          >
+            {openingReaderId === res.id ? "Opening…" : hasStarted ? "Resume" : "Read"}
+          </button>
+        </div>
+      </article>
+    );
+  };
+
+  // Determine which drill-down stage we are on when inside a collection
+  const inCollectionDrillDown = Boolean(selectedCollectionId && !selectedResource);
+  let drillStage = "collections";
+  if (inCollectionDrillDown) {
+    if (!selectedLevel) {
+      drillStage = "levels";
+    } else if (!selectedClassId && classesInLevel.length > 0 && role !== "student") {
+      drillStage = "classes";
+    } else if (!selectedSubject) {
+      drillStage = "subjects";
+    } else if (isPastQuestionsCollection && !selectedYear) {
+      drillStage = "years";
+    } else {
+      drillStage = "resources";
+    }
+  }
+
   const uploadableClasses = isTeacher
     ? classes.filter((c) => teacherAssignedClassIds.has(c.id))
     : classes;
 
-  // Determine which drill-down stage we are rendering when not in flat search/queue mode
-  const renderDrilldownBody = () => {
-    if (selectedResource) {
-      const linked = Array.isArray(selectedResource.linked_resources)
-        ? selectedResource.linked_resources
-        : [];
-      const linkableCandidates = resources.filter(
-        (r) =>
-          r.id !== selectedResource.id &&
-          r.approval_status !== "archived" &&
-          !linked.some((l) => l.resource_id === r.id)
-      );
+  const selectedUploadCollection = collections.find((c) => c.id === uploadForm.collectionId);
+  const uploadIsPastQuestions = selectedUploadCollection?.collection_type === "past_questions";
+  const hasActiveDiscoveryFilters = Boolean(
+    searchQuery.trim() ||
+      discoveryCollectionId ||
+      discoverySubject ||
+      discoveryClassId ||
+      discoveryDocRole ||
+      statusFilter !== "all"
+  );
 
-      return (
+  // Selected resource reading state
+  const selectedResourceReading = selectedResource
+    ? normalizeReadingEntry(readingState[selectedResource.id])
+    : null;
+
+  return (
+    <div className="sf-learn-shell">
+      {/* Cohesive Learn Navigation Bar */}
+      <nav className="sf-learn-nav-bar" aria-label="SchoolFlow Learn sections">
+        <div className="sf-learn-nav-tabs">
+          <button
+            type="button"
+            className={`sf-learn-nav-tab ${
+              activeSection === "home" && !selectedCollectionId && !selectedResource
+                ? "is-active"
+                : ""
+            }`}
+            onClick={() => navigateSection("home", { clearSearch: true })}
+          >
+            Home
+          </button>
+          <button
+            type="button"
+            className={`sf-learn-nav-tab ${
+              activeSection === "browse" && statusFilter === "all" && !selectedResource
+                ? "is-active"
+                : ""
+            }`}
+            onClick={() => navigateSection("browse")}
+          >
+            Browse All
+          </button>
+          <button
+            type="button"
+            className={`sf-learn-nav-tab ${
+              activeSection === "personal" && !selectedResource ? "is-active" : ""
+            }`}
+            onClick={() => navigateSection("personal")}
+          >
+            Personal Library
+            {personalCount > 0 ? <span className="sf-learn-tab-count sf-num">{personalCount}</span> : null}
+          </button>
+
+          {isLeadership && (data?.stats?.pendingReview || 0) > 0 ? (
+            <button
+              type="button"
+              className={`sf-learn-nav-tab ${
+                activeSection === "browse" && statusFilter === "pending_review" ? "is-active" : ""
+              }`}
+              onClick={() => navigateSection("browse", { status: "pending_review" })}
+            >
+              Pending Review
+              <span className="sf-learn-tab-count sf-learn-tab-count--warn sf-num">
+                {data.stats.pendingReview}
+              </span>
+            </button>
+          ) : null}
+
+          {isTeacher ? (
+            <button
+              type="button"
+              className={`sf-learn-nav-tab ${
+                activeSection === "browse" && statusFilter === "my_uploads" ? "is-active" : ""
+              }`}
+              onClick={() => navigateSection("browse", { status: "my_uploads" })}
+            >
+              My Uploads
+            </button>
+          ) : null}
+        </div>
+
+        <div className="sf-learn-nav-actions">
+          {isLeadership ? (
+            <button
+              type="button"
+              className={`sf-learn-btn-secondary sf-learn-btn-compact ${
+                showAdminDrawer ? "is-active" : ""
+              }`}
+              onClick={() => setShowAdminDrawer((v) => !v)}
+            >
+              Manage &amp; Settings
+            </button>
+          ) : null}
+          {canUpload ? (
+            <button
+              type="button"
+              className="sf-learn-btn-primary sf-learn-btn-compact"
+              onClick={() => openUploadModalWithContext()}
+            >
+              + Upload PDF
+            </button>
+          ) : null}
+        </div>
+      </nav>
+
+      {/* Admin Settings & Custom Collections Drawer (Leadership Only) */}
+      {showAdminDrawer && isLeadership ? (
+        <section className="sf-learn-admin-panel" aria-label="SchoolFlow Learn settings">
+          <div className="sf-learn-admin-group">
+            <h4>Library Governance &amp; Permissions</h4>
+            <label className="sf-learn-toggle-row">
+              <input
+                type="checkbox"
+                checked={Boolean(data?.entitlement?.require_teacher_approval)}
+                disabled={busyAction === "setting:requireTeacherApproval"}
+                onChange={(e) => handleSettingToggle("requireTeacherApproval", e.target.checked)}
+              />
+              <div>
+                <strong>Require approval for teacher uploads</strong>
+                <small>
+                  When enabled, teacher PDFs go to Pending Review before students can read them.
+                </small>
+              </div>
+            </label>
+
+            <label className="sf-learn-toggle-row">
+              <input
+                type="checkbox"
+                checked={Boolean(data?.entitlement?.allow_student_downloads)}
+                disabled={busyAction === "setting:allowStudentDownloads"}
+                onChange={(e) => handleSettingToggle("allowStudentDownloads", e.target.checked)}
+              />
+              <div>
+                <strong>Allow student PDF downloads by default</strong>
+                <small>
+                  When off, students read securely inside the in-app PDF viewer without a Download
+                  button.
+                </small>
+              </div>
+            </label>
+
+            <label className="sf-learn-toggle-row">
+              <input
+                type="checkbox"
+                checked={Boolean(data?.entitlement?.allow_parent_access)}
+                disabled={busyAction === "setting:allowParentAccess"}
+                onChange={(e) => handleSettingToggle("allowParentAccess", e.target.checked)}
+              />
+              <div>
+                <strong>Enable Parent Portal read-only access</strong>
+                <small>
+                  Allows parents to view approved resources explicitly marked visible to parents for
+                  their children&apos;s classes.
+                </small>
+              </div>
+            </label>
+          </div>
+
+          <div className="sf-learn-admin-group">
+            <h4>Create Custom Collection</h4>
+            <form className="sf-learn-collection-form" onSubmit={handleCreateCollection}>
+              <input
+                type="text"
+                required
+                minLength={2}
+                maxLength={100}
+                placeholder="e.g. Literature Readers or Scheme of Work"
+                value={newCollectionForm.title}
+                onChange={(e) =>
+                  setNewCollectionForm((prev) => ({ ...prev, title: e.target.value }))
+                }
+              />
+              <input
+                type="text"
+                maxLength={240}
+                placeholder="Short description for teachers and students"
+                value={newCollectionForm.description}
+                onChange={(e) =>
+                  setNewCollectionForm((prev) => ({ ...prev, description: e.target.value }))
+                }
+              />
+              <button
+                type="submit"
+                className="sf-learn-btn-primary"
+                disabled={busyAction === "save_collection"}
+              >
+                {busyAction === "save_collection" ? "Creating…" : "Add Collection"}
+              </button>
+            </form>
+          </div>
+
+          {data?.stats?.storageQuotaBytes ? (
+            <div className="sf-learn-admin-storage">
+              <span className="sf-num">
+                Storage used: <strong>{formatFileSize(data.stats.usedStorageBytes || 0)}</strong> of{" "}
+                {formatFileSize(data.stats.storageQuotaBytes)}
+              </span>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      {/* RESOURCE DETAIL VIEW */}
+      {selectedResource ? (
         <article className="sf-learn-detail-card">
+          <div className="sf-learn-detail-crumb-row">
+            <button
+              type="button"
+              className="sf-learn-back-link"
+              onClick={() => setSelectedResourceId("")}
+            >
+              ← Back to Library
+            </button>
+          </div>
+
           <div className="sf-learn-detail-head">
             <div>
-              <span className="sf-learn-kicker">
+              <span
+                className={`sf-learn-card-category sf-learn-card-category--${getCategoryAccentKey(
+                  collectionMap.get(selectedResource.collection_id)?.collection_type
+                )}`}
+              >
+                {collectionMap.get(selectedResource.collection_id)?.title || "Library"} ·{" "}
                 {getDocumentRoleLabel(selectedResource.document_role)}
-                {selectedResource.subject_name ? ` · ${selectedResource.subject_name}` : ""}
-                {selectedResource.academic_year ? ` · ${selectedResource.academic_year}` : ""}
               </span>
               <h3>{selectedResource.title}</h3>
             </div>
-            {isLeadership || isTeacher ? (
+            {selectedResource.approval_status !== "approved" ? (
               <span className={`sf-learn-status sf-learn-status--${selectedResource.approval_status}`}>
                 {selectedResource.approval_status.replace("_", " ")}
               </span>
@@ -922,27 +1565,39 @@ function SchoolFlowLearnApp({
 
           <dl className="sf-learn-meta-grid">
             <div>
-              <dt>Level</dt>
+              <dt>Subject</dt>
+              <dd>{selectedResource.subject_name || "General"}</dd>
+            </div>
+            <div>
+              <dt>Education Level</dt>
               <dd>{getEducationLevelLabel(selectedResource.education_level)}</dd>
             </div>
             <div>
-              <dt>Audience</dt>
+              <dt>Assigned Classes</dt>
               <dd>
                 {selectedResource.audience_scope === "all_students"
-                  ? "All students"
+                  ? "All students in school"
                   : selectedResource.audience_scope === "teachers_only"
-                    ? "Teachers & leadership"
+                    ? "Teachers & leadership only"
                     : selectedResource.audience_scope === "admin_only"
-                      ? "Administrators only"
-                      : selectedResource.class_names?.length
-                        ? selectedResource.class_names.join(", ")
-                        : "Assigned classes"}
+                      ? "Leadership only"
+                      : selectedResource.class_names?.join(", ") || "Specific classes"}
               </dd>
             </div>
-            {selectedResource.term_label ? (
+            <div>
+              <dt>File</dt>
+              <dd className="sf-num">
+                PDF · {formatFileSize(selectedResource.file_size_bytes)}
+              </dd>
+            </div>
+            {selectedResource.academic_year ? (
               <div>
-                <dt>Term</dt>
-                <dd>{selectedResource.term_label}</dd>
+                <dt>Year / Term</dt>
+                <dd className="sf-num">
+                  {[selectedResource.academic_year, selectedResource.term_label]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </dd>
               </div>
             ) : null}
             {selectedResource.exam_type ? (
@@ -951,20 +1606,58 @@ function SchoolFlowLearnApp({
                 <dd>{selectedResource.exam_type}</dd>
               </div>
             ) : null}
+            {selectedResource.author_or_source ? (
+              <div>
+                <dt>Author / Source</dt>
+                <dd>{selectedResource.author_or_source}</dd>
+              </div>
+            ) : null}
             <div>
-              <dt>Source / License</dt>
-              <dd>
-                {selectedResource.author_or_source
-                  ? `${selectedResource.author_or_source} · `
-                  : ""}
-                {getLicenseTypeLabel(selectedResource.license_type)}
-              </dd>
-            </div>
-            <div>
-              <dt>File Size</dt>
-              <dd className="sf-num">{formatFileSize(selectedResource.file_size_bytes)}</dd>
+              <dt>Rights / Source</dt>
+              <dd>{getLicenseTypeLabel(selectedResource.license_type)}</dd>
             </div>
           </dl>
+
+          {/* Reading Progress & Quick Bookmarks Jump inside Detail Card */}
+          {selectedResourceReading &&
+          (selectedResourceReading.lastPage > 0 ||
+            selectedResourceReading.bookmarkedPages.length > 0) ? (
+            <div className="sf-learn-detail-progress-box">
+              {selectedResourceReading.lastPage > 0 ? (
+                <div className="sf-learn-detail-progress-row">
+                  <span className="sf-num">
+                    Reading progress:{" "}
+                    <strong>
+                      Page {selectedResourceReading.lastPage}
+                      {selectedResourceReading.totalPages > 0
+                        ? ` of ${selectedResourceReading.totalPages} (${computeReadingProgressPercent(
+                            selectedResourceReading.lastPage,
+                            selectedResourceReading.totalPages
+                          )}%)`
+                        : ""}
+                    </strong>
+                  </span>
+                </div>
+              ) : null}
+              {selectedResourceReading.bookmarkedPages.length > 0 ? (
+                <div className="sf-learn-detail-bookmarks">
+                  <span>Bookmarked pages:</span>
+                  <div className="sf-learn-bookmark-jumps">
+                    {selectedResourceReading.bookmarkedPages.map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        className="sf-learn-btn-secondary sf-learn-btn-compact sf-num"
+                        onClick={() => openResourceInReader(selectedResource, p)}
+                      >
+                        Page {p}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {selectedResource.rejection_reason ? (
             <div className="sf-learn-inline-notice sf-learn-inline-notice--warn">
@@ -979,8 +1672,23 @@ function SchoolFlowLearnApp({
               disabled={openingReaderId === selectedResource.id}
               onClick={() => openResourceInReader(selectedResource)}
             >
-              {openingReaderId === selectedResource.id ? "Opening PDF…" : "Read in App"}
+              {openingReaderId === selectedResource.id
+                ? "Opening…"
+                : selectedResourceReading?.lastPage > 1
+                  ? `Resume Reading (Page ${selectedResourceReading.lastPage})`
+                  : "Read in App"}
             </button>
+
+            <button
+              type="button"
+              className={`sf-learn-btn-secondary ${
+                selectedResourceReading?.saved ? "is-active" : ""
+              }`}
+              onClick={() => handleToggleSaveResource(selectedResource.id)}
+            >
+              {selectedResourceReading?.saved ? "Saved in Library" : "Save to Library"}
+            </button>
+
             {selectedResource.can_download ? (
               <button
                 type="button"
@@ -990,47 +1698,37 @@ function SchoolFlowLearnApp({
                 Download PDF
               </button>
             ) : null}
-            <button
-              type="button"
-              className="sf-learn-btn-ghost"
-              onClick={() => setSelectedResourceId("")}
-            >
-              Back to List
-            </button>
           </div>
 
-          {(linked.length > 0 || isLeadership) ? (
-            <div className="sf-learn-linked-section">
-              <h4>Related Documents</h4>
-              {linked.length > 0 ? (
+          {/* Linked Past Question / Marking Scheme / Solution Documents */}
+          {(selectedResource.linked_resources?.length > 0 || isLeadership) ? (
+            <section className="sf-learn-linked-section">
+              <h4>Linked Marking Schemes, Solutions &amp; Companion Papers</h4>
+              {selectedResource.linked_resources?.length > 0 ? (
                 <ul className="sf-learn-linked-list">
-                  {linked.map((item) => {
-                    const targetObj = resources.find((r) => r.id === item.resource_id);
+                  {selectedResource.linked_resources.map((lr) => {
+                    const linkedObj = resources.find((r) => r.id === lr.resource_id);
+                    if (!linkedObj) return null;
                     return (
-                      <li key={item.link_id} className="sf-learn-linked-row">
+                      <li key={lr.link_id} className="sf-learn-linked-row">
                         <div>
-                          <strong>{item.title}</strong>
-                          <span className="muted">
-                            {" "}
-                            · {getDocumentRoleLabel(item.document_role)}
-                          </span>
+                          <strong>{linkedObj.title}</strong>
+                          <span className="muted"> · {lr.link_type.replace("_", " ")}</span>
                         </div>
                         <div className="sf-learn-linked-row-actions">
-                          {targetObj ? (
-                            <button
-                              type="button"
-                              className="sf-learn-btn-secondary"
-                              onClick={() => setSelectedResourceId(targetObj.id)}
-                            >
-                              Open
-                            </button>
-                          ) : null}
+                          <button
+                            type="button"
+                            className="sf-learn-btn-secondary sf-learn-btn-compact"
+                            onClick={() => openResourceInReader(linkedObj)}
+                          >
+                            Read
+                          </button>
                           {isLeadership ? (
                             <button
                               type="button"
-                              className="sf-learn-btn-ghost"
-                              disabled={busyAction === `unlink:${item.link_id}`}
-                              onClick={() => handleUnlinkResource(item.link_id)}
+                              className="sf-learn-btn-ghost sf-learn-btn-compact"
+                              disabled={busyAction === `unlink:${lr.link_id}`}
+                              onClick={() => handleUnlinkResource(lr.link_id)}
                             >
                               Unlink
                             </button>
@@ -1041,10 +1739,10 @@ function SchoolFlowLearnApp({
                   })}
                 </ul>
               ) : (
-                <p className="muted">No marking schemes or companion files linked yet.</p>
+                <p className="muted">No companion marking scheme or solution linked yet.</p>
               )}
 
-              {isLeadership && linkableCandidates.length > 0 ? (
+              {isLeadership ? (
                 <div className="sf-learn-link-builder">
                   <select
                     value={linkTargetId}
@@ -1052,11 +1750,20 @@ function SchoolFlowLearnApp({
                     aria-label="Choose related document to link"
                   >
                     <option value="">Link another document…</option>
-                    {linkableCandidates.map((cand) => (
-                      <option key={cand.id} value={cand.id}>
-                        {cand.title} ({getDocumentRoleLabel(cand.document_role)})
-                      </option>
-                    ))}
+                    {resources
+                      .filter(
+                        (r) =>
+                          r.id !== selectedResource.id &&
+                          r.approval_status !== "archived" &&
+                          !(selectedResource.linked_resources || []).some(
+                            (lr) => lr.resource_id === r.id
+                          )
+                      )
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.title} ({getDocumentRoleLabel(r.document_role)})
+                        </option>
+                      ))}
                   </select>
                   <select
                     value={linkType}
@@ -1065,8 +1772,8 @@ function SchoolFlowLearnApp({
                   >
                     <option value="marking_scheme">Marking Scheme</option>
                     <option value="solution">Worked Solution</option>
+                    <option value="question_paper">Question Paper</option>
                     <option value="companion">Companion Guide</option>
-                    <option value="edition">Related Edition</option>
                   </select>
                   <button
                     type="button"
@@ -1074,15 +1781,16 @@ function SchoolFlowLearnApp({
                     disabled={!linkTargetId || busyAction === "link"}
                     onClick={() => handleLinkResource(selectedResource.id)}
                   >
-                    Link
+                    Link Document
                   </button>
                 </div>
               ) : null}
-            </div>
+            </section>
           ) : null}
 
+          {/* Leadership Moderation & Delete Controls */}
           {isLeadership ? (
-            <div className="sf-learn-moderation-bar">
+            <section className="sf-learn-moderation-bar">
               {selectedResource.approval_status !== "approved" ? (
                 <button
                   type="button"
@@ -1093,31 +1801,28 @@ function SchoolFlowLearnApp({
                   Approve &amp; Publish
                 </button>
               ) : null}
-              {selectedResource.approval_status !== "rejected" ? (
+
+              {selectedResource.approval_status === "pending_review" ? (
                 <button
                   type="button"
                   className="sf-learn-btn-secondary"
-                  onClick={() => {
-                    setRejectingId(selectedResource.id);
-                    setRejectReason(selectedResource.rejection_reason || "");
-                  }}
+                  onClick={() => setRejectingId(selectedResource.id)}
                 >
                   Reject
                 </button>
               ) : null}
-              <button
-                type="button"
-                className="sf-learn-btn-secondary"
-                disabled={busyAction === `review:${selectedResource.id}`}
-                onClick={() =>
-                  handleReviewAction(
-                    selectedResource.id,
-                    selectedResource.approval_status === "archived" ? "approved" : "archived"
-                  )
-                }
-              >
-                {selectedResource.approval_status === "archived" ? "Restore" : "Archive"}
-              </button>
+
+              {selectedResource.approval_status === "approved" ? (
+                <button
+                  type="button"
+                  className="sf-learn-btn-secondary"
+                  disabled={busyAction === `review:${selectedResource.id}`}
+                  onClick={() => handleReviewAction(selectedResource.id, "archived")}
+                >
+                  Archive
+                </button>
+              ) : null}
+
               {confirmDeleteId === selectedResource.id ? (
                 <div className="sf-learn-confirm-inline">
                   <span>Delete permanently?</span>
@@ -1146,32 +1851,38 @@ function SchoolFlowLearnApp({
                   Delete
                 </button>
               )}
-            </div>
+            </section>
           ) : null}
 
           {rejectingId === selectedResource.id ? (
             <div className="sf-learn-reject-box">
-              <label htmlFor="sfLearnRejectReason">Reason for rejection (visible to uploader)</label>
-              <input
-                id="sfLearnRejectReason"
-                type="text"
-                value={rejectReason}
-                onChange={(e) => setRejectReason(e.target.value)}
-                placeholder="e.g., Missing class assignment or blurry scan"
-              />
+              <label>
+                <span>Reason for rejection (shown to the uploader)</span>
+                <input
+                  type="text"
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="e.g. Please upload the clearer scanned copy for JSS 2."
+                />
+              </label>
               <div className="sf-learn-reject-actions">
                 <button
                   type="button"
                   className="sf-learn-btn-danger"
                   disabled={busyAction === `review:${selectedResource.id}`}
-                  onClick={() => handleReviewAction(selectedResource.id, "rejected", rejectReason)}
+                  onClick={() =>
+                    handleReviewAction(selectedResource.id, "rejected", rejectReason)
+                  }
                 >
-                  Submit Rejection
+                  Confirm Rejection
                 </button>
                 <button
                   type="button"
                   className="sf-learn-btn-ghost"
-                  onClick={() => setRejectingId("")}
+                  onClick={() => {
+                    setRejectingId("");
+                    setRejectReason("");
+                  }}
                 >
                   Cancel
                 </button>
@@ -1179,563 +1890,975 @@ function SchoolFlowLearnApp({
             </div>
           ) : null}
         </article>
-      );
-    }
-
-    // Flat search results or approval queue list
-    if (isFlatListMode) {
-      return renderResourceList(
-        scopedResources,
-        statusFilter === "pending_review"
-          ? "No resources are waiting for approval."
-          : "No matching resources found for your search."
-      );
-    }
-
-    // Stage 0: Library Home — Collection Cards
-    if (!selectedCollection) {
-      return (
-        <div className="sf-learn-collections-grid">
-          {collections.map((col) => {
-            const count = collectionCounts.get(col.id) || 0;
-            const comingSoon = Boolean(col.is_coming_soon);
-            return (
-              <button
-                key={col.id}
-                type="button"
-                className={`sf-learn-collection-card${comingSoon ? " sf-learn-collection-card--soon" : ""}`}
-                onClick={() => {
-                  if (comingSoon) {
-                    notify(`${col.title} is scheduled for a future SchoolFlow Learn release.`, "info");
-                    return;
-                  }
-                  setSelectedCollectionId(col.id);
-                  setSelectedLevel("");
-                  setSelectedClassId("");
-                  setSelectedSubject("");
-                  setSelectedYear("");
-                }}
-              >
-                <div className="sf-learn-collection-icon">
-                  <CollectionIcon iconKey={col.icon_key} />
-                </div>
-                <div className="sf-learn-collection-body">
-                  <strong>{col.title}</strong>
-                  <p>{col.description}</p>
-                  <span className="sf-learn-collection-meta sf-num">
-                    {comingSoon
-                      ? "Upcoming module"
-                      : `${count} ${count === 1 ? "resource" : "resources"}`}
-                  </span>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      );
-    }
-
-    // Stage 1: Education Level drill-down
-    if (!selectedLevel) {
-      if (!levelsInCollection.length) {
-        return (
-          <div className="sf-learn-empty-card">
-            <h3>No resources in {selectedCollection.title} yet</h3>
-            <p className="muted">
-              {canUpload
-                ? "Upload your first PDF textbook or past paper to begin organizing this collection."
-                : "Approved resources for your class will appear here as soon as your school publishes them."}
-            </p>
-            {canUpload ? (
-              <button type="button" className="sf-learn-btn-primary" onClick={openUploadModalWithContext}>
-                Upload PDF Resource
-              </button>
-            ) : null}
-          </div>
-        );
-      }
-      return (
-        <div className="sf-learn-folder-list">
-          {levelsInCollection.map((lvl) => (
-            <button
-              key={lvl.key}
-              type="button"
-              className="sf-learn-folder-row"
-              onClick={() => {
-                setSelectedLevel(lvl.key);
-                setSelectedClassId("");
-                setSelectedSubject("");
-                setSelectedYear("");
-              }}
-            >
-              <div className="sf-learn-folder-row-main">
-                <strong>{lvl.label}</strong>
-                <span className="muted sf-num">
-                  {lvl.count} {lvl.count === 1 ? "resource" : "resources"}
-                </span>
-              </div>
-              <span className="sf-learn-chevron" aria-hidden="true">›</span>
-            </button>
-          ))}
-        </div>
-      );
-    }
-
-    // Stage 2: Class drill-down (when classes exist in this level)
-    if (!selectedClassId && classesInLevel.length > 0) {
-      return (
-        <div className="sf-learn-folder-list">
-          {classesInLevel.map((cls) => (
-            <button
-              key={cls.id}
-              type="button"
-              className="sf-learn-folder-row"
-              onClick={() => {
-                setSelectedClassId(cls.id);
-                setSelectedSubject("");
-                setSelectedYear("");
-              }}
-            >
-              <div className="sf-learn-folder-row-main">
-                <strong>{cls.name}</strong>
-                <span className="muted sf-num">
-                  {cls.count} {cls.count === 1 ? "resource" : "resources"}
-                </span>
-              </div>
-              <span className="sf-learn-chevron" aria-hidden="true">›</span>
-            </button>
-          ))}
-        </div>
-      );
-    }
-
-    // Stage 3: Subject drill-down
-    if (!selectedSubject) {
-      if (!subjectsInScope.length) {
-        return (
-          <div className="sf-learn-empty-card">
-            <h3>No resources in this class yet</h3>
-            <p className="muted">
-              {canUpload
-                ? "Upload a PDF resource for this class to make it available here."
-                : "No approved documents have been shared for this class yet."}
-            </p>
-            {canUpload ? (
-              <button type="button" className="sf-learn-btn-primary" onClick={openUploadModalWithContext}>
-                Upload Resource
-              </button>
-            ) : null}
-          </div>
-        );
-      }
-      return (
-        <div className="sf-learn-folder-list">
-          {subjectsInScope.map((subj) => (
-            <button
-              key={subj.name}
-              type="button"
-              className="sf-learn-folder-row"
-              onClick={() => {
-                setSelectedSubject(subj.name);
-                setSelectedYear("");
-              }}
-            >
-              <div className="sf-learn-folder-row-main">
-                <strong>{subj.name}</strong>
-                <span className="muted sf-num">
-                  {subj.count} {subj.count === 1 ? "document" : "documents"}
-                </span>
-              </div>
-              <span className="sf-learn-chevron" aria-hidden="true">›</span>
-            </button>
-          ))}
-        </div>
-      );
-    }
-
-    // Stage 4 (Past Questions only): Academic Year drill-down
-    if (isPastQuestionsCollection && !selectedYear && yearsInSubject.length > 0) {
-      return (
-        <div className="sf-learn-folder-list">
-          {yearsInSubject.map((yr) => (
-            <button
-              key={yr.year}
-              type="button"
-              className="sf-learn-folder-row"
-              onClick={() => setSelectedYear(yr.year)}
-            >
-              <div className="sf-learn-folder-row-main">
-                <strong className="sf-num">{yr.year}</strong>
-                <span className="muted sf-num">
-                  {yr.count} {yr.count === 1 ? "paper" : "papers"}
-                </span>
-              </div>
-              <span className="sf-learn-chevron" aria-hidden="true">›</span>
-            </button>
-          ))}
-        </div>
-      );
-    }
-
-    // Stage 5: Final Resource List (with Term / Exam Type filters for Past Questions)
-    return (
-      <div>
-        {isPastQuestionsCollection ? (
-          <div className="sf-learn-subfilters">
-            <select
-              value={termFilter}
-              onChange={(e) => setTermFilter(e.target.value)}
-              aria-label="Filter by term"
-            >
-              <option value="">All terms</option>
-              {TERM_LABELS.map((t) => (
-                <option key={t} value={t}>{t}</option>
-              ))}
-            </select>
-            <select
-              value={examTypeFilter}
-              onChange={(e) => setExamTypeFilter(e.target.value)}
-              aria-label="Filter by exam type"
-            >
-              <option value="">All exam types</option>
-              {EXAM_TYPES.map((ex) => (
-                <option key={ex} value={ex}>{ex}</option>
-              ))}
-            </select>
-          </div>
-        ) : null}
-        {renderResourceList(scopedResources, "No resources match the selected filters.")}
-      </div>
-    );
-  };
-
-  const renderResourceList = (list, emptyMessage) => {
-    if (!list.length) {
-      return (
-        <div className="sf-learn-empty-card">
-          <p className="muted">{emptyMessage}</p>
-        </div>
-      );
-    }
-    return (
-      <div className="sf-learn-resource-list">
-        {list.map((res) => {
-          const metaParts = [
-            getDocumentRoleLabel(res.document_role),
-            res.subject_name,
-            res.academic_year,
-            res.term_label,
-            res.exam_type,
-            formatFileSize(res.file_size_bytes),
-          ].filter(Boolean);
-          const linkedCount = Array.isArray(res.linked_resources) ? res.linked_resources.length : 0;
-
-          return (
-            <div key={res.id} className="sf-learn-resource-row">
+      ) : activeSection === "scripture" ? (
+        <LearnScriptureHub
+          schoolId={effectiveSchoolId}
+          userId={effectiveUserId}
+          scriptureResources={scriptureResources}
+          canUpload={canUpload && Boolean(primaryCategoryCollections.scripture?.id)}
+          openingReaderId={openingReaderId}
+          onBackHome={() => navigateSection("home")}
+          onOpenResource={(res) => openResourceInReader(res)}
+          onSelectResourceDetail={(id) => setSelectedResourceId(id)}
+          onUploadToScripture={() =>
+            openUploadModalWithContext(primaryCategoryCollections.scripture?.id || "")
+          }
+        />
+      ) : activeSection === "practical" ? (
+        <LearnPracticalHub
+          practicalResources={practicalResources}
+          subjects={subjects}
+          classes={classes}
+          canUpload={canUpload && Boolean(primaryCategoryCollections.practical?.id)}
+          openingReaderId={openingReaderId}
+          onBackHome={() => navigateSection("home")}
+          onOpenResource={(res) => openResourceInReader(res)}
+          onSelectResourceDetail={(id) => setSelectedResourceId(id)}
+          onUploadToPractical={() =>
+            openUploadModalWithContext(primaryCategoryCollections.practical?.id || "")
+          }
+        />
+      ) : activeSection === "personal" ? (
+        /* PERSONAL LIBRARY VIEW */
+        <section className="sf-learn-personal" aria-label="Personal Library">
+          <div className="sf-learn-section-header">
+            <div>
+              <span className="sf-learn-kicker">Your Reading Shelf</span>
+              <h2 className="sf-learn-section-title">Personal Library</h2>
+              <p className="sf-learn-section-desc">
+                Saved resources, bookmarked pages, and recently opened study materials saved on this
+                device.
+              </p>
+            </div>
+            <div className="sf-learn-segmented" role="tablist" aria-label="Personal Library sections">
               <button
                 type="button"
-                className="sf-learn-resource-row-main"
-                onClick={() => setSelectedResourceId(res.id)}
+                role="tab"
+                aria-selected={personalTab === "saved"}
+                className={`sf-learn-seg-btn ${personalTab === "saved" ? "is-active" : ""}`}
+                onClick={() => setPersonalTab("saved")}
               >
-                <div className="sf-learn-resource-title-line">
-                  <strong>{res.title}</strong>
-                  {(isLeadership || isTeacher) && res.approval_status !== "approved" ? (
-                    <span className={`sf-learn-status sf-learn-status--${res.approval_status}`}>
-                      {res.approval_status.replace("_", " ")}
-                    </span>
-                  ) : null}
-                </div>
-                <div className="sf-learn-resource-meta">
-                  {metaParts.join(" · ")}
-                  {linkedCount > 0
-                    ? ` · ${linkedCount} linked ${linkedCount === 1 ? "doc" : "docs"}`
-                    : ""}
-                </div>
+                Saved ({personalLibrary.savedItems.length})
               </button>
-              <div className="sf-learn-resource-row-actions">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={personalTab === "bookmarks"}
+                className={`sf-learn-seg-btn ${personalTab === "bookmarks" ? "is-active" : ""}`}
+                onClick={() => setPersonalTab("bookmarks")}
+              >
+                Bookmarks ({personalLibrary.bookmarkedPages.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={personalTab === "recent"}
+                className={`sf-learn-seg-btn ${personalTab === "recent" ? "is-active" : ""}`}
+                onClick={() => setPersonalTab("recent")}
+              >
+                Recent ({personalLibrary.recentItems.length})
+              </button>
+            </div>
+          </div>
+
+          {personalTab === "saved" ? (
+            personalLibrary.savedItems.length > 0 ? (
+              <div className="sf-learn-resource-grid">
+                {personalLibrary.savedItems.map((item) => renderResourceCard(item.resource))}
+              </div>
+            ) : (
+              <div className="sf-learn-empty-card">
+                <h3>No saved resources yet</h3>
+                <p className="muted">
+                  Tap the star icon on any textbook or past question paper to keep it handy here for
+                  quick study.
+                </p>
                 <button
                   type="button"
                   className="sf-learn-btn-primary"
-                  disabled={openingReaderId === res.id}
-                  onClick={() => openResourceInReader(res)}
+                  onClick={() => navigateSection("browse")}
                 >
-                  {openingReaderId === res.id ? "Opening…" : "Read"}
+                  Browse Library
                 </button>
               </div>
-            </div>
-          );
-        })}
-      </div>
-    );
-  };
-
-  const selectedUploadCollection = collections.find((c) => c.id === uploadForm.collectionId);
-  const uploadIsPastQuestion = selectedUploadCollection?.collection_type === "past_questions";
-
-  return (
-    <div className="sf-learn-shell">
-      <div className="sf-learn-header">
-        <div>
-          <h2 className="sf-learn-heading">SchoolFlow Learn</h2>
-          <p className="sf-learn-subheading">
-            {role === "student" && data?.studentClassName
-              ? `${data.schoolName || "Your School"} · ${data.studentClassName} Digital Library`
-              : role === "parent"
-                ? `${data?.schoolName || "Your School"} · Parent Reading Library (Read-only)`
-                : `${data?.schoolName || "Your School"} · Digital Learning Library`}
-          </p>
-        </div>
-
-        <div className="sf-learn-header-actions">
-          {canUpload ? (
-            <button type="button" className="sf-learn-btn-primary" onClick={openUploadModalWithContext}>
-              Upload PDF
-            </button>
+            )
           ) : null}
-          {isLeadership && pendingCount > 0 ? (
-            <button
-              type="button"
-              className={`sf-learn-btn-secondary${statusFilter === "pending_review" ? " is-active" : ""}`}
-              onClick={() => {
-                setSelectedResourceId("");
-                setStatusFilter((prev) => (prev === "pending_review" ? "all" : "pending_review"));
-              }}
-            >
-              Pending Review ({pendingCount})
-            </button>
-          ) : null}
-          {isLeadership ? (
-            <button
-              type="button"
-              className="sf-learn-btn-secondary"
-              onClick={() => setShowAdminDrawer((v) => !v)}
-            >
-              {showAdminDrawer ? "Close Settings" : "Collections & Settings"}
-            </button>
-          ) : null}
-        </div>
-      </div>
 
-      {/* Search & quick filter strip */}
-      <div className="sf-learn-search-bar">
-        <div className="sf-learn-search-input-wrap">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="8" />
-            <path d="m21 21-4.3-4.3" />
-          </svg>
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => {
-              setSelectedResourceId("");
-              setSearchQuery(e.target.value);
-            }}
-            placeholder="Search textbooks, past questions, subjects, years, or tags…"
-            aria-label="Search SchoolFlow Learn"
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              className="sf-learn-search-clear"
-              onClick={() => setSearchQuery("")}
-              aria-label="Clear search"
-            >
-              ×
-            </button>
-          ) : null}
-        </div>
-        <div className="sf-learn-stats-strip sf-num">
-          <span>{data?.stats?.totalResources || 0} published</span>
-          {isLeadership ? (
-            <>
-              <span>·</span>
-              <span>
-                {formatFileSize(data?.stats?.usedStorageBytes || 0)} /{" "}
-                {formatFileSize(data?.entitlement?.storage_quota_bytes || 0)}
-              </span>
-            </>
-          ) : null}
-        </div>
-      </div>
-
-      {/* Persistent clickable breadcrumbs */}
-      {!isFlatListMode ? (
-        <nav className="sf-learn-breadcrumbs" aria-label="Library navigation">
-          {breadcrumbs.map((crumb, idx) => {
-            const isLast = idx === breadcrumbs.length - 1;
-            return (
-              <React.Fragment key={crumb.id}>
-                {idx > 0 ? <span className="sf-learn-crumb-sep" aria-hidden="true">/</span> : null}
+          {personalTab === "bookmarks" ? (
+            personalLibrary.bookmarkedPages.length > 0 ? (
+              <div className="sf-learn-bookmarks-list">
+                {personalLibrary.bookmarkedPages.map((bm) => (
+                  <div key={bm.key} className="sf-learn-bookmark-card">
+                    <div className="sf-learn-bookmark-card-main">
+                      <span className="sf-learn-bookmark-page sf-num">
+                        Page {bm.page}
+                        {bm.totalPages > 0 ? ` of ${bm.totalPages}` : ""}
+                      </span>
+                      <strong>{bm.resource.title}</strong>
+                      <p className="sf-learn-resource-meta">
+                        {[
+                          bm.resource.subject_name || "General",
+                          collectionMap.get(bm.resource.collection_id)?.title || "Library",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    </div>
+                    <div className="sf-learn-bookmark-card-actions">
+                      <button
+                        type="button"
+                        className="sf-learn-btn-ghost sf-learn-btn-compact"
+                        onClick={() => handleToggleBookmarkPage(bm.resource.id, bm.page)}
+                      >
+                        Remove
+                      </button>
+                      <button
+                        type="button"
+                        className="sf-learn-btn-primary sf-learn-btn-compact"
+                        disabled={openingReaderId === bm.resource.id}
+                        onClick={() => openResourceInReader(bm.resource, bm.page)}
+                      >
+                        Open Page {bm.page}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="sf-learn-empty-card">
+                <h3>No bookmarked pages yet</h3>
+                <p className="muted">
+                  While reading any PDF, tap <strong>Bookmark</strong> in the reader bar to jump
+                  straight back to key diagrams, formulas, or exam questions.
+                </p>
                 <button
                   type="button"
-                  className={`sf-learn-crumb-btn${isLast ? " is-current" : ""}`}
-                  disabled={isLast}
-                  onClick={() => handleBreadcrumbClick(crumb.step)}
+                  className="sf-learn-btn-primary"
+                  onClick={() => navigateSection("browse")}
                 >
-                  {crumb.label}
+                  Find a Document to Read
                 </button>
-              </React.Fragment>
-            );
-          })}
-        </nav>
+              </div>
+            )
+          ) : null}
+
+          {personalTab === "recent" ? (
+            personalLibrary.recentItems.length > 0 ? (
+              <div className="sf-learn-resource-grid">
+                {personalLibrary.recentItems.map((item) => renderResourceCard(item.resource))}
+              </div>
+            ) : (
+              <div className="sf-learn-empty-card">
+                <h3>No recently opened documents</h3>
+                <p className="muted">
+                  Documents you open in SchoolFlow Learn will appear here with your last read page.
+                </p>
+                <button
+                  type="button"
+                  className="sf-learn-btn-primary"
+                  onClick={() => navigateSection("browse")}
+                >
+                  Explore Library
+                </button>
+              </div>
+            )
+          ) : null}
+
+          <p className="sf-learn-storage-caption">
+            Reading progress, bookmarks, and saved lists are stored locally on this device and
+            automatically verified against your school&apos;s authorized library.
+          </p>
+        </section>
+      ) : inCollectionDrillDown ? (
+        /* HIERARCHICAL COLLECTION DRILL-DOWN (E-books, Past Questions, Custom) */
+        <section className="sf-learn-drilldown" aria-label={selectedCollection?.title || "Collection"}>
+          <nav className="sf-learn-breadcrumbs" aria-label="Library navigation path">
+            {breadcrumbs.map((crumb, idx) => {
+              const isLast = idx === breadcrumbs.length - 1;
+              return (
+                <React.Fragment key={crumb.id}>
+                  {idx > 0 ? (
+                    <span className="sf-learn-crumb-sep" aria-hidden="true">
+                      /
+                    </span>
+                  ) : null}
+                  <button
+                    type="button"
+                    className={`sf-learn-crumb-btn ${isLast ? "is-current" : ""}`}
+                    disabled={isLast}
+                    onClick={() => handleBreadcrumbClick(crumb.step)}
+                  >
+                    {crumb.label}
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </nav>
+
+          {/* STAGE: Education Levels */}
+          {drillStage === "levels" ? (
+            <div className="sf-learn-folder-list">
+              {levelsInCollection.length > 0 ? (
+                levelsInCollection.map((lvl) => (
+                  <button
+                    key={lvl.key}
+                    type="button"
+                    className="sf-learn-folder-row"
+                    onClick={() => {
+                      setSelectedLevel(lvl.key);
+                      if (role === "student" && data?.studentClassId) {
+                        setSelectedClassId(data.studentClassId);
+                      }
+                    }}
+                  >
+                    <div className="sf-learn-folder-row-main">
+                      <strong>{lvl.label}</strong>
+                      <span className="muted sf-num">
+                        {lvl.count} {lvl.count === 1 ? "resource" : "resources"}
+                      </span>
+                    </div>
+                    <span className="sf-learn-chevron" aria-hidden="true">
+                      ›
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <div className="sf-learn-empty-card">
+                  <h3>No documents in {selectedCollection?.title} yet</h3>
+                  <p className="muted">
+                    {canUpload
+                      ? "Upload the first PDF to populate this collection for your school."
+                      : "Your teachers have not published materials in this collection yet."}
+                  </p>
+                  {canUpload ? (
+                    <button
+                      type="button"
+                      className="sf-learn-btn-primary"
+                      onClick={() => openUploadModalWithContext(selectedCollection?.id)}
+                    >
+                      + Upload PDF
+                    </button>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {/* STAGE: Classes */}
+          {drillStage === "classes" ? (
+            <div className="sf-learn-folder-list">
+              {classesInLevel.map((cls) => (
+                <button
+                  key={cls.id}
+                  type="button"
+                  className="sf-learn-folder-row"
+                  onClick={() => setSelectedClassId(cls.id)}
+                >
+                  <div className="sf-learn-folder-row-main">
+                    <strong>{cls.name}</strong>
+                    <span className="muted sf-num">
+                      {cls.count} {cls.count === 1 ? "resource" : "resources"}
+                    </span>
+                  </div>
+                  <span className="sf-learn-chevron" aria-hidden="true">
+                    ›
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+
+          {/* STAGE: Subjects */}
+          {drillStage === "subjects" ? (
+            <div className="sf-learn-folder-list">
+              {subjectsInScope.length > 0 ? (
+                subjectsInScope.map((subj) => (
+                  <button
+                    key={subj.name}
+                    type="button"
+                    className="sf-learn-folder-row"
+                    onClick={() => setSelectedSubject(subj.name)}
+                  >
+                    <div className="sf-learn-folder-row-main">
+                      <strong>{subj.name}</strong>
+                      <span className="muted sf-num">
+                        {subj.count} {subj.count === 1 ? "resource" : "resources"}
+                      </span>
+                    </div>
+                    <span className="sf-learn-chevron" aria-hidden="true">
+                      ›
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <div className="sf-learn-empty-card">
+                  <h3>No subjects found here yet</h3>
+                  <p className="muted">
+                    Resources assigned to this class and education level will appear here by
+                    subject.
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {/* STAGE: Academic Years (Past Questions) */}
+          {drillStage === "years" ? (
+            <div className="sf-learn-folder-list">
+              {yearsInSubject.length > 0 ? (
+                yearsInSubject.map((yr) => (
+                  <button
+                    key={yr.year}
+                    type="button"
+                    className="sf-learn-folder-row"
+                    onClick={() => setSelectedYear(yr.year)}
+                  >
+                    <div className="sf-learn-folder-row-main">
+                      <strong className="sf-num">{yr.year}</strong>
+                      <span className="muted sf-num">
+                        {yr.count} {yr.count === 1 ? "paper" : "papers"}
+                      </span>
+                    </div>
+                    <span className="sf-learn-chevron" aria-hidden="true">
+                      ›
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <div className="sf-learn-empty-card">
+                  <h3>No past papers found for {selectedSubject}</h3>
+                  <p className="muted">Try another subject or upload past examination papers.</p>
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {/* STAGE: Leaf Resources */}
+          {drillStage === "resources" ? (
+            <div>
+              {isPastQuestionsCollection ? (
+                <div className="sf-learn-discovery-filters">
+                  <select
+                    value={termFilter}
+                    onChange={(e) => setTermFilter(e.target.value)}
+                    aria-label="Filter by term"
+                  >
+                    <option value="">All Terms</option>
+                    {TERM_LABELS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={examTypeFilter}
+                    onChange={(e) => setExamTypeFilter(e.target.value)}
+                    aria-label="Filter by exam type"
+                  >
+                    <option value="">All Exam Types</option>
+                    {EXAM_TYPES.map((ex) => (
+                      <option key={ex} value={ex}>
+                        {ex}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+
+              {scopedDrillResources.length > 0 ? (
+                <div className="sf-learn-resource-grid">
+                  {scopedDrillResources.map(renderResourceCard)}
+                </div>
+              ) : (
+                <div className="sf-learn-empty-card">
+                  <h3>No matching resources</h3>
+                  <p className="muted">Try clearing your term or exam type filters.</p>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </section>
+      ) : activeSection === "browse" ? (
+        /* BROWSE & RESOURCE DISCOVERY VIEW */
+        <section className="sf-learn-discovery" aria-label="Resource Discovery">
+          <div className="sf-learn-section-header">
+            <div>
+              <span className="sf-learn-kicker">Resource Discovery</span>
+              <h2 className="sf-learn-section-title">
+                {statusFilter === "pending_review"
+                  ? "Pending Approval Queue"
+                  : statusFilter === "my_uploads"
+                    ? "My Uploaded Resources"
+                    : "Explore All Resources"}
+              </h2>
+              <p className="sf-learn-section-desc">
+                Search by title, subject, or tag and narrow results by category, class, or document
+                type.
+              </p>
+            </div>
+            <span className="sf-learn-subtle-meta sf-num">
+              {discoveryResources.length}{" "}
+              {discoveryResources.length === 1 ? "resource" : "resources"}
+            </span>
+          </div>
+
+          <div className="sf-learn-discovery-bar">
+            <div className="sf-learn-search-input-wrap">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.3-4.3" />
+              </svg>
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search title, subject, exam year, or tags…"
+                aria-label="Search SchoolFlow Learn resources"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  className="sf-learn-search-clear"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear search"
+                >
+                  ×
+                </button>
+              ) : null}
+            </div>
+
+            <div className="sf-learn-discovery-filters">
+              <select
+                value={discoveryCollectionId}
+                onChange={(e) => setDiscoveryCollectionId(e.target.value)}
+                aria-label="Filter by category"
+              >
+                <option value="">All Categories</option>
+                {collections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={discoverySubject}
+                onChange={(e) => setDiscoverySubject(e.target.value)}
+                aria-label="Filter by subject"
+              >
+                <option value="">All Subjects</option>
+                {availableSubjectNames.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+
+              {role !== "student" ? (
+                <select
+                  value={discoveryClassId}
+                  onChange={(e) => setDiscoveryClassId(e.target.value)}
+                  aria-label="Filter by class"
+                >
+                  <option value="">All Classes</option>
+                  {classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
+
+              <select
+                value={discoveryDocRole}
+                onChange={(e) => setDiscoveryDocRole(e.target.value)}
+                aria-label="Filter by resource type"
+              >
+                <option value="">All Document Types</option>
+                {DOCUMENT_ROLES.map((dr) => (
+                  <option key={dr.key} value={dr.key}>
+                    {dr.label}
+                  </option>
+                ))}
+              </select>
+
+              {hasActiveDiscoveryFilters ? (
+                <button
+                  type="button"
+                  className="sf-learn-btn-ghost sf-learn-btn-compact"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setDiscoveryCollectionId("");
+                    setDiscoverySubject("");
+                    setDiscoveryClassId("");
+                    setDiscoveryDocRole("");
+                    setStatusFilter("all");
+                  }}
+                >
+                  Clear all
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {discoveryResources.length > 0 ? (
+            <div className="sf-learn-resource-grid">
+              {discoveryResources.map(renderResourceCard)}
+            </div>
+          ) : (
+            <div className="sf-learn-empty-card">
+              <h3>No matching resources</h3>
+              <p className="muted">
+                {hasActiveDiscoveryFilters
+                  ? "Try broadening your search terms or clearing one of the active filters."
+                  : canUpload
+                    ? "Your school library is ready. Upload your first textbook or past paper PDF."
+                    : "No resources have been published for your account yet."}
+              </p>
+              <div className="sf-learn-empty-actions">
+                {hasActiveDiscoveryFilters ? (
+                  <button
+                    type="button"
+                    className="sf-learn-btn-secondary"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setDiscoveryCollectionId("");
+                      setDiscoverySubject("");
+                      setDiscoveryClassId("");
+                      setDiscoveryDocRole("");
+                      setStatusFilter("all");
+                    }}
+                  >
+                    Reset Filters
+                  </button>
+                ) : null}
+                {canUpload ? (
+                  <button
+                    type="button"
+                    className="sf-learn-btn-primary"
+                    onClick={() => openUploadModalWithContext()}
+                  >
+                    + Upload PDF
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </section>
       ) : (
-        <div className="sf-learn-filter-banner">
-          <span>
-            {statusFilter === "pending_review"
-              ? "Showing resources waiting for approval"
-              : `Search results for "${searchQuery.trim()}"`}
-          </span>
-          <button
-            type="button"
-            className="sf-learn-btn-ghost"
-            onClick={() => {
-              setSearchQuery("");
-              setStatusFilter("all");
-            }}
-          >
-            Back to Library
-          </button>
+        /* LEARN HOME VIEW */
+        <div className="sf-learn-home">
+          {/* A. WELCOME AREA */}
+          <section className="sf-learn-hero" aria-label="Welcome to SchoolFlow Learn">
+            <div className="sf-learn-hero-copy">
+              <span className="sf-learn-hero-context sf-num">
+                {data?.schoolName || "Your School"}
+                {data?.studentClassName ? ` · ${data.studentClassName}` : ""}
+                {` · ${data?.stats?.totalResources || 0} ${
+                  (data?.stats?.totalResources || 0) === 1 ? "resource" : "resources"
+                }`}
+              </span>
+              <h1 className="sf-learn-hero-title">Welcome back, {firstName}</h1>
+              <p className="sf-learn-hero-subtitle">
+                Your school&apos;s digital learning library for curriculum textbooks, past
+                examination papers, practical lessons, and scripture study.
+              </p>
+            </div>
+
+            <form
+              className="sf-learn-hero-search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setActiveSection("browse");
+              }}
+            >
+              <div className="sf-learn-search-input-wrap">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search textbooks, past papers, subjects, or topics…"
+                  aria-label="Search SchoolFlow Learn"
+                />
+                {searchQuery ? (
+                  <button
+                    type="button"
+                    className="sf-learn-search-clear"
+                    onClick={() => setSearchQuery("")}
+                    aria-label="Clear search"
+                  >
+                    ×
+                  </button>
+                ) : null}
+              </div>
+              <button type="submit" className="sf-learn-btn-primary">
+                Search Library
+              </button>
+            </form>
+          </section>
+
+          {/* B. CONTINUE LEARNING */}
+          <section className="sf-learn-block" aria-label="Continue Learning">
+            <div className="sf-learn-block-head">
+              <div>
+                <h2 className="sf-learn-block-title">Continue Learning</h2>
+                <p className="sf-learn-block-sub">
+                  Pick up right where you left off across your recently opened books and papers.
+                </p>
+              </div>
+              {continueLearningItems.length > 0 ? (
+                <button
+                  type="button"
+                  className="sf-learn-text-link"
+                  onClick={() => {
+                    setPersonalTab("recent");
+                    navigateSection("personal");
+                  }}
+                >
+                  View reading history →
+                </button>
+              ) : null}
+            </div>
+
+            {continueLearningItems.length > 0 ? (
+              <div className="sf-learn-continue-grid">
+                {continueLearningItems.map((item) => {
+                  const col = collectionMap.get(item.resource.collection_id);
+                  const accentKey = getCategoryAccentKey(col?.collection_type);
+                  return (
+                    <article key={item.resource.id} className="sf-learn-continue-card">
+                      <div className="sf-learn-continue-top">
+                        <span className={`sf-learn-card-category sf-learn-card-category--${accentKey}`}>
+                          {item.resource.subject_name || col?.title || "Reading"}
+                        </span>
+                        <span className="sf-learn-continue-pct sf-num">
+                          {item.totalPages > 0 ? `${item.percent}%` : `p. ${item.lastPage}`}
+                        </span>
+                      </div>
+
+                      <h3 className="sf-learn-continue-title">{item.resource.title}</h3>
+
+                      <div className="sf-learn-mini-progress-track">
+                        <div
+                          className="sf-learn-mini-progress-fill"
+                          style={{ width: `${item.totalPages > 0 ? Math.max(6, item.percent) : 15}%` }}
+                        />
+                      </div>
+
+                      <div className="sf-learn-continue-foot">
+                        <span className="sf-learn-resource-meta sf-num">
+                          {item.totalPages > 0
+                            ? `Page ${item.lastPage} of ${item.totalPages}`
+                            : `Page ${item.lastPage}`}
+                        </span>
+                        <button
+                          type="button"
+                          className="sf-learn-btn-primary sf-learn-btn-compact"
+                          disabled={openingReaderId === item.resource.id}
+                          onClick={() => openResourceInReader(item.resource, item.lastPage)}
+                        >
+                          {openingReaderId === item.resource.id ? "Opening…" : "Resume Reading"}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="sf-learn-continue-empty">
+                <p>
+                  You haven&apos;t opened a document yet. Select a category below to start reading —
+                  SchoolFlow Learn will automatically remember your page so you can resume in one
+                  tap.
+                </p>
+              </div>
+            )}
+          </section>
+
+          {/* C. FOUR DISTINCT LEARNING CATEGORIES */}
+          <section className="sf-learn-block" aria-label="Learning Categories">
+            <div className="sf-learn-block-head">
+              <div>
+                <h2 className="sf-learn-block-title">Learning Categories</h2>
+                <p className="sf-learn-block-sub">
+                  Enter a structured collection to navigate naturally by level, class, and subject.
+                </p>
+              </div>
+            </div>
+
+            <div className="sf-learn-category-grid">
+              {/* 1. E-books and Textbooks */}
+              <button
+                type="button"
+                className="sf-learn-category-card sf-learn-category-card--ebooks"
+                onClick={() => {
+                  if (primaryCategoryCollections.ebooks) {
+                    setSelectedCollectionId(primaryCategoryCollections.ebooks.id);
+                  } else {
+                    navigateSection("browse");
+                  }
+                }}
+              >
+                <div className="sf-learn-category-icon sf-learn-category-icon--ebooks" aria-hidden="true">
+                  <CategoryIcon categoryKey="books" />
+                </div>
+                <div className="sf-learn-category-body">
+                  <h3>E-books &amp; Textbooks</h3>
+                  <p>
+                    Curriculum textbooks, class readers, and school-authored notes organized by
+                    level, class, and subject.
+                  </p>
+                  <span className="sf-learn-category-foot sf-num">
+                    {primaryCategoryCollections.ebooks
+                      ? `${collectionCounts.get(primaryCategoryCollections.ebooks.id) || 0} ${
+                          (collectionCounts.get(primaryCategoryCollections.ebooks.id) || 0) === 1
+                            ? "resource"
+                            : "resources"
+                        }`
+                      : "Browse textbooks"}{" "}
+                    →
+                  </span>
+                </div>
+              </button>
+
+              {/* 2. Past Questions and Test Papers */}
+              <button
+                type="button"
+                className="sf-learn-category-card sf-learn-category-card--past"
+                onClick={() => {
+                  if (primaryCategoryCollections.pastQuestions) {
+                    setSelectedCollectionId(primaryCategoryCollections.pastQuestions.id);
+                  } else {
+                    navigateSection("browse");
+                  }
+                }}
+              >
+                <div className="sf-learn-category-icon sf-learn-category-icon--past" aria-hidden="true">
+                  <CategoryIcon categoryKey="past_questions" />
+                </div>
+                <div className="sf-learn-category-body">
+                  <h3>Past Questions &amp; Test Papers</h3>
+                  <p>
+                    Examination papers, marking schemes, and worked solutions organized by subject,
+                    year, and term.
+                  </p>
+                  <span className="sf-learn-category-foot sf-num">
+                    {primaryCategoryCollections.pastQuestions
+                      ? `${collectionCounts.get(primaryCategoryCollections.pastQuestions.id) || 0} ${
+                          (collectionCounts.get(primaryCategoryCollections.pastQuestions.id) || 0) === 1
+                            ? "paper"
+                            : "papers"
+                        }`
+                      : "Browse past papers"}{" "}
+                    →
+                  </span>
+                </div>
+              </button>
+
+              {/* 3. Practical Lessons */}
+              <button
+                type="button"
+                className="sf-learn-category-card sf-learn-category-card--practical"
+                onClick={() => navigateSection("practical")}
+              >
+                <div
+                  className="sf-learn-category-icon sf-learn-category-icon--practical"
+                  aria-hidden="true"
+                >
+                  <CategoryIcon categoryKey="practical_videos" />
+                </div>
+                <div className="sf-learn-category-body">
+                  <h3>Practical Lessons</h3>
+                  <p>
+                    Instructional lab demonstrations, science experiments, and practical worksheets
+                    by subject and class.
+                  </p>
+                  <span className="sf-learn-category-foot sf-num">
+                    {practicalResources.length > 0
+                      ? `${practicalResources.length} lab ${
+                          practicalResources.length === 1 ? "guide" : "guides"
+                        } · Video hub`
+                      : "Open Practical Hub"}{" "}
+                    →
+                  </span>
+                </div>
+              </button>
+
+              {/* 4. Scripture Library */}
+              <button
+                type="button"
+                className="sf-learn-category-card sf-learn-category-card--scripture"
+                onClick={() => navigateSection("scripture")}
+              >
+                <div
+                  className="sf-learn-category-icon sf-learn-category-icon--scripture"
+                  aria-hidden="true"
+                >
+                  <CategoryIcon categoryKey="scripture" />
+                </div>
+                <div className="sf-learn-category-body">
+                  <h3>Scripture Library</h3>
+                  <p>
+                    Dedicated Bible and Quran study navigation with distraction-free typography and
+                    religious studies texts.
+                  </p>
+                  <span className="sf-learn-category-foot">
+                    Bible &amp; Quran Study →
+                  </span>
+                </div>
+              </button>
+            </div>
+
+            {/* Custom School Collections (if school created any) */}
+            {customCollections.length > 0 ? (
+              <div className="sf-learn-custom-collections">
+                <h3 className="sf-learn-sub-heading">More School Collections</h3>
+                <div className="sf-learn-folder-list">
+                  {customCollections.map((col) => {
+                    const count = collectionCounts.get(col.id) || 0;
+                    return (
+                      <button
+                        key={col.id}
+                        type="button"
+                        className="sf-learn-folder-row"
+                        onClick={() => setSelectedCollectionId(col.id)}
+                      >
+                        <div className="sf-learn-folder-row-main">
+                          <strong>{col.title}</strong>
+                          <span className="muted sf-num">
+                            {col.description ? `${col.description} · ` : ""}
+                            {count} {count === 1 ? "resource" : "resources"}
+                          </span>
+                        </div>
+                        <span className="sf-learn-chevron" aria-hidden="true">
+                          ›
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </section>
+
+          {/* D. RECENTLY ADDED / DISCOVERY PREVIEW ON HOME */}
+          <section className="sf-learn-block" aria-label="Library Resources">
+            <div className="sf-learn-block-head">
+              <div>
+                <h2 className="sf-learn-block-title">Available in Your Library</h2>
+                <p className="sf-learn-block-sub">
+                  Approved textbooks, notes, and past examination papers ready to read right now.
+                </p>
+              </div>
+              {resources.length > 0 ? (
+                <button
+                  type="button"
+                  className="sf-learn-text-link"
+                  onClick={() => navigateSection("browse")}
+                >
+                  Browse &amp; filter all →
+                </button>
+              ) : null}
+            </div>
+
+            {recentSchoolResources.length > 0 ? (
+              <div className="sf-learn-resource-grid">
+                {recentSchoolResources.map(renderResourceCard)}
+              </div>
+            ) : (
+              <div className="sf-learn-empty-card">
+                <h3>Your school library is ready for its first document</h3>
+                <p className="muted">
+                  {canUpload
+                    ? "Upload a PDF textbook, class reader, or past examination paper to make it immediately readable for students."
+                    : "Your teachers and school administrators have not published resources for your class yet."}
+                </p>
+                {canUpload ? (
+                  <button
+                    type="button"
+                    className="sf-learn-btn-primary"
+                    onClick={() => openUploadModalWithContext()}
+                  >
+                    + Upload First PDF
+                  </button>
+                ) : null}
+              </div>
+            )}
+          </section>
         </div>
       )}
 
-      {/* Admin Settings & Custom Collections Panel */}
-      {showAdminDrawer && isLeadership ? (
-        <section className="sf-learn-admin-panel">
-          {isAdmin ? (
-            <div className="sf-learn-admin-group">
-              <h4>Library Access &amp; Moderation Settings</h4>
-              <label className="sf-learn-toggle-row">
-                <input
-                  type="checkbox"
-                  checked={Boolean(data?.entitlement?.allow_student_downloads)}
-                  disabled={busyAction === "setting:allowStudentDownloads"}
-                  onChange={(e) => handleSettingToggle("allowStudentDownloads", e.target.checked)}
-                />
-                <span>
-                  <strong>Allow student PDF downloads</strong>
-                  <small>When off, students read inside the in-app viewer without downloading files.</small>
-                </span>
-              </label>
-              <label className="sf-learn-toggle-row">
-                <input
-                  type="checkbox"
-                  checked={Boolean(data?.entitlement?.allow_parent_access)}
-                  disabled={busyAction === "setting:allowParentAccess"}
-                  onChange={(e) => handleSettingToggle("allowParentAccess", e.target.checked)}
-                />
-                <span>
-                  <strong>Enable read-only Parent Portal tab</strong>
-                  <small>Parents only see approved items explicitly marked visible to parents for their child's class.</small>
-                </span>
-              </label>
-              <label className="sf-learn-toggle-row">
-                <input
-                  type="checkbox"
-                  checked={Boolean(data?.entitlement?.trusted_teacher_publishing)}
-                  disabled={busyAction === "setting:trustedTeacherPublishing"}
-                  onChange={(e) =>
-                    handleSettingToggle("trustedTeacherPublishing", e.target.checked)
-                  }
-                />
-                <span>
-                  <strong>Auto-approve teacher uploads</strong>
-                  <small>When off, teacher uploads enter Pending Review until approved by an admin or head teacher.</small>
-                </span>
-              </label>
-            </div>
-          ) : null}
-
-          <div className="sf-learn-admin-group">
-            <h4>Add Custom Library Collection</h4>
-            <form className="sf-learn-collection-form" onSubmit={handleCreateCollection}>
-              <input
-                type="text"
-                required
-                minLength={2}
-                maxLength={120}
-                value={newCollectionForm.title}
-                onChange={(e) =>
-                  setNewCollectionForm((p) => ({ ...p, title: e.target.value }))
-                }
-                placeholder="e.g., WAEC Revision Guides or School Handbooks"
-              />
-              <input
-                type="text"
-                maxLength={300}
-                value={newCollectionForm.description}
-                onChange={(e) =>
-                  setNewCollectionForm((p) => ({ ...p, description: e.target.value }))
-                }
-                placeholder="Short description for students and staff"
-              />
-              <select
-                value={newCollectionForm.collectionType}
-                onChange={(e) =>
-                  setNewCollectionForm((p) => ({ ...p, collectionType: e.target.value }))
-                }
-                aria-label="Collection structure"
-              >
-                <option value="general">General Collection</option>
-                <option value="ebooks">E-books Structure (Level › Class › Subject)</option>
-                <option value="past_questions">Past Questions Structure (Year › Term › Exam)</option>
-              </select>
-              <button
-                type="submit"
-                className="sf-learn-btn-primary"
-                disabled={busyAction === "save_collection"}
-              >
-                {busyAction === "save_collection" ? "Saving…" : "Create Collection"}
-              </button>
-            </form>
-          </div>
-        </section>
-      ) : null}
-
-      {/* Main Drill-down Content */}
-      <div className="sf-learn-stage">{renderDrilldownBody()}</div>
-
-      {/* Upload Resource Modal */}
-      {showUploadModal ? (
-        <div className="sf-learn-modal-backdrop" role="dialog" aria-modal="true" aria-label="Upload PDF resource">
+      {/* UPLOAD PDF MODAL */}
+      {showUploadModal && canUpload ? (
+        <div
+          className="sf-learn-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Upload PDF to SchoolFlow Learn"
+        >
           <div className="sf-learn-modal">
             <div className="sf-learn-modal-head">
-              <h3>Upload Learning Resource (PDF)</h3>
+              <h3>Upload Resource (PDF)</h3>
               <button
                 type="button"
-                className="sf-learn-btn-ghost"
+                className="sf-learn-btn-ghost sf-learn-btn-compact"
                 disabled={uploading}
                 onClick={() => setShowUploadModal(false)}
-                aria-label="Close upload dialog"
+                aria-label="Close upload modal"
               >
-                Close
+                ×
               </button>
             </div>
 
             <form className="sf-learn-upload-form" onSubmit={handleUploadSubmit}>
               <div className="sf-learn-form-grid">
                 <label>
-                  <span>Collection *</span>
+                  <span>Library Collection *</span>
                   <select
                     required
                     value={uploadForm.collectionId}
                     onChange={(e) => {
                       const nextId = e.target.value;
-                      const nextCol = collections.find((c) => c.id === nextId);
-                      setUploadForm((p) => ({
-                        ...p,
+                      const col = collections.find((c) => c.id === nextId);
+                      setUploadForm((prev) => ({
+                        ...prev,
                         collectionId: nextId,
                         documentRole:
-                          nextCol?.collection_type === "past_questions"
-                            ? "question_paper"
-                            : "primary",
+                          col?.collection_type === "past_questions" ? "question_paper" : "primary",
                       }));
                     }}
                   >
-                    <option value="">Choose collection</option>
+                    <option value="">Select collection…</option>
                     {collections
-                      .filter((c) => !c.is_coming_soon && c.is_active !== false)
+                      .filter((c) => c.is_active !== false)
                       .map((c) => (
-                        <option key={c.id} value={c.id}>{c.title}</option>
+                        <option key={c.id} value={c.id}>
+                          {c.title}
+                        </option>
                       ))}
                   </select>
                 </label>
@@ -1745,26 +2868,28 @@ function SchoolFlowLearnApp({
                   <select
                     value={uploadForm.documentRole}
                     onChange={(e) =>
-                      setUploadForm((p) => ({ ...p, documentRole: e.target.value }))
+                      setUploadForm((prev) => ({ ...prev, documentRole: e.target.value }))
                     }
                   >
-                    {DOCUMENT_ROLES.map((r) => (
-                      <option key={r.key} value={r.key}>{r.label}</option>
+                    {DOCUMENT_ROLES.map((dr) => (
+                      <option key={dr.key} value={dr.key}>
+                        {dr.label}
+                      </option>
                     ))}
                   </select>
                 </label>
               </div>
 
               <label>
-                <span>Resource Title *</span>
+                <span>Title *</span>
                 <input
                   type="text"
                   required
                   minLength={2}
                   maxLength={180}
                   value={uploadForm.title}
-                  onChange={(e) => setUploadForm((p) => ({ ...p, title: e.target.value }))}
-                  placeholder="e.g., New General Mathematics JS 1 or WAEC Biology 2024 Paper 2"
+                  onChange={(e) => setUploadForm((prev) => ({ ...prev, title: e.target.value }))}
+                  placeholder="e.g. JSS 2 Integrated Science — Term 2 Revision Guide"
                 />
               </label>
 
@@ -1772,10 +2897,12 @@ function SchoolFlowLearnApp({
                 <span>Description</span>
                 <textarea
                   rows={2}
-                  maxLength={800}
+                  maxLength={1200}
                   value={uploadForm.description}
-                  onChange={(e) => setUploadForm((p) => ({ ...p, description: e.target.value }))}
-                  placeholder="Optional summary, chapters covered, or exam notes"
+                  onChange={(e) =>
+                    setUploadForm((prev) => ({ ...prev, description: e.target.value }))
+                  }
+                  placeholder="Brief summary of topics covered or instructions for students"
                 />
               </label>
 
@@ -1785,33 +2912,36 @@ function SchoolFlowLearnApp({
                   <select
                     value={uploadForm.educationLevel}
                     onChange={(e) =>
-                      setUploadForm((p) => ({ ...p, educationLevel: e.target.value }))
+                      setUploadForm((prev) => ({ ...prev, educationLevel: e.target.value }))
                     }
                   >
                     {EDUCATION_LEVELS.map((lvl) => (
-                      <option key={lvl.key} value={lvl.key}>{lvl.label}</option>
+                      <option key={lvl.key} value={lvl.key}>
+                        {lvl.label}
+                      </option>
                     ))}
                   </select>
                 </label>
 
                 <label>
-                  <span>Subject *</span>
+                  <span>Subject</span>
                   {subjects.length > 0 ? (
                     <select
                       value={uploadForm.subjectId}
                       onChange={(e) => {
-                        const sid = e.target.value;
-                        const sObj = subjects.find((s) => s.id === sid);
-                        setUploadForm((p) => ({
-                          ...p,
-                          subjectId: sid,
-                          subjectName: sObj?.name || p.subjectName,
+                        const subj = subjects.find((s) => s.id === e.target.value);
+                        setUploadForm((prev) => ({
+                          ...prev,
+                          subjectId: e.target.value,
+                          subjectName: subj?.name || "",
                         }));
                       }}
                     >
-                      <option value="">Select school subject…</option>
+                      <option value="">General / All Subjects</option>
                       {subjects.map((s) => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
                       ))}
                     </select>
                   ) : (
@@ -1819,39 +2949,26 @@ function SchoolFlowLearnApp({
                       type="text"
                       value={uploadForm.subjectName}
                       onChange={(e) =>
-                        setUploadForm((p) => ({ ...p, subjectName: e.target.value }))
+                        setUploadForm((prev) => ({ ...prev, subjectName: e.target.value }))
                       }
-                      placeholder="e.g., Mathematics, English, Biology"
+                      placeholder="e.g. Mathematics"
                     />
                   )}
                 </label>
               </div>
 
-              {subjects.length > 0 && !uploadForm.subjectId ? (
-                <label>
-                  <span>Or type subject name</span>
-                  <input
-                    type="text"
-                    maxLength={120}
-                    value={uploadForm.subjectName}
-                    onChange={(e) => setUploadForm((p) => ({ ...p, subjectName: e.target.value }))}
-                    placeholder="e.g., Civic Education"
-                  />
-                </label>
-              ) : null}
-
-              {uploadIsPastQuestion ? (
+              {uploadIsPastQuestions ? (
                 <div className="sf-learn-form-grid sf-learn-form-grid--3">
                   <label>
                     <span>Academic Year</span>
                     <input
                       type="text"
-                      maxLength={32}
+                      maxLength={20}
                       value={uploadForm.academicYear}
                       onChange={(e) =>
-                        setUploadForm((p) => ({ ...p, academicYear: e.target.value }))
+                        setUploadForm((prev) => ({ ...prev, academicYear: e.target.value }))
                       }
-                      placeholder="e.g., 2024/2025"
+                      placeholder="2026"
                     />
                   </label>
                   <label>
@@ -1859,12 +2976,14 @@ function SchoolFlowLearnApp({
                     <select
                       value={uploadForm.termLabel}
                       onChange={(e) =>
-                        setUploadForm((p) => ({ ...p, termLabel: e.target.value }))
+                        setUploadForm((prev) => ({ ...prev, termLabel: e.target.value }))
                       }
                     >
-                      <option value="">Optional</option>
+                      <option value="">Any Term</option>
                       {TERM_LABELS.map((t) => (
-                        <option key={t} value={t}>{t}</option>
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -1873,38 +2992,18 @@ function SchoolFlowLearnApp({
                     <select
                       value={uploadForm.examType}
                       onChange={(e) =>
-                        setUploadForm((p) => ({ ...p, examType: e.target.value }))
+                        setUploadForm((prev) => ({ ...prev, examType: e.target.value }))
                       }
                     >
-                      <option value="">Optional</option>
+                      <option value="">Select exam…</option>
                       {EXAM_TYPES.map((ex) => (
-                        <option key={ex} value={ex}>{ex}</option>
+                        <option key={ex} value={ex}>
+                          {ex}
+                        </option>
                       ))}
                     </select>
                   </label>
                 </div>
-              ) : null}
-
-              {uploadIsPastQuestion && resources.length > 0 ? (
-                <label>
-                  <span>Link to existing Question Paper / Marking Scheme (optional)</span>
-                  <select
-                    value={uploadForm.linkedResourceId}
-                    onChange={(e) =>
-                      setUploadForm((p) => ({ ...p, linkedResourceId: e.target.value }))
-                    }
-                  >
-                    <option value="">None</option>
-                    {resources
-                      .filter((r) => r.collection_id === uploadForm.collectionId)
-                      .slice(0, 60)
-                      .map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.title} ({getDocumentRoleLabel(r.document_role)})
-                        </option>
-                      ))}
-                  </select>
-                </label>
               ) : null}
 
               <div className="sf-learn-form-grid">
@@ -1913,29 +3012,34 @@ function SchoolFlowLearnApp({
                   <select
                     value={uploadForm.audienceScope}
                     onChange={(e) =>
-                      setUploadForm((p) => ({ ...p, audienceScope: e.target.value }))
+                      setUploadForm((prev) => ({ ...prev, audienceScope: e.target.value }))
                     }
                   >
-                    {AUDIENCE_SCOPES.filter((opt) =>
-                      isLeadership
-                        ? true
-                        : opt.key === "specific_classes" || opt.key === "teachers_only"
-                    ).map((opt) => (
-                      <option key={opt.key} value={opt.key}>{opt.label}</option>
+                    {AUDIENCE_SCOPES.filter((sc) => {
+                      if (isTeacher && (sc.key === "all_students" || sc.key === "admin_only")) {
+                        return false;
+                      }
+                      return true;
+                    }).map((sc) => (
+                      <option key={sc.key} value={sc.key}>
+                        {sc.label}
+                      </option>
                     ))}
                   </select>
                 </label>
 
                 <label>
-                  <span>Source / License *</span>
+                  <span>Content Rights / License *</span>
                   <select
                     value={uploadForm.licenseType}
                     onChange={(e) =>
-                      setUploadForm((p) => ({ ...p, licenseType: e.target.value }))
+                      setUploadForm((prev) => ({ ...prev, licenseType: e.target.value }))
                     }
                   >
-                    {LICENSE_TYPES.map((lic) => (
-                      <option key={lic.key} value={lic.key}>{lic.label}</option>
+                    {LICENSE_TYPES.map((lt) => (
+                      <option key={lt.key} value={lt.key}>
+                        {lt.label}
+                      </option>
                     ))}
                   </select>
                 </label>
@@ -1944,10 +3048,10 @@ function SchoolFlowLearnApp({
               {uploadForm.audienceScope === "specific_classes" ? (
                 <div className="sf-learn-class-picker">
                   <span>
-                    Assign Classes *{" "}
-                    {isTeacher ? "(limited to classes you teach)" : ""}
+                    Target Classes *{" "}
+                    {isTeacher ? "(limited to your assigned classes)" : ""}
                   </span>
-                  {uploadableClasses.length ? (
+                  {uploadableClasses.length > 0 ? (
                     <div className="sf-learn-checkbox-grid">
                       {uploadableClasses.map((cls) => {
                         const checked = uploadForm.classIds.includes(cls.id);
@@ -1957,12 +3061,10 @@ function SchoolFlowLearnApp({
                               type="checkbox"
                               checked={checked}
                               onChange={(e) => {
-                                setUploadForm((p) => ({
-                                  ...p,
-                                  classIds: e.target.checked
-                                    ? [...p.classIds, cls.id]
-                                    : p.classIds.filter((id) => id !== cls.id),
-                                }));
+                                const nextIds = e.target.checked
+                                  ? [...uploadForm.classIds, cls.id]
+                                  : uploadForm.classIds.filter((id) => id !== cls.id);
+                                setUploadForm((prev) => ({ ...prev, classIds: nextIds }));
                               }}
                             />
                             <span>{cls.name}</span>
@@ -1971,8 +3073,9 @@ function SchoolFlowLearnApp({
                       })}
                     </div>
                   ) : (
-                    <p className="muted">
-                      No assigned classes found for your account. Contact your school administrator.
+                    <p className="sf-learn-inline-notice sf-learn-inline-notice--warn">
+                      No assigned classes found for your teacher account. Contact your school
+                      administrator to assign your classes.
                     </p>
                   )}
                 </div>
@@ -1980,62 +3083,58 @@ function SchoolFlowLearnApp({
 
               <div className="sf-learn-form-grid">
                 <label>
-                  <span>Author / Publisher / Source</span>
+                  <span>Author / Source</span>
                   <input
                     type="text"
-                    maxLength={160}
+                    maxLength={140}
                     value={uploadForm.authorOrSource}
                     onChange={(e) =>
-                      setUploadForm((p) => ({ ...p, authorOrSource: e.target.value }))
+                      setUploadForm((prev) => ({ ...prev, authorOrSource: e.target.value }))
                     }
-                    placeholder="e.g., Mathematics Department or WAEC"
+                    placeholder="e.g. Science Department"
                   />
                 </label>
                 <label>
                   <span>Tags (comma-separated)</span>
                   <input
                     type="text"
-                    maxLength={200}
+                    maxLength={180}
                     value={uploadForm.tags}
-                    onChange={(e) => setUploadForm((p) => ({ ...p, tags: e.target.value }))}
-                    placeholder="e.g., algebra, term 1, revision"
+                    onChange={(e) => setUploadForm((prev) => ({ ...prev, tags: e.target.value }))}
+                    placeholder="algebra, revision, term 2"
                   />
                 </label>
               </div>
 
               <div className="sf-learn-upload-toggles">
-                {uploadForm.audienceScope === "all_students" ||
-                uploadForm.audienceScope === "specific_classes" ? (
-                  <label className="sf-learn-check-item">
-                    <input
-                      type="checkbox"
-                      checked={uploadForm.visibleToParents}
-                      onChange={(e) =>
-                        setUploadForm((p) => ({ ...p, visibleToParents: e.target.checked }))
-                      }
-                    />
-                    <span>Visible in Parent Portal (if school enables parent access)</span>
-                  </label>
-                ) : null}
                 <label className="sf-learn-check-item">
                   <input
                     type="checkbox"
-                    checked={uploadForm.allowDownload}
+                    checked={uploadForm.visibleToParents}
                     onChange={(e) =>
-                      setUploadForm((p) => ({ ...p, allowDownload: e.target.checked }))
+                      setUploadForm((prev) => ({ ...prev, visibleToParents: e.target.checked }))
                     }
                   />
-                  <span>Allow PDF download (subject to school download setting)</span>
+                  <span>Visible to linked parents (when school parent access is enabled)</span>
                 </label>
+                {isLeadership ? (
+                  <label className="sf-learn-check-item">
+                    <input
+                      type="checkbox"
+                      checked={uploadForm.allowDownload}
+                      onChange={(e) =>
+                        setUploadForm((prev) => ({ ...prev, allowDownload: e.target.checked }))
+                      }
+                    />
+                    <span>Allow students to download this PDF</span>
+                  </label>
+                ) : null}
               </div>
 
               <label className="sf-learn-file-drop">
                 <span>
-                  PDF File * (max{" "}
-                  {formatFileSize(
-                    data?.entitlement?.max_file_size_bytes || LEARN_MAX_FILE_SIZE_BYTES
-                  )}
-                  )
+                  PDF File * (Max{" "}
+                  {formatFileSize(data?.entitlement?.max_file_size_bytes || LEARN_MAX_FILE_SIZE_BYTES)})
                 </span>
                 <input
                   type="file"
@@ -2045,22 +3144,22 @@ function SchoolFlowLearnApp({
                 />
                 {uploadFile ? (
                   <small className="sf-num">
-                    Selected: {uploadFile.name} ({formatFileSize(uploadFile.size)})
+                    Selected: <strong>{uploadFile.name}</strong> ({formatFileSize(uploadFile.size)})
                   </small>
                 ) : (
-                  <small>Only .pdf files are accepted.</small>
+                  <small>Only verified PDF documents (.pdf) are accepted.</small>
                 )}
               </label>
 
-              {isTeacher && !data?.entitlement?.trusted_teacher_publishing ? (
+              {isTeacher && data?.entitlement?.require_teacher_approval ? (
                 <p className="sf-learn-inline-notice">
-                  Your upload will be submitted for administrator or head teacher approval before
-                  students can view it.
+                  Your school requires leadership approval for teacher uploads. This document will
+                  enter Pending Review after upload.
                 </p>
               ) : null}
 
               {uploading ? (
-                <div className="sf-learn-progress-wrap" aria-live="polite">
+                <div className="sf-learn-progress-wrap" role="status" aria-live="polite">
                   <div className="sf-learn-progress-track">
                     <div
                       className="sf-learn-progress-fill"
@@ -2085,7 +3184,7 @@ function SchoolFlowLearnApp({
                   Cancel
                 </button>
                 <button type="submit" className="sf-learn-btn-primary" disabled={uploading}>
-                  {uploading ? "Uploading…" : "Upload Resource"}
+                  {uploading ? "Uploading…" : "Upload PDF"}
                 </button>
               </div>
             </form>
@@ -2093,43 +3192,50 @@ function SchoolFlowLearnApp({
         </div>
       ) : null}
 
-      {/* Full-screen In-App PDF Reader */}
+      {/* FULL-SCREEN IN-APP PDF.JS READER */}
       {readerState ? (
         <LearnPdfReader
           title={readerState.resource?.title}
           subtitle={[
             readerState.resource?.subject_name,
             readerState.resource?.academic_year,
-            readerState.resource?.class_names?.join(", "),
+            readerState.resource?.exam_type,
           ]
             .filter(Boolean)
             .join(" · ")}
           signedUrl={readerState.signedUrl}
+          initialPage={readerState.initialPage || 1}
+          bookmarkedPages={
+            normalizeReadingEntry(readingState[readerState.resource?.id]).bookmarkedPages
+          }
+          isSaved={Boolean(normalizeReadingEntry(readingState[readerState.resource?.id]).saved)}
           canDownload={readerState.canDownload}
+          onToggleBookmark={(page) => handleToggleBookmarkPage(readerState.resource?.id, page)}
+          onToggleSave={() => handleToggleSaveResource(readerState.resource?.id)}
+          onProgressChange={handleReaderProgressChange}
           onDownload={() => downloadResourcePdf(readerState.resource)}
-          onRefreshUrl={() => openResourceInReader(readerState.resource)}
           onClose={() => setReaderState(null)}
+          onRefreshUrl={() =>
+            openResourceInReader(
+              readerState.resource,
+              normalizeReadingEntry(readingState[readerState.resource?.id]).lastPage || 1
+            )
+          }
         />
       ) : null}
     </div>
   );
 }
 
-const activeRoots = new WeakMap();
-
-export function mountSchoolFlowLearn(containerEl, props) {
-  if (!containerEl) return () => {};
-  let root = activeRoots.get(containerEl);
-  if (!root) {
-    root = createRoot(containerEl);
-    activeRoots.set(containerEl, root);
-  }
-  root.render(<SchoolFlowLearnApp {...props} />);
+export function mountSchoolFlowLearn(container, options = {}) {
+  if (!container) return () => {};
+  const root = createRoot(container);
+  root.render(<SchoolFlowLearnApp {...options} />);
   return () => {
-    const existing = activeRoots.get(containerEl);
-    if (existing) {
-      existing.unmount();
-      activeRoots.delete(containerEl);
+    try {
+      root.unmount();
+    } catch {
+      // ignore unmount errors
     }
   };
 }

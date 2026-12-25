@@ -347,6 +347,8 @@ function mountStaffLearnLibrary(){
   portalMode:'staff',
   getAccessToken:getStaffAccessToken,
   getSchoolId:()=>profile?.school_id||'',
+  getUserName:()=>profile?.full_name||user?.user_metadata?.full_name||user?.email||'',
+  getUserId:()=>user?.id||profile?.id||'',
   onNotify:(text,type)=>showToast(text,{type:type||'info'}),
  });
 }

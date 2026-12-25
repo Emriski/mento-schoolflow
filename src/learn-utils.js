@@ -363,6 +363,8 @@ export function filterLearnResources(
     academicYear = "",
     termLabel = "",
     examType = "",
+    documentRole = "",
+    resourceType = "",
     approvalStatus = "",
     query = "",
   } = {}
@@ -399,6 +401,12 @@ export function filterLearnResources(
     if (examType && String(res.exam_type || "").trim() !== examType.trim()) {
       return false;
     }
+    if (documentRole && String(res.document_role || "").trim() !== documentRole.trim()) {
+      return false;
+    }
+    if (resourceType && String(res.resource_type || "").trim() !== resourceType.trim()) {
+      return false;
+    }
     if (approvalStatus && res.approval_status !== approvalStatus) {
       return false;
     }
@@ -411,6 +419,7 @@ export function filterLearnResources(
         res.term_label,
         res.exam_type,
         res.author_or_source,
+        getDocumentRoleLabel(res.document_role),
         ...(Array.isArray(res.tags) ? res.tags : []),
         ...(Array.isArray(res.class_names) ? res.class_names : []),
       ]
@@ -421,3 +430,207 @@ export function filterLearnResources(
     return true;
   });
 }
+
+export function getLearnFirstName(rawName = "", role = "") {
+  const trimmed = String(rawName || "").trim();
+  if (trimmed && !trimmed.includes("@")) {
+    const first = trimmed.split(/\s+/)[0];
+    if (first && first.length >= 2) return first.slice(0, 32);
+  }
+  const roleKey = String(role || "").toLowerCase();
+  if (roleKey === "student") return "Scholar";
+  if (roleKey === "teacher") return "Teacher";
+  if (roleKey === "parent") return "Parent";
+  if (roleKey === "head_teacher") return "Head Teacher";
+  if (roleKey === "admin" || roleKey === "super_admin") return "Administrator";
+  return "Reader";
+}
+
+export function buildLearnReadingStorageKey(schoolId = "", userId = "") {
+  const safeSchool = String(schoolId || "default").replace(/[^a-zA-Z0-9_-]/g, "");
+  const safeUser = String(userId || "anon").replace(/[^a-zA-Z0-9_-]/g, "");
+  return `schoolflow_learn_reader_v1:${safeSchool || "default"}:${safeUser || "anon"}`;
+}
+
+export function computeReadingProgressPercent(lastPage, totalPages) {
+  const total = Math.max(0, Math.floor(Number(totalPages) || 0));
+  const current = Math.max(0, Math.floor(Number(lastPage) || 0));
+  if (!total || !current) return 0;
+  return Math.max(0, Math.min(100, Math.round((Math.min(current, total) / total) * 100)));
+}
+
+export function normalizeReadingEntry(raw = {}) {
+  if (!raw || typeof raw !== "object") {
+    return {
+      lastPage: 0,
+      totalPages: 0,
+      lastOpenedAt: null,
+      bookmarkedPages: [],
+      saved: false,
+      savedAt: null,
+    };
+  }
+  const totalPages = Math.max(0, Math.floor(Number(raw.totalPages) || 0));
+  const rawLast = Math.max(0, Math.floor(Number(raw.lastPage) || 0));
+  const lastPage = totalPages > 0 ? Math.min(rawLast, totalPages) : rawLast;
+  const pages = Array.isArray(raw.bookmarkedPages)
+    ? [...new Set(raw.bookmarkedPages.map((n) => Math.floor(Number(n))).filter((n) => Number.isFinite(n) && n >= 1))]
+        .sort((a, b) => a - b)
+        .slice(0, 60)
+    : [];
+  return {
+    lastPage,
+    totalPages,
+    lastOpenedAt: typeof raw.lastOpenedAt === "string" && raw.lastOpenedAt ? raw.lastOpenedAt : null,
+    bookmarkedPages: pages,
+    saved: Boolean(raw.saved),
+    savedAt: typeof raw.savedAt === "string" && raw.savedAt ? raw.savedAt : null,
+  };
+}
+
+export function recordResourceProgress(
+  stateMap = {},
+  resourceId = "",
+  { page = 1, totalPages = 0, openedAt = new Date().toISOString() } = {}
+) {
+  if (!resourceId) return stateMap;
+  const existing = normalizeReadingEntry(stateMap[resourceId]);
+  const nextTotal = Math.max(0, Math.floor(Number(totalPages) || existing.totalPages || 0));
+  const rawPage = Math.max(1, Math.floor(Number(page) || existing.lastPage || 1));
+  const nextPage = nextTotal > 0 ? Math.min(rawPage, nextTotal) : rawPage;
+  return {
+    ...stateMap,
+    [resourceId]: {
+      ...existing,
+      lastPage: nextPage,
+      totalPages: nextTotal,
+      lastOpenedAt: openedAt || new Date().toISOString(),
+    },
+  };
+}
+
+export function toggleResourceBookmark(stateMap = {}, resourceId = "", page = 1) {
+  if (!resourceId) return stateMap;
+  const cleanPage = Math.max(1, Math.floor(Number(page) || 1));
+  const existing = normalizeReadingEntry(stateMap[resourceId]);
+  const hasPage = existing.bookmarkedPages.includes(cleanPage);
+  const nextPages = hasPage
+    ? existing.bookmarkedPages.filter((p) => p !== cleanPage)
+    : [...existing.bookmarkedPages, cleanPage].sort((a, b) => a - b).slice(0, 60);
+  return {
+    ...stateMap,
+    [resourceId]: {
+      ...existing,
+      bookmarkedPages: nextPages,
+    },
+  };
+}
+
+export function toggleResourceSaved(
+  stateMap = {},
+  resourceId = "",
+  nowIso = new Date().toISOString()
+) {
+  if (!resourceId) return stateMap;
+  const existing = normalizeReadingEntry(stateMap[resourceId]);
+  const nextSaved = !existing.saved;
+  return {
+    ...stateMap,
+    [resourceId]: {
+      ...existing,
+      saved: nextSaved,
+      savedAt: nextSaved ? nowIso : null,
+    },
+  };
+}
+
+export function buildContinueLearningList(resources = [], stateMap = {}, limit = 6) {
+  const activeById = new Map();
+  for (const r of resources) {
+    if (r?.id && r.approval_status !== "archived") {
+      activeById.set(r.id, r);
+    }
+  }
+  const items = [];
+  for (const [resourceId, rawEntry] of Object.entries(stateMap || {})) {
+    const resource = activeById.get(resourceId);
+    if (!resource) continue;
+    const entry = normalizeReadingEntry(rawEntry);
+    if (!entry.lastOpenedAt || entry.lastPage < 1) continue;
+    items.push({
+      resource,
+      lastPage: entry.lastPage,
+      totalPages: entry.totalPages,
+      percent: computeReadingProgressPercent(entry.lastPage, entry.totalPages),
+      lastOpenedAt: entry.lastOpenedAt,
+      bookmarkedPages: entry.bookmarkedPages,
+      saved: entry.saved,
+    });
+  }
+  items.sort((a, b) => Date.parse(b.lastOpenedAt || 0) - Date.parse(a.lastOpenedAt || 0));
+  return items.slice(0, Math.max(1, limit));
+}
+
+export function buildPersonalLibraryData(resources = [], stateMap = {}) {
+  const activeById = new Map();
+  for (const r of resources) {
+    if (r?.id && r.approval_status !== "archived") {
+      activeById.set(r.id, r);
+    }
+  }
+
+  const savedItems = [];
+  const bookmarkedPages = [];
+  const recentItems = [];
+
+  for (const [resourceId, rawEntry] of Object.entries(stateMap || {})) {
+    const resource = activeById.get(resourceId);
+    if (!resource) continue;
+    const entry = normalizeReadingEntry(rawEntry);
+    const percent = computeReadingProgressPercent(entry.lastPage, entry.totalPages);
+
+    if (entry.saved) {
+      savedItems.push({
+        resource,
+        savedAt: entry.savedAt || entry.lastOpenedAt || "",
+        lastPage: entry.lastPage,
+        totalPages: entry.totalPages,
+        percent,
+        bookmarkedPages: entry.bookmarkedPages,
+      });
+    }
+
+    if (entry.lastOpenedAt && entry.lastPage >= 1) {
+      recentItems.push({
+        resource,
+        lastOpenedAt: entry.lastOpenedAt,
+        lastPage: entry.lastPage,
+        totalPages: entry.totalPages,
+        percent,
+        bookmarkedPages: entry.bookmarkedPages,
+        saved: entry.saved,
+      });
+    }
+
+    for (const page of entry.bookmarkedPages) {
+      bookmarkedPages.push({
+        key: `${resource.id}:p${page}`,
+        resource,
+        page,
+        totalPages: entry.totalPages,
+        lastOpenedAt: entry.lastOpenedAt || entry.savedAt || "",
+      });
+    }
+  }
+
+  savedItems.sort((a, b) => Date.parse(b.savedAt || 0) - Date.parse(a.savedAt || 0));
+  recentItems.sort((a, b) => Date.parse(b.lastOpenedAt || 0) - Date.parse(a.lastOpenedAt || 0));
+  bookmarkedPages.sort((a, b) => {
+    const timeDiff = Date.parse(b.lastOpenedAt || 0) - Date.parse(a.lastOpenedAt || 0);
+    if (timeDiff !== 0) return timeDiff;
+    return a.page - b.page;
+  });
+
+  return { savedItems, bookmarkedPages, recentItems };
+}
+

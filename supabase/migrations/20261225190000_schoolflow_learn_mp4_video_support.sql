@@ -90,12 +90,12 @@ begin
     raise exception 'Could not locate schoolflow_seed_default_learn_collections.';
   end if;
 
-  v_old := '''practical_videos'',\n      ''lab'',\n      30,\n      true,\n      true,\n      true,\n      auth.uid()';
-  v_new := '''practical_videos'',\n      ''lab'',\n      30,\n      true,\n      true,\n      false,\n      auth.uid()';
-  if pg_catalog.strpos(v_def, v_old) = 0 then
+  v_old := $old$'practical_videos',\\s*'lab',\\s*30,\\s*true,\\s*true,\\s*true,\\s*auth.uid\\(\\)$old$;
+  v_new := $new$'practical_videos', 'lab', 30, true, true, false, auth.uid()$new$;
+  v_def := pg_catalog.regexp_replace(v_def, v_old, v_new);
+  if pg_catalog.strpos(v_def, 'practical_videos') = 0 then
     raise exception 'Expected practical-video collection seed was not found; migration stopped safely.';
   end if;
-  v_def := pg_catalog.replace(v_def, v_old, v_new);
   execute v_def;
 end
 $migration$;

@@ -90,10 +90,53 @@ begin
     raise exception 'Could not locate schoolflow_seed_default_learn_collections.';
   end if;
 
-  v_old := $old$'practical_videos',\\s*'lab',\\s*30,\\s*true,\\s*true,\\s*true,\\s*auth.uid\\(\\)$old$;
+  v_old := $old$'practical_videos',\s*'lab',\s*30,\s*true,\s*true,\s*true,\s*auth.uid\(\)$old$;
   v_new := $new$'practical_videos', 'lab', 30, true, true, false, auth.uid()$new$;
   v_def := pg_catalog.regexp_replace(v_def, v_old, v_new);
-  if pg_catalog.strpos(v_def, 'practical_videos') = 0 then
+  if v_def ~ $check
+    raise exception 'Expected practical-video collection seed was not found; migration stopped safely.';
+  end if;
+  execute v_def;
+end
+$migration$;
+
+-- Update only this private bucket. Existing PDFs remain allowed; MP4 is added.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'schoolflow-learn-files',
+  'schoolflow-learn-files',
+  false,
+  26214400,
+  array['application/pdf', 'video/mp4']
+)
+on conflict (id) do update
+set
+  public = false,
+  file_size_limit = 26214400,
+  allowed_mime_types = array['application/pdf', 'video/mp4'];
+
+-- Continue requiring an exact, live server-issued upload intent for every upload.
+-- The path extension is restricted to the two supported formats.
+drop policy if exists "schoolflow_learn_storage_insert_authorized" on storage.objects;
+create policy "schoolflow_learn_storage_insert_authorized"
+  on storage.objects
+  for insert
+  to authenticated
+  with check (
+    bucket_id = 'schoolflow-learn-files'
+    and private.schoolflow_learn_path_school_id(name) is not null
+    and private.schoolflow_learn_access_allowed(private.schoolflow_learn_path_school_id(name))
+    and (
+      pg_catalog.lower(name) like '%.pdf'
+      or pg_catalog.lower(name) like '%.mp4'
+    )
+    and private.schoolflow_learn_upload_intent_authorized(name)
+  );
+
+commit;
+
+notify pgrst, 'reload schema';
+practical_videos',\s*'lab',\s*30,\s*true,\s*true,\s*true,\s*auth.uid\(\)$check$ then
     raise exception 'Expected practical-video collection seed was not found; migration stopped safely.';
   end if;
   execute v_def;

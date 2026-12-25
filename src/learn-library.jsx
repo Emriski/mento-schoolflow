@@ -7,6 +7,7 @@ import {
   EDUCATION_LEVELS,
   EXAM_TYPES,
   LEARN_MAX_FILE_SIZE_BYTES,
+  LEARN_MAX_VIDEO_FILE_SIZE_BYTES,
   LICENSE_TYPES,
   TERM_LABELS,
   buildLearnBreadcrumbs,
@@ -16,6 +17,7 @@ import {
   getEducationLevelLabel,
   getLicenseTypeLabel,
   resolveClassEducationLevel,
+  validateMp4UploadCandidate,
   validatePdfUploadCandidate,
 } from "./learn-utils.js";
 
@@ -57,7 +59,7 @@ function uploadFileWithProgress(signedUrl, file, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", signedUrl, true);
-    xhr.setRequestHeader("Content-Type", "application/pdf");
+    xhr.setRequestHeader("Content-Type", file.type || (String(file.name || "").toLowerCase().endsWith(".mp4") ? "video/mp4" : "application/pdf"));
     xhr.setRequestHeader("x-upsert", "false");
 
     xhr.upload.onprogress = (evt) => {
@@ -437,6 +439,16 @@ function SchoolFlowLearnApp({
         resourceId: resource.id,
         download: false,
       });
+      if (resource.mime_type === "video/mp4") {
+        setReaderState({
+          resource,
+          signedUrl: resp.signedUrl,
+          canDownload: Boolean(resp.canDownload),
+          filename: resp.filename || resource.original_filename,
+          isVideo: true,
+        });
+        return;
+      }
       let readingState = { bookmarks: [], progress: null };
       try {
         readingState = await apiCall("POST", "/api/learn", {
@@ -573,17 +585,23 @@ function SchoolFlowLearnApp({
       return;
     }
     try {
-      const headerBuf = await file.slice(0, 5).arrayBuffer();
+      const isVideo = collections.find((c) => c.id === uploadForm.collectionId)?.collection_type === "practical_videos";
+      const headerLength = isVideo ? 12 : 5;
+      const headerBuf = await file.slice(0, headerLength).arrayBuffer();
       const headerBytes = new Uint8Array(headerBuf);
-      const check = validatePdfUploadCandidate(
-        {
-          filename: file.name,
-          mimeType: file.type,
-          fileSizeBytes: file.size,
-          headerBytes,
-        },
-        { maxBytes: data?.entitlement?.max_file_size_bytes || LEARN_MAX_FILE_SIZE_BYTES }
-      );
+      const candidate = {
+        filename: file.name,
+        mimeType: file.type,
+        fileSizeBytes: file.size,
+        headerBytes,
+      };
+      const check = isVideo
+        ? validateMp4UploadCandidate(candidate, {
+            maxBytes: Math.min(data?.entitlement?.max_file_size_bytes || LEARN_MAX_VIDEO_FILE_SIZE_BYTES, LEARN_MAX_VIDEO_FILE_SIZE_BYTES),
+          })
+        : validatePdfUploadCandidate(candidate, {
+            maxBytes: data?.entitlement?.max_file_size_bytes || LEARN_MAX_FILE_SIZE_BYTES,
+          });
       if (!check.valid) {
         setUploadFile(null);
         setUploadError(check.error);
@@ -591,12 +609,12 @@ function SchoolFlowLearnApp({
       }
       setUploadFile(file);
       if (!uploadForm.title.trim()) {
-        const cleanTitle = file.name.replace(/\.pdf$/i, "").replace(/[-_]+/g, " ").trim();
+        const cleanTitle = file.name.replace(/\.(pdf|mp4)$/i, "").replace(/[-_]+/g, " ").trim();
         setUploadForm((prev) => ({ ...prev, title: cleanTitle.slice(0, 120) }));
       }
     } catch {
       setUploadFile(null);
-      setUploadError("Could not read the selected file. Please choose a valid PDF.");
+      setUploadError("Could not read the selected file. Please choose a valid PDF or MP4 video.");
     }
   };
 
@@ -618,13 +636,15 @@ function SchoolFlowLearnApp({
       return;
     }
     if (!uploadFile) {
-      setUploadError("Please select a PDF file to upload.");
+      setUploadError("Please select a file to upload.");
       return;
     }
 
     const col = collections.find((c) => c.id === uploadForm.collectionId);
-    const resolvedResourceType =
-      uploadForm.documentRole === "marking_scheme"
+    const isVideoUpload = col?.collection_type === "practical_videos";
+    const resolvedResourceType = isVideoUpload
+      ? "video_file"
+      : uploadForm.documentRole === "marking_scheme"
         ? "marking_scheme"
         : uploadForm.documentRole === "solution"
           ? "solution"
@@ -640,19 +660,19 @@ function SchoolFlowLearnApp({
         action: "upload_intent",
         collectionId: uploadForm.collectionId,
         filename: uploadFile.name,
-        mimeType: uploadFile.type || "application/pdf",
+        mimeType: uploadFile.type || (isVideoUpload ? "video/mp4" : "application/pdf"),
         fileSizeBytes: uploadFile.size,
         audienceScope: uploadForm.audienceScope,
         classIds: uploadForm.classIds,
       });
 
-      setUploadStatusText("Uploading PDF to private school storage…");
+      setUploadStatusText(isVideoUpload ? "Uploading MP4 video to private school storage…" : "Uploading PDF to private school storage…");
       await uploadFileWithProgress(intent.signedUploadUrl, uploadFile, (pct) => {
         setUploadProgress(Math.max(10, Math.min(92, pct)));
       });
 
       setUploadProgress(95);
-      setUploadStatusText("Verifying PDF and saving library record…");
+      setUploadStatusText(isVideoUpload ? "Verifying video and saving library record…" : "Verifying PDF and saving library record…");
 
       const selectedSubjObj = subjects.find((s) => s.id === uploadForm.subjectId);
       const finalResp = await apiCall("POST", "/api/learn", {
@@ -661,7 +681,7 @@ function SchoolFlowLearnApp({
         storagePath: intent.storagePath,
         collectionId: uploadForm.collectionId,
         filename: uploadFile.name,
-        mimeType: "application/pdf",
+        mimeType: isVideoUpload ? "video/mp4" : "application/pdf",
         fileSizeBytes: uploadFile.size,
         title: uploadForm.title.trim(),
         description: uploadForm.description.trim(),
@@ -1298,7 +1318,7 @@ function SchoolFlowLearnApp({
             </p>
             {canUpload ? (
               <button type="button" className="sf-learn-btn-primary" onClick={openUploadModalWithContext}>
-                Upload PDF Resource
+                Upload Resource Resource
               </button>
             ) : null}
           </div>
@@ -1471,7 +1491,7 @@ function SchoolFlowLearnApp({
       <div className="sf-learn-resource-list">
         {list.map((res) => {
           const metaParts = [
-            getDocumentRoleLabel(res.document_role),
+            res.mime_type === "video/mp4" ? "Practical video" : getDocumentRoleLabel(res.document_role),
             res.subject_name,
             res.academic_year,
             res.term_label,
@@ -1509,7 +1529,7 @@ function SchoolFlowLearnApp({
                   disabled={openingReaderId === res.id}
                   onClick={() => openResourceInReader(res)}
                 >
-                  {openingReaderId === res.id ? "Opening…" : "Read"}
+                  {openingReaderId === res.id ? "Opening…" : res.mime_type === "video/mp4" ? "Watch" : "Read"}
                 </button>
               </div>
             </div>
@@ -1521,6 +1541,7 @@ function SchoolFlowLearnApp({
 
   const selectedUploadCollection = collections.find((c) => c.id === uploadForm.collectionId);
   const uploadIsPastQuestion = selectedUploadCollection?.collection_type === "past_questions";
+  const uploadIsVideo = selectedUploadCollection?.collection_type === "practical_videos";
 
   return (
     <div className="sf-learn-shell">
@@ -1758,10 +1779,10 @@ function SchoolFlowLearnApp({
 
       {/* Upload Resource Modal */}
       {showUploadModal ? (
-        <div className="sf-learn-modal-backdrop" role="dialog" aria-modal="true" aria-label="Upload PDF resource">
+        <div className="sf-learn-modal-backdrop" role="dialog" aria-modal="true" aria-label="Upload learning resource">
           <div className="sf-learn-modal">
             <div className="sf-learn-modal-head">
-              <h3>Upload Learning Resource (PDF)</h3>
+              <h3>Upload Learning Resource</h3>
               <button
                 type="button"
                 className="sf-learn-btn-ghost"
@@ -2093,15 +2114,17 @@ function SchoolFlowLearnApp({
 
               <label className="sf-learn-file-drop">
                 <span>
-                  PDF File * (max{" "}
+                  {uploadIsVideo ? "MP4 Video File" : "PDF File"} * (max{" "}
                   {formatFileSize(
-                    data?.entitlement?.max_file_size_bytes || LEARN_MAX_FILE_SIZE_BYTES
+                    uploadIsVideo
+                      ? Math.min(data?.entitlement?.max_file_size_bytes || LEARN_MAX_VIDEO_FILE_SIZE_BYTES, LEARN_MAX_VIDEO_FILE_SIZE_BYTES)
+                      : data?.entitlement?.max_file_size_bytes || LEARN_MAX_FILE_SIZE_BYTES
                   )}
                   )
                 </span>
                 <input
                   type="file"
-                  accept="application/pdf,.pdf"
+                  accept={uploadIsVideo ? "video/mp4,.mp4" : "application/pdf,.pdf"}
                   disabled={uploading}
                   onChange={handleFileChange}
                 />
@@ -2110,7 +2133,7 @@ function SchoolFlowLearnApp({
                     Selected: {uploadFile.name} ({formatFileSize(uploadFile.size)})
                   </small>
                 ) : (
-                  <small>Only .pdf files are accepted.</small>
+                  <small>{uploadIsVideo ? "Only .mp4 videos are accepted." : "Only .pdf files are accepted."}</small>
                 )}
               </label>
 
@@ -2156,7 +2179,35 @@ function SchoolFlowLearnApp({
       ) : null}
 
       {/* Full-screen In-App PDF Reader */}
-      {readerState ? (
+      {readerState?.isVideo ? (
+        <div className="sf-learn-modal-backdrop" role="dialog" aria-modal="true" aria-label="Watch practical lesson">
+          <div className="sf-learn-modal" style={{ width: "min(960px, 96vw)" }}>
+            <div className="sf-learn-modal-head">
+              <div>
+                <h3>{readerState.resource?.title}</h3>
+                <p className="muted">{readerState.resource?.subject_name || "Practical lesson"} · {readerState.filename}</p>
+              </div>
+              <button type="button" className="sf-learn-btn-ghost" onClick={() => setReaderState(null)}>Close</button>
+            </div>
+            <video
+              controls
+              playsInline
+              preload="metadata"
+              src={readerState.signedUrl}
+              style={{ display: "block", width: "100%", maxHeight: "72vh", background: "#000", borderRadius: 12 }}
+            >
+              Your browser does not support MP4 video playback.
+            </video>
+            {readerState.canDownload ? (
+              <div className="sf-learn-modal-actions">
+                <button type="button" className="sf-learn-btn-secondary" onClick={() => downloadResourcePdf(readerState.resource)}>Download video</button>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {readerState && !readerState.isVideo ? (
         <LearnPdfReader
           title={readerState.resource?.title}
           subtitle={[

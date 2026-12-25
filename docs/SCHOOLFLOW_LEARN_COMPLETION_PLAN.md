@@ -72,6 +72,16 @@ Sources:
 - The first classroom CI run caught one overly strict static test assertion; the assertion was corrected. The latest run passed all 86 tests, JavaScript syntax checks, and the SchoolFlow build, including the responsive layout and policy/index migrations.
 - Authenticated classroom acceptance remains pending because Staging has no school, class, student, parent, or staff test records. No sample accounts or records were created.
 
+## Phase 5 portal compatibility status — 2026-12-25
+
+- Updated the Student Learn sign-in screen to use the same school-code + admission-number + password flow as the main Student Portal by invoking the existing student-login Edge Function and setting the returned Supabase session.
+- Kept the existing student-email + password sign-in as an alternative, so current Learn users are not locked out.
+- Admission-number password-reset guidance directs students to their school administrator; email-mode password reset remains available through Supabase email recovery.
+- Parent and staff authentication flows were not changed.
+- Updated classroom access to include subject-assigned teachers as well as homeroom teachers, matching the class list already supplied by the Learn bootstrap API.
+- The latest completed CI run before the final timestamp-immutability migration passed 87 tests, syntax checks, and the build. A fresh CI run is in progress for the newest migration/test commit.
+- No test identities, schools, classes, or students were created. Authenticated portal acceptance still needs an authorized Staging school and test accounts.
+
 ## Delivery phases
 
 ### Phase 0 — Baseline and compatibility

@@ -356,12 +356,12 @@ export function LearnScriptureReader() {
                   lang={mode === "quran" ? "ar" : "en"}
                   style={{ margin: 0, fontSize: fontSize, lineHeight: mode === "quran" ? 2.1 : 1.75, whiteSpace: "pre-wrap", textAlign: mode === "quran" ? "right" : "left" }}
                 >
-                  {String(verse.text || "").trim()}
+                  {String(verse.text || "")}
                 </p>
                 <button
                   type="button"
                   className="sf-learn-btn-ghost"
-                  onClick={() => toggleBookmark(verseNumber, String(verse.text || "").trim())}
+                  onClick={() => toggleBookmark(verseNumber, String(verse.text || ""))}
                   aria-label={bookmarked ? "Remove bookmark" : "Bookmark verse"}
                   title={bookmarked ? "Remove bookmark" : "Bookmark verse"}
                 >
@@ -381,7 +381,7 @@ export function LearnScriptureReader() {
             {bookmarks.slice(0, 20).map((item) => (
               <div key={item.key} style={{ display: "grid", gap: 4, padding: 10, border: "1px solid var(--sf-border, #e2e8f0)", borderRadius: 10 }}>
                 <strong>{item.label}</strong>
-                <span className="muted">{String(item.text || "").slice(0, 180)}</span>
+                <span className="muted" dir={item.mode === "quran" ? "rtl" : "auto"}>{String(item.text || "")}</span>
               </div>
             ))}
           </div>

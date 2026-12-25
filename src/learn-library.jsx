@@ -1254,7 +1254,7 @@ function SchoolFlowLearnApp({
     }
 
     if (selectedCollection?.collection_type === "scripture") {
-      return <LearnScriptureReader />;
+      return <LearnScriptureReader key={data?.currentUserId || "scripture"} userId={data?.currentUserId || ""} />;
     }
 
     // Flat search results or approval queue list

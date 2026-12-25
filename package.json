@@ -6,7 +6,7 @@
     "dev": "npm run build && node server.mjs",
     "build": "node build.mjs",
     "start": "node server.mjs",
-    "lint": "node --check server.mjs build.mjs scripts/verify-staging-schema.mjs api/roadmap.js api/_lib/auth.js api/_lib/billing.js api/billing/platform-queue.js api/_lib/academics-board.js api/_lib/announcements.js api/_lib/attendance-alerts.js api/_lib/fees-proof.js api/_lib/finance-reconciliation.js api/_lib/finance-discounts.js api/_lib/admission-numbers.js api/_lib/public-admissions.js api/_lib/gemini.js api/_lib/meetings.js api/_lib/school-branding.js api/_lib/classes-manage.js src/academics-utils.js src/grading-scales.js src/grade-weightings.js src/announcement-ticker.js src/attendance-alerts.js src/parent-family-utils.js src/finance-export-utils.js src/finance-pdf-export.js src/finance-discount-utils.js src/admission-number-utils.js src/student-id-card.js src/student-id-card-pdf.js src/id-card-scanner.js src/qr-attendance.js src/qr-badge-pdf.js src/attendance-monthly-pdf.js src/subscription-invoice-pdf.js src/photo-showcase.js src/landing.js src/dashboard-shortcuts.js src/dashboard-widgets.js src/staff-population.js src/guardian-utils.js src/portal.js src/parent.js src/student.js src/apply.js tests/schoolflow.test.mjs",
+    "lint": "node --check server.mjs build.mjs scripts/verify-staging-schema.mjs api/roadmap.js api/_lib/auth.js api/_lib/learn.js api/_lib/billing.js api/billing/platform-queue.js api/_lib/academics-board.js api/_lib/announcements.js api/_lib/attendance-alerts.js api/_lib/fees-proof.js api/_lib/finance-reconciliation.js api/_lib/finance-discounts.js api/_lib/admission-numbers.js api/_lib/public-admissions.js api/_lib/gemini.js api/_lib/meetings.js api/_lib/school-branding.js api/_lib/classes-manage.js src/academics-utils.js src/grading-scales.js src/grade-weightings.js src/announcement-ticker.js src/attendance-alerts.js src/parent-family-utils.js src/finance-export-utils.js src/finance-pdf-export.js src/finance-discount-utils.js src/admission-number-utils.js src/student-id-card.js src/student-id-card-pdf.js src/id-card-scanner.js src/qr-attendance.js src/qr-badge-pdf.js src/attendance-monthly-pdf.js src/subscription-invoice-pdf.js src/photo-showcase.js src/landing.js src/dashboard-shortcuts.js src/dashboard-widgets.js src/staff-population.js src/guardian-utils.js src/portal.js src/parent.js src/student.js src/learn-student.js src/learn-utils.js src/apply.js tests/schoolflow.test.mjs",
     "test": "node --test tests/schoolflow.test.mjs",
     "db:verify-staging": "node scripts/verify-staging-schema.mjs"
   },
@@ -23,6 +23,7 @@
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "recharts": "^3.11.3"
+    "recharts": "^3.11.3",
+    "pdfjs-dist": "^6.5.438"
   }
 }

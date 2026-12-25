@@ -38,6 +38,13 @@ import {
   assertActiveSchoolSubscription,
 } from "../api/_lib/billing.js";
 import { getSupabaseServerConfig } from "../api/_lib/auth.js";
+import { canUserViewLearnResource, handleLearnRequest } from "../api/_lib/learn.js";
+import {
+  LEARN_MAX_VIDEO_FILE_SIZE_BYTES,
+  hasValidMp4Signature,
+  sanitizeLearnVideoFilename,
+  validateMp4UploadCandidate,
+} from "../src/learn-utils.js";
 import {
   sanitizeStudentPhotoUrl,
   getStudentInitials,
@@ -5281,4 +5288,398 @@ test("school administrators can rename their school through a restricted RPC and
   assert.ok(html.includes('id="schoolBrandNameSaveBtn"'));
   assert.ok(portal.includes("db.rpc('schoolflow_update_school_name'"));
   assert.ok(portal.includes("profile?.role!=='admin'"));
+});
+
+
+test("SchoolFlow Learn uses a separate student entry and preserves the existing Student Portal", () => {
+  const learnHtml = fs.readFileSync(path.resolve("learn.html"), "utf8");
+  const studentHtml = fs.readFileSync(path.resolve("student.html"), "utf8");
+  const learnStudent = fs.readFileSync(path.resolve("src/learn-student.js"), "utf8");
+  const build = fs.readFileSync(path.resolve("build.mjs"), "utf8");
+  const route = fs.readFileSync(path.resolve("api/roadmap.js"), "utf8");
+  assert.ok(learnHtml.includes('/assets/learn-student.js'));
+  assert.ok(studentHtml.includes('/assets/student.js'));
+  assert.ok(build.includes('entryPoints: ["src/learn-student.js"]'));
+  assert.ok(build.includes('"learn.html"'));
+  assert.ok(route.includes('route === "learn"'));
+  assert.ok(route.includes("handleLearnRequest"));
+  assert.ok(learnStudent.includes("schoolFlowSupabaseClientOptions(SUPABASE_URL)"));
+  assert.ok(learnStudent.includes("typeof __SCHOOLFLOW_SUPABASE_URL__"));
+  assert.ok(!learnStudent.includes("rkwcfkkckfitcgvstekr.supabase.co"));
+  assert.ok(!learnStudent.includes("jzrxzbejnudzkhbjyxai.supabase.co"));
+});
+
+test("SchoolFlow Learn migrations enforce separate entitlement, private PDF storage, and RPC privilege boundaries", () => {
+  const schema = fs.readFileSync(
+    path.resolve("supabase/migrations/20261224200309_schoolflow_learn_entitlements_and_schema.sql"),
+    "utf8"
+  );
+  const storage = fs.readFileSync(
+    path.resolve("supabase/migrations/20261224200311_schoolflow_learn_storage_bucket.sql"),
+    "utf8"
+  );
+  assert.ok(schema.includes("create table if not exists public.school_learn_entitlements"));
+  assert.ok(schema.includes("private.schoolflow_learn_access_allowed"));
+  assert.ok(schema.includes("set search_path = ''"));
+  assert.ok(schema.includes("revoke all on function public.schoolflow_set_learn_entitlement"));
+  assert.ok(schema.includes("grant execute on function public.schoolflow_set_learn_entitlement"));
+  assert.ok(!/alter table public\.school_subscriptions/i.test(schema));
+  assert.ok(storage.includes("'schoolflow-learn-files'"));
+  assert.ok(storage.includes("false,"));
+  assert.ok(storage.includes("26214400"));
+  assert.ok(storage.includes("schoolflow_learn_upload_intent_authorized(name)"));
+  assert.ok(storage.includes('create policy "schoolflow_learn_storage_select_authorized"'));
+});
+
+test("SchoolFlow Learn teacher access is limited to assigned classes and own uploads", () => {
+  const base = {
+    school_id: "school-a",
+    uploaded_by: "another-teacher",
+    approval_status: "approved",
+    audience_scope: "specific_classes",
+    class_ids: ["class-a"],
+  };
+  const context = {
+    schoolId: "school-a",
+    userId: "teacher-1",
+    role: "teacher",
+    teacherAssignedClassIds: ["class-b"],
+  };
+  assert.equal(canUserViewLearnResource(base, context), false);
+  assert.equal(
+    canUserViewLearnResource(base, { ...context, teacherAssignedClassIds: ["class-a"] }),
+    true
+  );
+  assert.equal(
+    canUserViewLearnResource({ ...base, audience_scope: "all_students" }, context),
+    true
+  );
+  assert.equal(
+    canUserViewLearnResource({ ...base, uploaded_by: "teacher-1", approval_status: "pending_review" }, context),
+    true
+  );
+  assert.equal(
+    canUserViewLearnResource(base, { ...context, schoolId: "school-b", teacherAssignedClassIds: ["class-a"] }),
+    false
+  );
+});
+
+test("SchoolFlow Learn access hardening migration revokes anon grants and avoids resource-link RLS recursion", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261224202753_schoolflow_learn_access_hardening.sql"),
+    "utf8"
+  );
+  const api = fs.readFileSync(path.resolve("api/_lib/learn.js"), "utf8");
+  const ui = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  const staffHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  const learnStudent = fs.readFileSync(path.resolve("src/learn-student.js"), "utf8");
+  assert.ok(migration.includes("revoke all privileges on table"));
+  assert.ok(migration.includes("from anon, public"));
+  assert.ok(migration.includes("schoolflow_learn_resource_visible_to_current_user"));
+  assert.ok(migration.includes("security definer"));
+  assert.ok(api.includes("teacherAssignedClassIds"));
+  assert.ok(ui.includes("r.uploaded_by === data?.currentUserId"));
+  assert.ok(staffHtml.includes("/learn.html?portal=staff"));
+  assert.ok(parentHtml.includes("/learn.html?portal=parent"));
+  assert.ok(learnStudent.includes('portalMode === "parent"'));
+  assert.ok(learnStudent.includes('portalMode === "staff"'));
+});
+
+test("SchoolFlow Learn upload finalization failure releases the reservation and removes the uploaded object", () => {
+  const api = fs.readFileSync(path.resolve("api/_lib/learn.js"), "utf8");
+  const schema = fs.readFileSync(
+    path.resolve("supabase/migrations/20261224200309_schoolflow_learn_entitlements_and_schema.sql"),
+    "utf8"
+  );
+  assert.match(api, /catch\s*\(err\)\s*\{[\s\S]{0,500}releaseUploadIntent[\s\S]{0,500}deleteStorageObject/);
+  assert.match(schema, /schoolflow_release_learn_upload_intent/);
+  assert.match(schema, /PostgreSQL rolls back all/);
+});
+
+
+// ---------------------------------------------------------------------------
+// SchoolFlow Learn: private reading progress and bookmark API
+// ---------------------------------------------------------------------------
+test("SchoolFlow Learn reading state, progress, and bookmarks are scoped to a visible resource", async () => {
+  const userId = "11111111-1111-4111-8111-111111111111";
+  const schoolId = "22222222-2222-4222-8222-222222222222";
+  const resourceId = "33333333-3333-4333-8333-333333333333";
+  const resource = {
+    id: resourceId,
+    school_id: schoolId,
+    uploaded_by: userId,
+    approval_status: "approved",
+    audience_scope: "all_students",
+    class_ids: [],
+  };
+  let savedProgress = null;
+  let bookmark = null;
+  let deletedBookmark = false;
+  const store = {
+    getEntitlement: async () => ({ status: "active", allow_parent_access: false, allow_student_downloads: false }),
+    getResourceById: async () => resource,
+    getReadingState: async () => ({
+      bookmarks: [{ id: "bookmark-1", page_number: 4, label: "Important" }],
+      progress: { last_page: 6, total_pages: 20 },
+    }),
+    saveReadingProgress: async (params) => {
+      savedProgress = params;
+      return { last_page: params.lastPage, total_pages: params.totalPages };
+    },
+    findReadingBookmark: async () => bookmark,
+    addReadingBookmark: async (params) => {
+      bookmark = { id: "bookmark-2", page_number: params.pageNumber, label: params.label };
+      return bookmark;
+    },
+    deleteReadingBookmark: async () => {
+      deletedBookmark = true;
+      bookmark = null;
+      return true;
+    },
+  };
+  const authenticate = async () => ({
+    userId,
+    schoolId,
+    role: "admin",
+    portal: "staff",
+    email: "admin@school.test",
+  });
+  const deps = {
+    authenticate,
+    createStore: () => store,
+    isPlatformOwner: () => false,
+    enforceRateLimit: () => {},
+  };
+
+  const stateRes = makeRes();
+  await handleLearnRequest(
+    makeReq({ method: "POST", url: "/api/learn", body: { action: "reading_state", resourceId } }),
+    stateRes,
+    deps
+  );
+  assert.equal(stateRes.out.statusCode, 200);
+  assert.equal(stateRes.out.json.bookmarks[0].page_number, 4);
+  assert.equal(stateRes.out.json.progress.last_page, 6);
+
+  const progressRes = makeRes();
+  await handleLearnRequest(
+    makeReq({ method: "POST", url: "/api/learn", body: { action: "save_progress", resourceId, lastPage: 7, totalPages: 20 } }),
+    progressRes,
+    deps
+  );
+  assert.equal(progressRes.out.statusCode, 200);
+  assert.equal(savedProgress.userId, userId);
+  assert.equal(savedProgress.schoolId, schoolId);
+  assert.equal(savedProgress.lastPage, 7);
+
+  const invalidProgressRes = makeRes();
+  await handleLearnRequest(
+    makeReq({ method: "POST", url: "/api/learn", body: { action: "save_progress", resourceId, lastPage: 21, totalPages: 20 } }),
+    invalidProgressRes,
+    deps
+  );
+  assert.equal(invalidProgressRes.out.statusCode, 400);
+
+  const addBookmarkRes = makeRes();
+  await handleLearnRequest(
+    makeReq({ method: "POST", url: "/api/learn", body: { action: "toggle_bookmark", resourceId, pageNumber: 9, label: "Revision" } }),
+    addBookmarkRes,
+    deps
+  );
+  assert.equal(addBookmarkRes.out.statusCode, 200);
+  assert.equal(addBookmarkRes.out.json.bookmarked, true);
+  assert.equal(bookmark.page_number, 9);
+
+  const removeBookmarkRes = makeRes();
+  await handleLearnRequest(
+    makeReq({ method: "POST", url: "/api/learn", body: { action: "toggle_bookmark", resourceId, pageNumber: 9 } }),
+    removeBookmarkRes,
+    deps
+  );
+  assert.equal(removeBookmarkRes.out.statusCode, 200);
+  assert.equal(removeBookmarkRes.out.json.bookmarked, false);
+  assert.equal(deletedBookmark, true);
+});
+
+
+test("SchoolFlow Learn accepts only valid MP4 practical lessons within the 25 MiB ceiling", () => {
+  const headerBytes = new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]);
+  assert.equal(hasValidMp4Signature(headerBytes), true);
+  assert.equal(hasValidMp4Signature(new Uint8Array([0, 0, 0, 8, 0x66, 0x74, 0x79, 0x70, 0, 0, 0, 0])), false);
+  assert.equal(LEARN_MAX_VIDEO_FILE_SIZE_BYTES, 25 * 1024 * 1024);
+
+  const valid = validateMp4UploadCandidate({
+    filename: "Biology Lab.mp4",
+    mimeType: "video/mp4",
+    fileSizeBytes: 1024 * 1024,
+    headerBytes,
+  });
+  assert.equal(valid.valid, true);
+  assert.equal(valid.mimeType, "video/mp4");
+  assert.equal(valid.sanitizedFilename, "biology-lab.mp4");
+
+  assert.equal(validateMp4UploadCandidate({
+    filename: "malware.exe",
+    mimeType: "video/mp4",
+    fileSizeBytes: 1024,
+    headerBytes,
+  }).valid, false);
+  assert.equal(validateMp4UploadCandidate({
+    filename: "fake.mp4",
+    mimeType: "video/mp4",
+    fileSizeBytes: 1024,
+    headerBytes: new Uint8Array([1, 2, 3, 4]),
+  }).valid, false);
+  assert.equal(validateMp4UploadCandidate({
+    filename: "oversized.mp4",
+    mimeType: "video/mp4",
+    fileSizeBytes: LEARN_MAX_VIDEO_FILE_SIZE_BYTES + 1,
+    headerBytes,
+  }).valid, false);
+  assert.equal(validateMp4UploadCandidate({
+    filename: "wrong-type.mp4",
+    mimeType: "application/pdf",
+    fileSizeBytes: 1024,
+    headerBytes,
+  }).valid, false);
+  assert.equal(sanitizeLearnVideoFilename("../../Unsafe Name.MP4"), "unsafe-name.mp4");
+});
+
+test("SchoolFlow Learn MP4 migration preserves private upload-intent controls and the 25 MiB limit", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225190000_schoolflow_learn_mp4_video_support.sql"),
+    "utf8"
+  );
+  assert.ok(migration.includes("array['application/pdf', 'video/mp4']"));
+  assert.ok(migration.includes("public = false"));
+  assert.ok(migration.includes("file_size_limit = 26214400"));
+  assert.ok(migration.includes("schoolflow_learn_upload_intent_authorized(name)"));
+  assert.ok(migration.includes("resource_type = 'video_file'"));
+  assert.ok(migration.includes("schoolflow_finalize_learn_upload"));
+  assert.ok(migration.includes("schoolflow_reserve_learn_upload_intent"));
+});
+
+
+test("SchoolFlow Learn Scripture Library supports structured Bible and Quran reading with attributed sources", () => {
+  const scripture = fs.readFileSync(path.resolve("src/learn-scripture.jsx"), "utf8");
+  const library = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  const defaults = fs.readFileSync(path.resolve("src/learn-utils.js"), "utf8");
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225203000_schoolflow_learn_scripture_reader.sql"),
+    "utf8"
+  );
+
+  assert.ok(scripture.includes("https://bible-api.com/data/web/"));
+  assert.ok(scripture.includes("https://api.alquran.cloud/v1/surah/"));
+  assert.ok(scripture.includes("https://tanzil.net/"));
+  assert.ok(scripture.includes("World English Bible (WEB), public-domain text"));
+  assert.ok(scripture.includes("English translations are not bundled until their redistribution terms are verified."));
+  assert.ok(scripture.includes("cacheEntries.slice(20)"));
+  assert.ok(scripture.includes("localStorage"));
+  assert.ok(library.includes('import { LearnScriptureReader } from "./learn-scripture.jsx";'));
+  assert.ok(library.includes('selectedCollection?.collection_type === "scripture"'));
+  assert.match(defaults, /slug: "scripture-library"[\s\S]*?is_coming_soon: false/);
+  assert.ok(migration.includes("set is_coming_soon = false"));
+  assert.ok(migration.includes("schoolflow_seed_default_learn_collections"));
+});
+
+
+test("SchoolFlow Learn supports slide presentations through the secure PDF workflow", () => {
+  const roles = fs.readFileSync(path.resolve("src/learn-utils.js"), "utf8");
+  const api = fs.readFileSync(path.resolve("api/_lib/learn.js"), "utf8");
+  const library = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225210000_schoolflow_learn_presentation_pdfs.sql"),
+    "utf8"
+  );
+
+  assert.ok(roles.includes('{ key: "presentation", label: "Presentation (PDF)" }'));
+  assert.ok(api.includes('  "presentation",\n]);\nconst VALID_LICENSE_TYPES'));
+  assert.ok(library.includes("Export PowerPoint or Google Slides as PDF before uploading."));
+  assert.ok(library.includes("Native PPT/PPTX files are not enabled yet."));
+  assert.ok(migration.includes("'presentation'"));
+  assert.ok(migration.includes("'presentation-slides'"));
+  assert.ok(migration.includes("schoolflow_seed_default_learn_collections"));
+  assert.ok(migration.includes("on conflict (school_id, slug) do nothing"));
+});
+
+
+test("SchoolFlow Learn classroom discussions and live sessions enforce class-scoped access", () => {
+  const classroom = fs.readFileSync(path.resolve("src/learn-classroom.jsx"), "utf8");
+  const library = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  const meetingsApi = fs.readFileSync(path.resolve("api/_lib/meetings.js"), "utf8");
+  const discussionMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225220000_schoolflow_learn_classroom_discussions.sql"),
+    "utf8"
+  );
+  const immutabilityMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225223000_schoolflow_learn_discussion_immutability.sql"),
+    "utf8"
+  );
+  const indexMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225224000_schoolflow_learn_discussion_indexes.sql"),
+    "utf8"
+  );
+  const subjectTeacherMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225225500_schoolflow_learn_subject_teacher_classroom_access.sql"),
+    "utf8"
+  );
+  const immutableTimestampsMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225230000_schoolflow_learn_discussion_immutable_timestamps.sql"),
+    "utf8"
+  );
+  const meetingPolicyMigration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225224500_school_meetings_merge_student_policies.sql"),
+    "utf8"
+  );
+
+  assert.ok(classroom.includes('from "./webrtc-meetings.js"'));
+  assert.ok(classroom.includes('from("learn_discussion_posts")'));
+  assert.ok(classroom.includes('from("learn_discussion_replies")'));
+  assert.ok(classroom.includes('"postgres_changes"'));
+  assert.ok(classroom.includes('action: "create"'));
+  assert.ok(classroom.includes('action: "start"'));
+  assert.ok(classroom.includes("parentAccessEnabled"));
+  assert.ok(library.includes('import { LearnClassroomHub } from "./learn-classroom.jsx";'));
+  assert.ok(library.includes('selectedCollectionId === "__classroom__"'));
+  assert.ok(meetingsApi.includes('"class_students"'));
+  assert.ok(meetingsApi.includes('auth.portal === "student"'));
+  assert.ok(meetingsApi.includes("Only authorized school staff can create class meetings."));
+  assert.ok(meetingsApi.includes("Only authorized school staff can manage class meetings."));
+  assert.ok(meetingsApi.includes("class_subject_assignments?select=class_id"));
+  assert.ok(discussionMigration.includes("student_user_links"));
+  assert.ok(discussionMigration.includes("allow_parent_access = true"));
+  assert.ok(discussionMigration.includes("schoolflow_learn_discussion_class_access"));
+  assert.ok(discussionMigration.includes("school_meetings_student_class_read"));
+  assert.ok(immutabilityMigration.includes("Discussion school, class, and author fields cannot be changed."));
+  assert.ok(immutabilityMigration.includes("Only the class teacher or school leadership can moderate a discussion."));
+  assert.ok(indexMigration.includes("idx_learn_discussion_posts_author"));
+  assert.ok(indexMigration.includes("idx_learn_discussion_replies_post_scope"));
+  assert.ok(meetingPolicyMigration.includes("create policy school_meetings_read"));
+  assert.ok(meetingPolicyMigration.includes("audience_type = 'class_students'"));
+  assert.ok(meetingPolicyMigration.includes("create policy school_meetings_insert"));
+  assert.ok(subjectTeacherMigration.includes("class_subject_assignments"));
+  assert.ok(subjectTeacherMigration.includes("schoolflow_learn_discussion_current_role"));
+  assert.ok(immutableTimestampsMigration.includes("new.created_at is distinct from old.created_at"));
+  assert.ok(immutableTimestampsMigration.includes("Discussion identity, scope, and original timestamp fields cannot be changed."));
+});
+
+
+test("SchoolFlow Learn student sign-in supports admission numbers and preserves email sign-in", () => {
+  const html = fs.readFileSync(path.resolve("learn.html"), "utf8");
+  const login = fs.readFileSync(path.resolve("src/learn-student.js"), "utf8");
+
+  assert.ok(html.includes('id="studentSchoolCode"'));
+  assert.ok(html.includes('id="studentAdmissionNumber"'));
+  assert.ok(html.includes('id="studentLoginAdmissionMode"'));
+  assert.ok(html.includes('id="studentLoginEmailMode"'));
+  assert.ok(html.includes('id="studentEmail"'));
+  assert.ok(login.includes('db.functions.invoke("student-login"'));
+  assert.ok(login.includes("school_code: schoolCode"));
+  assert.ok(login.includes("admission_number: admissionNumber"));
+  assert.ok(login.includes("db.auth.setSession"));
+  assert.ok(login.includes("db.auth.signInWithPassword({ email, password })"));
+  assert.ok(login.includes("contact your school administrator to reset your student password"));
+  assert.ok(login.includes('let studentLoginMode = "admission"'));
 });

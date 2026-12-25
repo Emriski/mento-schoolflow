@@ -174,7 +174,7 @@ export function LearnClassroomHub({
   }, [db, selectedPostId, schoolId, classId, canUseParentLearn, loadReplies]);
 
   const loadMeetings = useCallback(async () => {
-    if (typeof apiCall !== "function") return;
+    if (!canUseParentLearn || typeof apiCall !== "function") return;
     setMeetingsLoading(true);
     setMeetingsError("");
     try {
@@ -186,7 +186,7 @@ export function LearnClassroomHub({
     } finally {
       setMeetingsLoading(false);
     }
-  }, [apiCall]);
+  }, [apiCall, canUseParentLearn]);
 
   useEffect(() => {
     loadMeetings();

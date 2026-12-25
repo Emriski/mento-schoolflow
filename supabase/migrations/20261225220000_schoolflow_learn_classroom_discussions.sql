@@ -145,6 +145,7 @@ $function$;
 revoke all on function private.schoolflow_learn_discussion_current_role(uuid, uuid) from public, anon;
 revoke all on function private.schoolflow_learn_discussion_class_access(uuid, uuid) from public, anon;
 grant execute on function private.schoolflow_learn_discussion_class_access(uuid, uuid) to authenticated;
+grant execute on function private.schoolflow_learn_discussion_current_role(uuid, uuid) to authenticated;
 
 create table if not exists public.learn_discussion_posts (
   id uuid primary key default gen_random_uuid(),
@@ -390,6 +391,9 @@ create trigger learn_discussion_posts_set_author_role
 create trigger learn_discussion_replies_set_author_role
   before insert on public.learn_discussion_replies
   for each row execute function private.schoolflow_learn_discussion_set_reply_role();
+
+revoke all on function private.schoolflow_learn_discussion_set_post_role() from public, anon;
+revoke all on function private.schoolflow_learn_discussion_set_reply_role() from public, anon;
 
 grant select, insert, update, delete on public.learn_discussion_posts to authenticated;
 grant select, insert, delete on public.learn_discussion_replies to authenticated;

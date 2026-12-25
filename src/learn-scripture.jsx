@@ -320,7 +320,7 @@ export function LearnScriptureReader({ userId = "" }) {
         </div>
       </div>
 
-      {loading ? <div className="sf-learn-empty-card">Loading scripture text…</div> : null}
+      {loading ? <div className="sf-learn-empty-card" role="status" aria-live="polite">Loading scripture text…</div> : null}
       {error ? (
         <div className="sf-learn-empty-card" role="alert">
           <p>{error}</p>
@@ -332,7 +332,7 @@ export function LearnScriptureReader({ userId = "" }) {
       ) : null}
 
       {!loading && !error ? (
-        <div className="sf-learn-scripture-verses" style={{ display: "grid", gap: 10 }}>
+        <div className="sf-learn-scripture-verses" role="list" aria-live="polite" style={{ display: "grid", gap: 10 }}>
           {visibleVerses.map((verse) => {
             const verseNumber = currentVerseNumber(verse);
             const key = mode === "bible"
@@ -341,6 +341,7 @@ export function LearnScriptureReader({ userId = "" }) {
             const bookmarked = bookmarks.some((item) => item.key === key);
             return (
               <article
+                role="listitem"
                 id={"sf-scripture-verse-" + verseNumber}
                 key={key}
                 style={{

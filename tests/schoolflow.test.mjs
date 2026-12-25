@@ -5583,3 +5583,23 @@ test("SchoolFlow Learn Scripture Library supports structured Bible and Quran rea
   assert.ok(migration.includes("set is_coming_soon = false"));
   assert.ok(migration.includes("schoolflow_seed_default_learn_collections"));
 });
+
+
+test("SchoolFlow Learn supports slide presentations through the secure PDF workflow", () => {
+  const roles = fs.readFileSync(path.resolve("src/learn-utils.js"), "utf8");
+  const api = fs.readFileSync(path.resolve("api/_lib/learn.js"), "utf8");
+  const library = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261225210000_schoolflow_learn_presentation_pdfs.sql"),
+    "utf8"
+  );
+
+  assert.ok(roles.includes('{ key: "presentation", label: "Presentation (PDF)" }'));
+  assert.ok(api.includes('  "presentation",\n]);\nconst VALID_LICENSE_TYPES'));
+  assert.ok(library.includes("Export PowerPoint or Google Slides as PDF before uploading."));
+  assert.ok(library.includes("Native PPT/PPTX files are not enabled yet."));
+  assert.ok(migration.includes("'presentation'"));
+  assert.ok(migration.includes("'presentation-slides'"));
+  assert.ok(migration.includes("schoolflow_seed_default_learn_collections"));
+  assert.ok(migration.includes("on conflict (school_id, slug) do nothing"));
+});

@@ -22,7 +22,7 @@
 | E-books and textbooks | Implemented for PDF | Preserve PDF reader, bookmarks, progress, class targeting, and moderation |
 | Past questions | Implemented for PDF | Preserve paper, marking scheme, solution links, filters, and approval |
 | Teacher resource upload | Implemented for PDF only | Add validated format-specific upload flows |
-| Practical video lessons | MP4 upload and playback implemented on Staging branch; CI/E2E verification pending | Complete automated verification and authenticated role/class acceptance tests |
+| Practical video lessons | MP4 upload and playback implemented; CI passed | Complete authenticated role/class acceptance tests |
 | Bible and Quran library | Placeholder / future release | Structured reader, licensed/public-domain text sources, search, and navigation |
 | Presentations | Not supported by current PDF-only upload | Safe presentation ingestion or a documented PDF-conversion workflow |
 | Class discussion | Not verified as complete | Moderated class-scoped discussion threads and replies with RBAC |
@@ -41,7 +41,7 @@
 - Enabled Practical Lessons for existing schools and in the default collection seed for new schools. Scripture remains gated.
 - Verified Staging bucket settings, media constraints, upload RPC definitions, Storage policy, and that upload-intent/finalization RPCs cannot be executed by anon or authenticated clients.
 - No sample schools, students, collections, resources, or upload intents were created. Authenticated upload/playback E2E tests remain pending because no authorized Staging test identity or school records are available.
-- Automated tests caught one filename-sanitization issue; the fix is committed. The latest CI run is in progress, so Phase 1 is not yet marked fully verified.
+- The first CI run caught a filename-sanitization issue; the fix is committed. The subsequent GitHub Actions run passed all 83 tests, JavaScript syntax checks, and the SchoolFlow build. Authenticated upload/playback E2E acceptance is still pending, so Phase 1 is not yet fully release-verified.
 
 ## Delivery phases
 

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createRoot } from "react-dom/client";
 import { LearnPdfReader } from "./learn-pdf-reader.jsx";
 import { LearnScriptureReader } from "./learn-scripture.jsx";
+import { LearnClassroomHub } from "./learn-classroom.jsx";
 import {
   AUDIENCE_SCOPES,
   DOCUMENT_ROLES,
@@ -93,6 +94,8 @@ function SchoolFlowLearnApp({
   portalMode = "staff",
   getAccessToken,
   getSchoolId,
+  db,
+  currentUserName = "",
   onNotify,
   onBootstrapData,
 }) {
@@ -958,6 +961,32 @@ function SchoolFlowLearnApp({
 
   // Determine which drill-down stage we are rendering when not in flat search/queue mode
   const renderDrilldownBody = () => {
+    if (selectedCollectionId === "__classroom__") {
+      return (
+        <LearnClassroomHub
+          db={db}
+          apiCall={apiCall}
+          schoolId={data?.schoolId || (typeof getSchoolId === "function" ? getSchoolId() : "")}
+          schoolName={data?.schoolName || "SchoolFlow"}
+          userId={data?.currentUserId || ""}
+          userName={currentUserName || ""}
+          role={role}
+          classes={classes}
+          studentClassId={data?.studentClassId || ""}
+          parentLinkedClassIds={data?.parentLinkedClassIds || []}
+          teacherAssignedClassIds={data?.teacherAssignedClassIds || []}
+          parentAccessEnabled={Boolean(data?.parentAccessEnabled)}
+          onNotify={notify}
+          onBack={() => {
+            setSelectedCollectionId("");
+            setSelectedLevel("");
+            setSelectedClassId("");
+            setSearchQuery("");
+          }}
+        />
+      );
+    }
+
     if (selectedResource) {
       const linked = Array.isArray(selectedResource.linked_resources)
         ? selectedResource.linked_resources
@@ -1271,6 +1300,24 @@ function SchoolFlowLearnApp({
     if (!selectedCollection) {
       return (
         <div className="sf-learn-collections-grid">
+          <button
+            type="button"
+            className="sf-learn-collection-card"
+            onClick={() => {
+              setSelectedCollectionId("__classroom__");
+              setSelectedLevel("");
+              setSelectedClassId("");
+              setSelectedSubject("");
+              setSelectedYear("");
+            }}
+          >
+            <div className="sf-learn-collection-icon"><span aria-hidden="true">💬</span></div>
+            <div className="sf-learn-collection-body">
+              <strong>Classroom</strong>
+              <p>Class discussions, live lessons, classroom chat and collaborative whiteboard.</p>
+              <span className="sf-learn-collection-meta">Class learning space</span>
+            </div>
+          </button>
           {collections.map((col) => {
             const count = collectionCounts.get(col.id) || 0;
             const comingSoon = Boolean(col.is_coming_soon);

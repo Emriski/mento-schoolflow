@@ -1283,7 +1283,7 @@ function SchoolFlowLearnApp({
     }
 
     if (selectedCollection?.collection_type === "scripture") {
-      return <LearnScriptureReader key={data?.currentUserId || "scripture"} userId={data?.currentUserId || ""} />;
+      return <LearnScriptureReader key={(data?.currentUserId || "scripture") + ":" + (data?.schoolId || "")} userId={data?.currentUserId || ""} schoolId={data?.schoolId || (typeof getSchoolId === "function" ? getSchoolId() : "")} db={db} />;
     }
 
     // Flat search results or approval queue list

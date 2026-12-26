@@ -5683,3 +5683,27 @@ test("SchoolFlow Learn student sign-in supports admission numbers and preserves 
   assert.ok(login.includes("contact your school administrator to reset your student password"));
   assert.ok(login.includes('let studentLoginMode = "admission"'));
 });
+
+
+test("SchoolFlow Learn Scripture reading state sync is tenant-scoped and preserves local fallback", () => {
+  const scripture = fs.readFileSync(path.resolve("src/learn-scripture.jsx"), "utf8");
+  const library = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261226152707_schoolflow_learn_scripture_cloud_state.sql"),
+    "utf8"
+  );
+
+  assert.ok(scripture.includes('from("learn_scripture_state")'));
+  assert.ok(scripture.includes('.eq("school_id", schoolId)'));
+  assert.ok(scripture.includes('.eq("user_id", userId)'));
+  assert.ok(scripture.includes('onConflict: "school_id,user_id,corpus_key"'));
+  assert.ok(scripture.includes("saveReadingPosition(userId, nextPosition)"));
+  assert.ok(scripture.includes("saveBookmarks(userId, bookmarks)"));
+  assert.ok(library.includes('db={db}'));
+  assert.ok(library.includes('schoolId={data?.schoolId'));
+  assert.ok(migration.includes("alter table public.learn_scripture_state enable row level security"));
+  assert.ok(migration.includes("user_id = (select auth.uid())"));
+  assert.ok(migration.includes("private.schoolflow_user_is_school_member(school_id)"));
+  assert.ok(migration.includes("private.schoolflow_learn_access_allowed(school_id)"));
+  assert.ok(migration.includes("revoke all privileges on table public.learn_scripture_state from anon, public"));
+});

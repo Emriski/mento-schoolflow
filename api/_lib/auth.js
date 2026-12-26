@@ -31,6 +31,55 @@ function isValidPublicSupabaseKey(value) {
   return value.startsWith("sb_publishable_") || value.startsWith("eyJ");
 }
 
+export function getSupabaseProjectRefFromUrl(url) {
+  try {
+    const host = new URL(String(url || "").trim()).hostname.toLowerCase();
+    if (!host.endsWith(".supabase.co")) return "";
+    return host.split(".")[0] || "";
+  } catch {
+    return "";
+  }
+}
+
+export function getJwtProjectRef(token) {
+  const raw = String(token || "").trim();
+  if (!raw.startsWith("eyJ")) return "";
+  const parts = raw.split(".");
+  if (parts.length < 2) return "";
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const decoded = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
+    return typeof decoded?.ref === "string" ? decoded.ref.trim().toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+export function doesSupabaseKeyMatchUrl(key, url) {
+  const cleanKey = String(key || "").trim();
+  if (!cleanKey) return false;
+  const urlRef = getSupabaseProjectRefFromUrl(url);
+  if (!urlRef) return true;
+  const keyRef = getJwtProjectRef(cleanKey);
+  if (keyRef && keyRef !== urlRef) return false;
+  if (cleanKey === DEFAULT_PROD_SUPABASE_KEY && urlRef !== getSupabaseProjectRefFromUrl(DEFAULT_PROD_SUPABASE_URL)) {
+    return false;
+  }
+  if (cleanKey === DEFAULT_STAGING_SUPABASE_KEY && urlRef !== getSupabaseProjectRefFromUrl(DEFAULT_STAGING_SUPABASE_URL)) {
+    return false;
+  }
+  return true;
+}
+
+export function getMatchingServiceRoleKey(url) {
+  const raw = String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  if (!raw || /\\s/.test(raw) || raw.length < 24) return "";
+  if (raw === "your_supabase_service_role_key" || raw.startsWith("sb_publishable_")) return "";
+  if (!doesSupabaseKeyMatchUrl(raw, url)) return "";
+  return raw;
+}
+
 export function getSupabaseServerConfig(req) {
   const envUrl = String(
     process.env.SUPABASE_URL ||
@@ -50,7 +99,7 @@ export function getSupabaseServerConfig(req) {
       ""
   ).trim();
 
-  if (isValidSupabaseUrl(envUrl) && isValidPublicSupabaseKey(envKey)) {
+  if (isValidSupabaseUrl(envUrl) && isValidPublicSupabaseKey(envKey) && doesSupabaseKeyMatchUrl(envKey, envUrl)) {
     return { url: envUrl, anonKey: envKey };
   }
 
@@ -120,6 +169,115 @@ export async function authenticateSupabaseRequest(req) {
   const userId = String(user?.id || "").trim();
   if (!userId) {
     throw httpError(401, "Invalid sign-in session.");
+  }
+
+  const requestedPortal = String(
+    req?.headers?.["x-schoolflow-portal"] || req?.headers?.["X-SchoolFlow-Portal"] || ""
+  )
+    .trim()
+    .toLowerCase();
+  const requestedSchoolId = String(
+    req?.headers?.["x-schoolflow-school-id"] || req?.headers?.["X-SchoolFlow-School-Id"] || ""
+  ).trim();
+
+  async function resolveStudentWorkspace() {
+    const linkUrl = `${url}/rest/v1/student_user_links?user_id=eq.${encodeURIComponent(
+      userId
+    )}&status=eq.active&select=school_id,student_id,status&order=created_at.asc`;
+    const linkRes = await fetch(linkUrl, {
+      method: "GET",
+      headers: authHeaders,
+    });
+    if (!linkRes.ok) return null;
+    const rawLinks = await linkRes.json().catch(() => []);
+    const links = Array.isArray(rawLinks)
+      ? rawLinks.filter((row) => row?.school_id && row?.student_id)
+      : [];
+    if (!links.length) return null;
+
+    let memberships = [];
+    let sessionSchoolId = "";
+    try {
+      const [membershipsRes, schoolRes] = await Promise.all([
+        fetch(`${url}/rest/v1/rpc/schoolflow_my_school_memberships`, {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: "{}",
+        }),
+        fetch(`${url}/rest/v1/rpc/schoolflow_my_school_id`, {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: "{}",
+        }),
+      ]);
+      if (membershipsRes.ok) {
+        const rows = await membershipsRes.json().catch(() => []);
+        memberships = Array.isArray(rows)
+          ? rows.filter((m) => String(m?.role_key || "").toLowerCase() === "student")
+          : [];
+      }
+      if (schoolRes.ok) {
+        const resolved = await schoolRes.json().catch(() => null);
+        if (typeof resolved === "string" && resolved) sessionSchoolId = resolved;
+      }
+    } catch {
+      // Proceed using verified student_user_links rows if RPC is unavailable.
+    }
+
+    const schoolIds = [...new Set(links.map((row) => row.school_id))];
+    if (requestedSchoolId && !schoolIds.includes(requestedSchoolId)) {
+      throw httpError(403, "Your student account is not linked to the selected school.");
+    }
+    const activeSchoolId =
+      requestedSchoolId ||
+      (sessionSchoolId && schoolIds.includes(sessionSchoolId) ? sessionSchoolId : schoolIds[0]);
+
+    const activeLink = links.find((row) => row.school_id === activeSchoolId) || links[0];
+    let studentRecord = null;
+    try {
+      const stuRes = await fetch(
+        `${url}/rest/v1/students?id=eq.${encodeURIComponent(
+          activeLink.student_id
+        )}&school_id=eq.${encodeURIComponent(
+          activeSchoolId
+        )}&select=id,school_id,class_id,full_name,student_code,active,admission_status&limit=1`,
+        { method: "GET", headers: authHeaders }
+      );
+      if (stuRes.ok) {
+        const stuRows = await stuRes.json().catch(() => []);
+        studentRecord = Array.isArray(stuRows) ? stuRows[0] || null : null;
+      }
+    } catch {
+      studentRecord = null;
+    }
+
+    if (
+      studentRecord &&
+      (studentRecord.active === false ||
+        (studentRecord.admission_status && studentRecord.admission_status !== "admitted"))
+    ) {
+      throw httpError(403, "Your student enrolment in this school is not currently active.");
+    }
+
+    return {
+      userId,
+      email: user.email || "",
+      portal: "student",
+      role: "student",
+      schoolId: activeSchoolId,
+      schoolIds,
+      studentId: activeLink.student_id,
+      classId: studentRecord?.class_id || null,
+      studentCode: studentRecord?.student_code || "",
+      fullName: studentRecord?.full_name || user.user_metadata?.full_name || "",
+      memberships,
+    };
+  }
+
+  if (requestedPortal === "student") {
+    const studentAuth = await resolveStudentWorkspace();
+    if (studentAuth) return studentAuth;
+    throw httpError(403, "Your account is not linked to an active SchoolFlow student profile.");
   }
 
   // Resolve staff profile strictly server-side using the user's own JWT (respecting RLS).

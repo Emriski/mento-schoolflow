@@ -16,6 +16,7 @@
     { "source": "/api/settings/admission-numbers", "destination": "/api/roadmap?route=admission-numbers-config" },
     { "source": "/api/admissions/register-student", "destination": "/api/roadmap?route=admissions-register-student" },
     { "source": "/api/attendance/absent-alerts", "destination": "/api/roadmap?route=attendance-absent-alerts" },
+    { "source": "/api/learn", "destination": "/api/roadmap?route=learn" },
     { "source": "/api/ai/academic", "destination": "/api/roadmap?route=ai-academic" }
   ],
   "headers": [
@@ -27,7 +28,7 @@
       ]
     },
     {
-      "source": "/(index.html|portal.html|parent.html|apply.html|privacy.html|terms.html|sw.js)",
+      "source": "/(index.html|portal.html|parent.html|student.html|learn.html|apply.html|privacy.html|terms.html|sw.js)",
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
       ]

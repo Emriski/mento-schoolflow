@@ -12895,6 +12895,33 @@ $('staffBookedNotifyBanner')?.addEventListener('click',e=>{
  showToast('Calendar notification (.ics) downloaded with 15m & 5m alerts.',{type:'success',title:'Calendar Invite'});
 });
 
+let staffMeetingPollTimer=null;
+let staffMeetingPollInFlight=false;
+async function refreshStaffMeetingsFromServer(){
+ if(!profile||document.visibilityState==='hidden'||staffMeetingPollInFlight)return;
+ staffMeetingPollInFlight=true;
+ try{
+  const json=await meetingsApiFetch('/api/meetings');
+  if(!Array.isArray(json.meetings))return;
+  staffMeetings=json.meetings;
+  staffMeetingsStorage=json.storage||'supabase';
+  syncStaffAlertsBtn();
+  renderStaffMeetings();
+  renderStaffTimeSlots();
+  staffReminderEngine.checkNow();
+ }catch(error){
+  console.warn('[SchoolFlow Meetings] Live meeting refresh failed:',error?.message||error);
+ }finally{
+  staffMeetingPollInFlight=false;
+ }
+}
+function startStaffMeetingPolling(){
+ if(staffMeetingPollTimer)clearInterval(staffMeetingPollTimer);
+ staffMeetingPollTimer=setInterval(refreshStaffMeetingsFromServer,10000);
+}
+document.addEventListener('visibilitychange',()=>{
+ if(document.visibilityState==='visible')refreshStaffMeetingsFromServer();
+});
 async function loadStaffMeetings(){
  if(!profile)return;
  const json=await meetingsApiFetch('/api/meetings');
@@ -12904,6 +12931,7 @@ async function loadStaffMeetings(){
  renderStaffMeetings();
  renderStaffTimeSlots();
  staffReminderEngine.start();
+ startStaffMeetingPolling();
 }
 
 function renderStaffMeetings(){

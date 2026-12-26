@@ -2654,6 +2654,7 @@ async function loadProfile(authSession=null){
  }
  await loadWorkspace();
  await refreshFinanceAccess();
+ if(!billingState?.subscription?.isLocked)loadStaffMeetings().catch(error=>console.warn('[SchoolFlow Meetings] Initial live-meeting sync failed:',error?.message||error));
 }
 async function workspaceStep(label,task){msg('Signed in. '+label+'…');try{return await task()}catch(error){throw new Error(label+' failed: '+(error?.message||String(error)))}}
 function setTopUserAvatar(imageUrl=''){

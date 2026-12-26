@@ -129,12 +129,12 @@ export function LearnPracticalHub({
 
         <dl className="sf-learn-video-spec-grid">
           <div>
-            <dt>Planned Video Cards</dt>
-            <dd>16:9 lesson thumbnails, duration, subject &amp; class assignment, and teacher attribution</dd>
+            <dt>Lesson Card Layout</dt>
+            <dd>16:9 lesson thumbnail, duration badge, subject &amp; class assignment, and verified teacher attribution</dd>
           </div>
           <div>
-            <dt>Playback &amp; Progress</dt>
-            <dd>Signed streaming playback with resume-where-you-left-off lesson progress tracking</dd>
+            <dt>Playback &amp; Resume Watching</dt>
+            <dd>Signed streaming playback with automatic resume-where-you-left-off lesson progress tracking</dd>
           </div>
           <div>
             <dt>Available Today</dt>

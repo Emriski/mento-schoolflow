@@ -54,6 +54,7 @@ import {
  renderUpcomingNotificationStripHtml,
 } from "./meeting-scheduler.js";
 import { mountAnnouncementTicker } from "./announcement-ticker.js";
+import { mountNotificationCenter, sanitizeMeetingExternalUrl } from "./notifications-center.js";
 import { initPhotoShowcases } from "./photo-showcase.js";
 import {
  installMapsQuotaDefense,
@@ -80,6 +81,8 @@ import {
  buildPaymentBreakdown,
  buildAttendanceAlerts,
  buildAcademicUpdates,
+ buildParentHomeworkSummary,
+ buildParentActionableAlerts,
 } from "./parent-family-utils.js";
 import { mountSchoolFlowLearn } from "./learn-library.jsx";
 
@@ -219,8 +222,8 @@ parentMobileMq.addEventListener?.('change',e=>{if(!e.matches)closeParentMobileSi
 function setParentTab(tab){
  const targetTab=PARENT_TAB_LABELS[tab]?tab:'overview';
  closeParentMobileSidebar();
- document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x.dataset.tab===targetTab));
- document.querySelectorAll('[data-mobile-tab]').forEach(x=>x.classList.toggle('active',x.dataset.mobileTab===targetTab));
+ document.querySelectorAll('[data-tab]').forEach(x=>{const isCur=x.dataset.tab===targetTab;x.classList.toggle('active',isCur);if(isCur)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current');});
+ document.querySelectorAll('[data-mobile-tab]').forEach(x=>{const isCur=x.dataset.mobileTab===targetTab;x.classList.toggle('active',isCur);if(isCur)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current');});
  ['overview','children','results','attendance','academics','learn','fees','announcements','messages','meetings','campus'].forEach(id=>$(id)?.classList.toggle('hidden',id!==targetTab));
  const crumb=$('parentActiveCrumb');
  if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=PARENT_TAB_LABELS[targetTab]||'Parent Portal';}
@@ -259,10 +262,14 @@ function showApp(on){
  $('parentMenuBtn')?.classList.toggle('hidden',!on);
  $('parentActiveCrumb')?.classList.toggle('hidden',!on);
  $('parentMessagesShortcut')?.classList.toggle('hidden',!on);
+ $('parentNotificationsBtn')?.classList.toggle('hidden',!on);
  $('parentUserProfile')?.classList.toggle('hidden',!on);
  $('parentMobileNav')?.classList.toggle('hidden',!on);
  closeParentUserMenu();
- if(!on)closeParentMobileSidebar();
+ if(!on){
+  closeParentMobileSidebar();
+  if(typeof parentNotificationCenter!=='undefined')parentNotificationCenter.close();
+ }
 }
 function closeParentAttendanceChannel(){
  if(parentAttendanceChannel){db.removeChannel(parentAttendanceChannel);parentAttendanceChannel=null}
@@ -548,6 +555,7 @@ async function load(){
  await loadParentPushFeed().catch(()=>{});
  render();
  subscribeParentAttendanceRealtime();
+ if(typeof parentNotificationCenter!=='undefined')parentNotificationCenter.start();
  if(parentPushPollTimer)clearInterval(parentPushPollTimer);
  parentPushPollTimer=setInterval(()=>{
   if(document.visibilityState==='visible'&&schoolId&&user)loadParentPushFeed().catch(()=>{});
@@ -607,6 +615,50 @@ const parentReminderEngine=createMeetingReminderEngine({
  getMeetings:()=>parentMeetings,
  onNotify:({title,body,bucket})=>{
   showToast(body,{type:bucket==='live'?'success':'info',title});
+ }
+});
+
+const parentNotificationCenter=mountNotificationCenter({
+ db,
+ portal:'parent',
+ bellBtnEl:$('parentNotificationsBtn'),
+ badgeEl:$('parentNotificationCount'),
+ dropdownEl:$('parentNotificationPanel'),
+ bannerHostEl:$('parentLiveMeetingBannerHost'),
+ getSchoolId:()=>schoolId||'',
+ getUserId:()=>user?.id||'',
+ getAccessToken:getSessionAccessToken,
+ onNavigateToMeetings:()=>{
+  document.querySelector('[data-ptab="meetings"]')?.click();
+ },
+ onMeetingsChanged:()=>{
+  loadParentMeetings().catch(()=>{});
+ },
+ onJoinMeeting:async(meetingPayload)=>{
+  try{
+   let target=parentMeetings.find(m=>m.id===meetingPayload.id);
+   if(!target){
+    await loadParentMeetings().catch(()=>{});
+    target=parentMeetings.find(m=>m.id===meetingPayload.id)||meetingPayload;
+   }
+   const safeUrl=sanitizeMeetingExternalUrl(target.external_url);
+   if(safeUrl){
+    window.open(safeUrl,'_blank','noopener,noreferrer');
+    return;
+   }
+   const parentDisplayName=user?.user_metadata?.full_name||(user?.email?user.email.split('@')[0]:'Parent');
+   const activeSchoolName=parentSchools.find(s=>s.school_id===schoolId)?.school_name||'SchoolFlow';
+   await openMeetingRoom({
+    db,
+    meeting:target,
+    participant:{userId:user?.id||'',name:parentDisplayName,role:'parent'},
+    isHost:false,
+    schoolName:activeSchoolName,
+    onLeave:()=>{loadParentMeetings().catch(()=>{});}
+   });
+  }catch(err){
+   message(err?.message||'Could not join virtual classroom.','error');
+  }
  }
 });
 
@@ -1382,6 +1434,8 @@ function renderParentDashboard(){
  const recentConvs=scopedConvs.slice(0,3);
  const attendanceAlerts=buildAttendanceAlerts({children:scopedChildren,attendance:scopedAttendance});
  const academicUpdates=buildAcademicUpdates({children:scopedChildren,results:scopedResults,limit:4});
+ const homeworkSummary=buildParentHomeworkSummary({children,selectedChildId,homework,homeworkSubmissions,limit:4});
+ const actionableAlerts=buildParentActionableAlerts({children,selectedChildId,fees,attendance,homework,homeworkSubmissions,announcements:parentAnnouncements,meetings:parentMeetings});
  const isFocusedChild=selectedChildId!=='all'&&scopedChildren.length===1;
  const focusedChild=isFocusedChild?scopedChildren[0]:null;
 
@@ -1483,12 +1537,25 @@ function renderParentDashboard(){
   +'<article class="kpi-card"><div class="kpi-icon kpi-solid-purple" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div><div class="kpi-card-body"><div class="kpi-card-label">Academic Average</div><strong id="resultCount" class="kpi-card-value sf-num">'+(avgPct!==null?avgPct+'%':String(scopedResults.length))+'</strong><div class="kpi-card-note">'+(scopedResults.length?scopedResults.length+' published subject scores':'No results published yet')+'</div></div></article>'
   +'</div>'
 
+  +(actionableAlerts.length
+   ?('<section class="sf-dash-card sf-parent-alerts-card" aria-label="Actionable family notifications"><div class="sf-dash-card-head"><div><h3>Actionable notifications</h3><p class="sf-meta-line">'+(isFocusedChild?'Items needing attention for '+esc(focusedChild.full_name):'Important family items across your linked children')+'</p></div></div><div class="sf-admin-task-list">'+actionableAlerts.map(al=>'<div class="sf-admin-task-row is-'+esc(al.severity)+'"><div class="sf-admin-task-copy"><strong>'+esc(al.title)+'</strong><span>'+esc(al.detail)+'</span></div><button type="button" class="secondary btn-sm" data-jump-tab="'+esc(al.tab)+'">'+esc(al.cta)+'</button></div>').join('')+'</div></section>')
+   :'')
+
   +'<div class="sf-dash-section">'
   +'<div class="sf-dash-section-head"><div><h3>My children ('+children.length+')</h3><p class="sf-meta-line">Select any child to inspect only their attendance, results, timetable, fees, and teacher messages.</p></div><button type="button" class="secondary btn-sm" data-jump-tab="children">Full profiles →</button></div>'
   +childrenCardsHtml
   +'</div>'
 
   +'<div class="sf-dash-bento">'
+  +'<article class="sf-dash-card">'
+  +'<div class="sf-dash-card-head"><div><h3>Homework &amp; upcoming assignments</h3><p class="sf-meta-line">'+(homeworkSummary.pendingCount>0?homeworkSummary.pendingCount+' pending'+(homeworkSummary.overdueCount>0?' · '+homeworkSummary.overdueCount+' overdue':''):'Deadlines and submission status per child')+'</p></div><button type="button" class="secondary btn-sm" data-jump-tab="academics">Timetable &amp; Homework</button></div>'
+  +(homeworkSummary.items.length
+   ?('<div class="sf-dash-list">'+homeworkSummary.items.map(hw=>{
+    const tone=hw.isOverdue?'unpaid':hw.isSubmitted?'paid':'part_payment';
+    return '<div class="sf-dash-list-row"><div><strong>'+esc(hw.title)+'</strong><span>'+esc(hw.studentName)+' · '+esc(hw.subject)+(hw.dueDate?' · Due '+esc(hw.dueDate):'')+'</span></div><div class="sf-dash-list-end"><span class="fee-status fee-'+tone+'">'+esc(hw.statusLabel)+'</span></div></div>';
+   }).join('')+'</div>')
+   :'<p class="muted" style="font-size:13px;margin:0">No homework assignments posted yet for '+(isFocusedChild?esc(focusedChild.full_name):'your linked children')+'.</p>')
+  +'</article>'
   +'<article class="sf-dash-card">'
   +'<div class="sf-dash-card-head"><div><h3>'+(children.length>1&&!isFocusedChild?'Family school fees &amp; recent payments':'School fees &amp; recent payments')+'</h3><p class="sf-meta-line">Individual balances stay separate for every child.</p></div><button type="button" class="secondary btn-sm" data-jump-tab="fees">Open Fees</button></div>'
   +(scopedFees.length
@@ -2132,7 +2199,7 @@ $('forgotPasswordBtn').addEventListener('click',async()=>{const email=$('email')
 $('recoveryForm').addEventListener('submit',async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button[type="submit"]');b.disabled=true;try{const password=$('recoveryPassword').value;if(password.length<8)throw new Error('Use at least 8 characters for your new password.');const {error}=await db.auth.updateUser({password});if(error)throw error;recoveryMode=false;$('recoveryView').classList.add('hidden');$('recoveryForm').reset();message('Your password has been updated. You can now use it to sign in.','success');await load()}catch(e){message(e.message||'Could not update your password. Please reopen the reset link and try again.','error')}finally{b.disabled=false}});
 $('login').addEventListener('submit',async e=>{e.preventDefault();try{const {error}=await db.auth.signInWithPassword({email:$('email').value.trim().toLowerCase(),password:$('password').value});if(error)throw error;message('Signed in successfully.','success');await load()}catch(e){message(e.message||'Unable to sign in.','error')}});
 $('signup').addEventListener('submit',async e=>{e.preventDefault();try{const email=$('newEmail').value.trim().toLowerCase();const {data,error}=await db.auth.signUp({email,password:$('newPassword').value,options:{emailRedirectTo:parentPortalRedirectUrl()}});if(error)throw error;if(data.session){message('Account created. Loading your dashboard.','success');await load()}else message('Account created for '+email+'. Check your email to verify your address, then sign in so the school can link your account.','success')}catch(e){message(e.message||'Unable to create account.','error')}});
-$('signOut').addEventListener('click',async()=>{closeParentUserMenu();closeChatChannel();closeParentAttendanceChannel();resetMapsAvailabilityCache();await db.auth.signOut();user=null;applySchoolBrandLogo({logoDataUrl:'',defaultName:'SchoolFlow',updateBrandName:true});showApp(false);applyParentFeatureFlags().catch(()=>{});message('You have signed out.')});
+$('signOut').addEventListener('click',async()=>{closeParentUserMenu();closeChatChannel();closeParentAttendanceChannel();parentNotificationCenter.stop();resetMapsAvailabilityCache();await db.auth.signOut();user=null;applySchoolBrandLogo({logoDataUrl:'',defaultName:'SchoolFlow',updateBrandName:true});showApp(false);applyParentFeatureFlags().catch(()=>{});message('You have signed out.')});
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setParentTab(b.dataset.tab)));
 
 /* Gemini voice dictation for Parent Messages */
@@ -2455,7 +2522,7 @@ const parentAnnouncementTicker=mountAnnouncementTicker({
  onToast:(text,opts)=>showToast(text,opts)
 });
 
-db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(recoveryMode)return;if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else{closeParentAttendanceChannel();closeChatChannel();closeActiveMeetingRoom();parentReminderEngine.stop();parentAnnouncementTicker.clear();resetMapsAvailabilityCache();user=null;parentMeetings=[];$('parentBookedNotifyBanner')?.classList.add('hidden');showApp(false);applyParentFeatureFlags().catch(()=>{})}});
+db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(recoveryMode)return;if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else{closeParentAttendanceChannel();closeChatChannel();closeActiveMeetingRoom();parentReminderEngine.stop();parentNotificationCenter.stop();parentAnnouncementTicker.clear();resetMapsAvailabilityCache();user=null;parentMeetings=[];$('parentBookedNotifyBanner')?.classList.add('hidden');showApp(false);applyParentFeatureFlags().catch(()=>{})}});
 mountPwaInstallPrompt($('installParentPwaBtn'),{onInstalled:()=>message('SchoolFlow Parent App installed on your device.','success')});
 applyParentFeatureFlags().catch(()=>{});
 load().catch(e=>message(e.message||'Unable to load parent data. Database permissions may not be configured yet.','error'))

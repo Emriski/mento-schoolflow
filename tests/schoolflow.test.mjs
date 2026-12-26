@@ -6569,12 +6569,1114 @@ test("SchoolFlow Learn: Scripture Library (Bible/Quran index), Practical Lessons
   const learnUi = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
   assert.ok(learnUi.includes("Continue Learning"));
   assert.ok(learnUi.includes("Personal Library"));
+  assert.ok(learnUi.includes("Learning History"));
+  assert.ok(learnUi.includes("Class Assignments"));
   assert.ok(learnUi.includes("E-books &amp; Textbooks"));
   assert.ok(learnUi.includes("Past Questions &amp; Test Papers"));
   assert.ok(learnUi.includes("Practical Lessons"));
   assert.ok(learnUi.includes("Scripture Library"));
 });
 
+test("Student Dashboard API: enforces GET-only, Bearer auth, student-only RBAC, and strict student/school scoping", async () => {
+  const { handleStudentDashboardRequest } = await import("../api/_lib/student-dashboard.js");
 
+  // 1. Rejects non-GET methods with 405
+  const postRes = makeRes();
+  await handleStudentDashboardRequest(
+    makeReq({ method: "POST", url: "/api/student/dashboard", headers: {} }),
+    postRes
+  );
+  assert.equal(postRes.out.statusCode, 405);
 
+  // 2. Rejects unauthenticated requests with 401
+  const unauthRes = makeRes();
+  await handleStudentDashboardRequest(
+    makeReq({ method: "GET", url: "/api/student/dashboard", headers: {} }),
+    unauthRes
+  );
+  assert.equal(unauthRes.out.statusCode, 401);
+
+  // 3. Rejects non-student staff account (403) when no student_user_links row exists
+  const schoolId = "11111111-1111-4111-8111-111111111111";
+  const studentId = "22222222-2222-4222-8222-222222222222";
+  const classId = "33333333-3333-4333-8333-333333333333";
+
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("/auth/v1/user")) {
+        return jsonResponse({ id: "staff-user-1", email: "teacher@school.edu.ng" });
+      }
+      if (url.includes("/rest/v1/student_user_links")) {
+        return jsonResponse([]);
+      }
+      return jsonResponse([]);
+    },
+    async () => {
+      const staffRes = makeRes();
+      await handleStudentDashboardRequest(
+        makeReq({
+          method: "GET",
+          url: "/api/student/dashboard",
+          headers: { authorization: "Bearer valid-staff-token-1234567890" },
+        }),
+        staffRes
+      );
+      assert.equal(staffRes.out.statusCode, 403);
+    }
+  );
+
+  // 4. Verified student receives strictly own scoped records and filters out staff-only announcements & cancelled meetings
+  await withMockFetch(
+    async (url) => {
+      if (url.includes("/auth/v1/user")) {
+        return jsonResponse({ id: "stu-user-1", email: "ada@school.edu.ng" });
+      }
+      if (url.includes("/rest/v1/student_user_links")) {
+        return jsonResponse([{ school_id: schoolId, student_id: studentId, status: "active" }]);
+      }
+      if (url.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+        return jsonResponse([{ school_id: schoolId, school_name: "Unity Academy", role_key: "student" }]);
+      }
+      if (url.includes("/rest/v1/rpc/schoolflow_my_school_id")) {
+        return jsonResponse(schoolId);
+      }
+      if (url.includes("/rest/v1/students?")) {
+        return jsonResponse([
+          {
+            id: studentId,
+            school_id: schoolId,
+            class_id: classId,
+            full_name: "Adaeze Okafor",
+            student_code: "UA-2026-014",
+            active: true,
+            admission_status: "admitted",
+          },
+        ]);
+      }
+      if (url.includes("/rest/v1/schools?")) {
+        return jsonResponse([{ id: schoolId, name: "Unity Academy" }]);
+      }
+      if (url.includes("/rest/v1/classes?")) {
+        return jsonResponse([{ id: classId, name: "JSS 2A", teacher_id: "teacher-1" }]);
+      }
+      if (url.includes("/rest/v1/profiles?")) {
+        return jsonResponse([{ id: "teacher-1", full_name: "Mr. Ibrahim Bello" }]);
+      }
+      if (url.includes("/rest/v1/class_timetables?")) {
+        return jsonResponse([
+          { id: "tt-1", class_id: classId, day_of_week: "Monday", start_time: "08:00", end_time: "08:45", subject: "Mathematics" },
+        ]);
+      }
+      if (url.includes("/rest/v1/class_homework?")) {
+        return jsonResponse([
+          { id: "hw-1", class_id: classId, subject: "Mathematics", title: "Algebra Ex. 4", due_date: "2026-12-30" },
+        ]);
+      }
+      if (url.includes("/rest/v1/homework_submissions?")) {
+        return jsonResponse([]);
+      }
+      if (url.includes("/rest/v1/student_results?")) {
+        return jsonResponse([
+          { id: "res-1", student_id: studentId, subject: "Mathematics", academic_year: "2026/2027", term: "First Term", percentage: 84, grade: "A" },
+        ]);
+      }
+      if (url.includes("/rest/v1/attendance_records?")) {
+        return jsonResponse([
+          { id: "att-1", student_id: studentId, status: "present", marked_at: "2026-12-20T08:05:00Z" },
+        ]);
+      }
+      if (url.includes("/rest/v1/announcements?")) {
+        return jsonResponse([
+          { id: "ann-all", school_id: schoolId, title: "Term Closing Assembly", body: "Friday 10am", audience: "all", active: true },
+          { id: "ann-staff", school_id: schoolId, title: "Staff Payroll Notice", body: "Confidential", audience: "staff", active: true },
+        ]);
+      }
+      if (url.includes("/rest/v1/school_meetings?")) {
+        return jsonResponse([
+          { id: "m-ok", school_id: schoolId, title: "JSS 2A Revision", class_id: classId, status: "scheduled", audience_type: "class_parents" },
+          { id: "m-other", school_id: schoolId, title: "Other Student 1-on-1", student_id: "99999999-9999-4999-8999-999999999999", status: "scheduled" },
+        ]);
+      }
+      return jsonResponse([]);
+    },
+    async () => {
+      const okRes = makeRes();
+      await handleStudentDashboardRequest(
+        makeReq({
+          method: "GET",
+          url: "/api/student/dashboard",
+          headers: {
+            authorization: "Bearer valid-student-token-1234567890",
+            "x-schoolflow-school-id": schoolId,
+          },
+        }),
+        okRes
+      );
+      assert.equal(okRes.out.statusCode, 200);
+      assert.equal(okRes.out.json.student.fullName, "Adaeze Okafor");
+      assert.equal(okRes.out.json.student.className, "JSS 2A");
+      assert.equal(okRes.out.json.student.classTeacherName, "Mr. Ibrahim Bello");
+      assert.equal(okRes.out.json.announcements.length, 1);
+      assert.equal(okRes.out.json.announcements[0].id, "ann-all");
+      assert.equal(okRes.out.json.meetings.length, 1);
+      assert.equal(okRes.out.json.meetings[0].id, "m-ok");
+    }
+  );
+});
+
+test("Student Dashboard helpers: timetable, assignments status, attendance summary, results grouping, and defensive scoping", async () => {
+  const {
+    getTodaysTimetable,
+    groupWeeklyTimetable,
+    buildStudentAssignmentsList,
+    summarizeStudentAttendance,
+    summarizeStudentResults,
+    filterPayloadToStudent,
+  } = await import("../src/student-dashboard-utils.js");
+
+  const mondayDate = new Date("2026-12-21T09:00:00Z"); // Monday
+  const timetables = [
+    { id: "p2", day_of_week: "Monday", start_time: "09:30", end_time: "10:15", subject: "English" },
+    { id: "p1", day_of_week: "Monday", start_time: "08:00", end_time: "08:45", subject: "Mathematics" },
+    { id: "p3", day_of_week: "Tuesday", start_time: "08:00", end_time: "08:45", subject: "Physics" },
+  ];
+  const todayTt = getTodaysTimetable(timetables, mondayDate);
+  assert.equal(todayTt.dayName, "Monday");
+  assert.equal(todayTt.isWeekend, false);
+  assert.deepEqual(todayTt.periods.map((p) => p.subject), ["Mathematics", "English"]);
+
+  const weekly = groupWeeklyTimetable(timetables);
+  assert.equal(weekly.length, 5);
+  assert.equal(weekly[0].periods.length, 2);
+  assert.equal(weekly[1].periods.length, 1);
+
+  const assignments = buildStudentAssignmentsList({
+    todayIso: "2026-12-25",
+    homework: [
+      { id: "hw-over", subject: "Maths", title: "Fraction Sheet", due_date: "2026-12-20" },
+      { id: "hw-soon", subject: "English", title: "Essay Draft", due_date: "2026-12-28" },
+      { id: "hw-done", subject: "Biology", title: "Cell Diagram", due_date: "2026-12-22" },
+    ],
+    submissions: [
+      { homework_id: "hw-done", student_id: "stu-1", status: "graded", score: 18, teacher_note: "Well labelled" },
+    ],
+  });
+  assert.equal(assignments[0].id, "hw-over");
+  assert.equal(assignments[0].state, "overdue");
+  assert.equal(assignments[1].id, "hw-soon");
+  assert.equal(assignments[1].state, "pending");
+  assert.equal(assignments[2].id, "hw-done");
+  assert.equal(assignments[2].state, "graded");
+  assert.equal(assignments[2].score, 18);
+
+  const att = summarizeStudentAttendance([
+    { status: "present" },
+    { status: "present" },
+    { status: "late" },
+    { status: "absent" },
+  ]);
+  assert.equal(att.total, 4);
+  assert.equal(att.attended, 3);
+  assert.equal(att.rate, 75);
+
+  const resSummary = summarizeStudentResults([
+    { subject: "Maths", academic_year: "2026/2027", term: "First Term", percentage: 80 },
+    { subject: "English", academic_year: "2026/2027", term: "First Term", percentage: 70 },
+  ]);
+  assert.equal(resSummary.overallAverage, 75);
+  assert.equal(resSummary.terms[0].average, 75);
+
+  const filtered = filterPayloadToStudent(
+    {
+      results: [
+        { id: "r1", student_id: "stu-1", school_id: "sch-1" },
+        { id: "r2", student_id: "stu-other", school_id: "sch-1" },
+      ],
+      attendance: [
+        { id: "a1", student_id: "stu-1", school_id: "sch-1" },
+        { id: "a2", student_id: "stu-1", school_id: "sch-other" },
+      ],
+      homeworkSubmissions: [],
+    },
+    "stu-1",
+    "sch-1"
+  );
+  assert.deepEqual(filtered.results.map((r) => r.id), ["r1"]);
+  assert.deepEqual(filtered.attendance.map((a) => a.id), ["a1"]);
+});
+
+test("Staff Role Dashboards: Admin Operational Priorities respects RBAC & Teacher Daily Workspace scopes strictly to teacher classes", async () => {
+  const {
+    buildAdminOperationalOverview,
+    buildTeacherDailyWorkspace,
+    renderRoleWorkspacePanelHtml,
+  } = await import("../src/dashboard-role-views.js");
+
+  const classes = [
+    { id: "cls-1", name: "JSS 1A", teacher_id: "t-1" },
+    { id: "cls-2", name: "JSS 2B", teacher_id: "t-2" },
+  ];
+  const students = [
+    { id: "s1", class_id: "cls-1", active: true, admission_status: "admitted" },
+    { id: "s2", class_id: "cls-2", active: true, admission_status: "admitted" },
+    { id: "s3", class_id: "cls-1", active: false, admission_status: "pending" },
+  ];
+
+  // Admin sees admissions, unmarked classes, pending proofs, and fee balances
+  const adminOps = buildAdminOperationalOverview({
+    role: "admin",
+    classes,
+    students,
+    sessions: [{ id: "sess-1", class_id: "cls-1", attendance_date: "2026-12-25" }],
+    records: [{ session_id: "sess-1", status: "absent" }],
+    feeSummary: { outstanding: 120000, unpaidCount: 2, partCount: 1 },
+    pendingFeeProofs: [{ id: "p1", status: "pending" }],
+    todayIso: "2026-12-25",
+  });
+  assert.equal(adminOps.pendingAdmissions, 1);
+  assert.equal(adminOps.unmarkedClassesToday.length, 1);
+  assert.equal(adminOps.unmarkedClassesToday[0].id, "cls-2");
+  assert.equal(adminOps.pendingProofCount, 1);
+  assert.equal(adminOps.outstandingBalance, 120000);
+
+  // Head teacher does NOT receive admin-only fee balances or fee proof tasks
+  const headOps = buildAdminOperationalOverview({
+    role: "head_teacher",
+    classes,
+    students,
+    sessions: [],
+    records: [],
+    feeSummary: { outstanding: 120000, unpaidCount: 2, partCount: 1 },
+    pendingFeeProofs: [{ id: "p1", status: "pending" }],
+    todayIso: "2026-12-25",
+  });
+  assert.equal(headOps.pendingProofCount, 0);
+  assert.equal(headOps.outstandingBalance, 0);
+  assert.ok(!headOps.tasks.some((t) => t.tab === "fees"));
+
+  // Teacher daily workspace scopes strictly to t-1's class (cls-1) and excludes admin controls
+  const teacherWs = buildTeacherDailyWorkspace({
+    userId: "t-1",
+    teacherName: "Mrs. Adeyemi",
+    classes,
+    students,
+    sessions: [{ id: "sess-1", class_id: "cls-1", attendance_date: "2026-12-25" }],
+    results: [
+      { class_id: "cls-1", percentage: 78 },
+      { class_id: "cls-2", percentage: 40 },
+    ],
+    timetables: [
+      { id: "tt-1", class_id: "cls-1", day_of_week: "Monday", start_time: "08:00", end_time: "08:45", subject: "Maths", teacher_id: "t-1" },
+      { id: "tt-2", class_id: "cls-2", day_of_week: "Monday", start_time: "09:00", end_time: "09:45", subject: "Art", teacher_id: "t-2" },
+    ],
+    homework: [
+      { id: "hw-1", class_id: "cls-1", subject: "Maths", title: "Worksheet 1", due_date: "2026-12-26" },
+      { id: "hw-2", class_id: "cls-2", subject: "Art", title: "Sketching", due_date: "2026-12-26" },
+    ],
+    homeworkSubmissions: [],
+    now: new Date("2026-12-21T09:00:00Z"), // Monday
+    todayIso: "2026-12-25",
+  });
+  assert.deepEqual(teacherWs.classCards.map((c) => c.id), ["cls-1"]);
+  assert.equal(teacherWs.classCards[0].avgPct, 78);
+  assert.deepEqual(teacherWs.todaysLessons.map((l) => l.id), ["tt-1"]);
+  assert.deepEqual(teacherWs.pendingHomeworkToMark.map((h) => h.id), ["hw-1"]);
+
+  const teacherHtml = renderRoleWorkspacePanelHtml({ role: "teacher", teacherData: teacherWs });
+  assert.ok(teacherHtml.includes("Today's Teaching Schedule"));
+  assert.ok(teacherHtml.includes("My Assigned Classes"));
+  assert.ok(teacherHtml.includes("Assignments to Mark"));
+  assert.ok(!teacherHtml.includes('data-open-tab="fees"'));
+  assert.ok(!teacherHtml.includes('data-open-tab="admissions"'));
+});
+
+test("Parent Portal: child-scoped homework & actionable alerts never leak sibling data", async () => {
+  const { buildParentHomeworkSummary, buildParentActionableAlerts } = await import(
+    "../src/parent-family-utils.js"
+  );
+
+  const children = [
+    { id: "child-a", full_name: "Zainab Musa", class_id: "cls-a", class_name: "Primary 4" },
+    { id: "child-b", full_name: "Yusuf Musa", class_id: "cls-b", class_name: "JSS 1" },
+  ];
+  const homework = [
+    { id: "hw-a", class_id: "cls-a", subject: "English", title: "Reading Comprehension", due_date: "2026-12-28" },
+    { id: "hw-b", class_id: "cls-b", subject: "Mathematics", title: "Overdue Geometry", due_date: "2026-12-10" },
+  ];
+  const fees = [
+    { student_id: "child-a", amount_due: 50000, amount_paid: 50000 },
+    { student_id: "child-b", amount_due: 75000, amount_paid: 20000 },
+  ];
+
+  // Focusing Child A must NEVER surface Child B's overdue homework or fee balance
+  const childAHw = buildParentHomeworkSummary({
+    children,
+    selectedChildId: "child-a",
+    homework,
+    homeworkSubmissions: [],
+    todayIso: "2026-12-25",
+  });
+  assert.equal(childAHw.total, 1);
+  assert.equal(childAHw.overdueCount, 0);
+  assert.equal(childAHw.items[0].studentId, "child-a");
+
+  const childAAlerts = buildParentActionableAlerts({
+    children,
+    selectedChildId: "child-a",
+    fees,
+    attendance: [],
+    homework,
+    homeworkSubmissions: [],
+    announcements: [],
+    meetings: [],
+    todayIso: "2026-12-25",
+  });
+  assert.ok(!childAAlerts.some((a) => a.id === "overdue_homework"));
+  assert.ok(!childAAlerts.some((a) => a.id === "fee_balance"));
+
+  // Focusing Child B surfaces Child B's overdue homework & fee balance
+  const childBAlerts = buildParentActionableAlerts({
+    children,
+    selectedChildId: "child-b",
+    fees,
+    attendance: [],
+    homework,
+    homeworkSubmissions: [],
+    announcements: [],
+    meetings: [],
+    todayIso: "2026-12-25",
+  });
+  assert.ok(childBAlerts.some((a) => a.id === "overdue_homework"));
+  assert.ok(childBAlerts.some((a) => a.id === "fee_balance"));
+});
+
+test("Global UI/UX contracts: Student Portal shell, mobile navs, routes, palette tokens, and accessibility", () => {
+  const studentHtml = fs.readFileSync(path.resolve("student.html"), "utf8");
+  for (const id of [
+    "studentSchoolSwitcher",
+    "studentLearnRoot",
+    "studentSidebar",
+    "studentMobileBottomNav",
+    "student-tab-home",
+    "student-tab-timetable",
+    "student-tab-assignments",
+    "student-tab-results",
+    "student-tab-attendance",
+    "student-tab-learn",
+    "student-tab-notices",
+    "student-tab-profile",
+  ]) {
+    assert.ok(studentHtml.includes(`id="${id}"`), `student.html missing #${id}`);
+  }
+
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('id="overviewRoleWorkspace"'));
+  assert.ok(portalHtml.includes('id="staffMobileBottomNav"'));
+
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  assert.ok(parentHtml.includes('id="parentMobileNav"'));
+
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.ok(css.includes("--sf-navy: #0f172a;"));
+  assert.ok(css.includes("--sf-canvas: #f3f5f9;"));
+  assert.ok(css.includes(":focus-visible"));
+  assert.ok(css.includes("prefers-reduced-motion"));
+
+  const vercelJson = fs.readFileSync(path.resolve("vercel.json"), "utf8");
+  assert.ok(vercelJson.includes("/api/student/dashboard"));
+  assert.ok(vercelJson.includes("/api/notifications"));
+  const serverMjs = fs.readFileSync(path.resolve("server.mjs"), "utf8");
+  assert.ok(serverMjs.includes("/api/student/dashboard"));
+  assert.ok(serverMjs.includes("/api/notifications"));
+});
+
+test("Meeting-Start Notifications: audience recipient resolution & strict tenant isolation", async () => {
+  const { resolveEligibleMeetingRecipientIds } = await import("../api/_lib/notifications.js");
+
+  const schoolA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const schoolB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const classA1 = "11111111-1111-4111-8111-111111111111";
+  const classA2 = "22222222-2222-4222-8222-222222222222";
+  const studentA1 = "33333333-3333-4333-8333-333333333333";
+  const studentA2 = "44444444-4444-4444-8444-444444444444";
+
+  const universe = {
+    staffUsers: [
+      { user_id: "u-admin-a", school_id: schoolA, role: "admin" },
+      { user_id: "u-head-a", school_id: schoolA, role: "head_teacher" },
+      { user_id: "u-teacher-a1", school_id: schoolA, role: "teacher" },
+      { user_id: "u-teacher-a2", school_id: schoolA, role: "teacher" },
+      { user_id: "u-admin-b", school_id: schoolB, role: "admin" },
+    ],
+    guardians: [
+      { school_id: schoolA, student_id: studentA1, class_id: classA1, guardian_user_id: "u-parent-a1", active: true },
+      { school_id: schoolA, student_id: studentA2, class_id: classA2, guardian_user_id: "u-parent-a2", active: true },
+      { school_id: schoolB, student_id: studentA1, class_id: classA1, guardian_user_id: "u-parent-b", active: true },
+    ],
+    studentUsers: [
+      { school_id: schoolA, student_id: studentA1, class_id: classA1, user_id: "u-student-a1", active: true },
+      { school_id: schoolA, student_id: studentA2, class_id: classA2, user_id: "u-student-a2", active: true },
+      { school_id: schoolA, student_id: "stu-inactive", class_id: classA1, user_id: "u-student-inactive", active: false },
+    ],
+  };
+
+  // 0. Non-live (scheduled) meeting never produces recipients
+  assert.deepEqual(
+    resolveEligibleMeetingRecipientIds({
+      meeting: { school_id: schoolA, status: "scheduled", audience_type: "school_community", host_user_id: "u-admin-a" },
+      actorUserId: "u-admin-a",
+      ...universe,
+    }),
+    []
+  );
+
+  // 1. staff_only excludes parents, students, other schools, and the starter
+  const staffOnlyIds = resolveEligibleMeetingRecipientIds({
+    meeting: { school_id: schoolA, status: "live", audience_type: "staff_only", host_user_id: "u-admin-a" },
+    actorUserId: "u-admin-a",
+    ...universe,
+  });
+  assert.deepEqual(staffOnlyIds.sort(), ["u-head-a", "u-teacher-a1", "u-teacher-a2"]);
+
+  // 2. class_parents reaches admins/head_teachers, assigned class teacher, class parents & class students — NOT classA2
+  const classIds = resolveEligibleMeetingRecipientIds({
+    meeting: { school_id: schoolA, status: "live", audience_type: "class_parents", class_id: classA1, host_user_id: "u-admin-a" },
+    actorUserId: "u-admin-a",
+    classTeacherIds: ["u-teacher-a1"],
+    ...universe,
+  });
+  assert.deepEqual(classIds.sort(), ["u-head-a", "u-parent-a1", "u-student-a1", "u-teacher-a1"]);
+
+  // 3. direct_parent reaches targeted parent — NOT other parents or students
+  const directIds = resolveEligibleMeetingRecipientIds({
+    meeting: {
+      school_id: schoolA,
+      status: "live",
+      audience_type: "direct_parent",
+      student_id: studentA1,
+      target_user_id: "u-parent-a1",
+      host_user_id: "u-admin-a",
+    },
+    actorUserId: "u-admin-a",
+    ...universe,
+  });
+  assert.deepEqual(directIds.sort(), ["u-parent-a1"]);
+
+  // 4. school_community reaches all staff, linked parents, and active linked students in School A ONLY
+  const communityIds = resolveEligibleMeetingRecipientIds({
+    meeting: { school_id: schoolA, status: "live", audience_type: "school_community", host_user_id: "u-admin-a" },
+    actorUserId: "u-admin-a",
+    ...universe,
+  });
+  assert.deepEqual(
+    communityIds.sort(),
+    ["u-head-a", "u-parent-a1", "u-parent-a2", "u-student-a1", "u-student-a2", "u-teacher-a1", "u-teacher-a2"]
+  );
+  assert.ok(!communityIds.includes("u-admin-b"));
+  assert.ok(!communityIds.includes("u-parent-b"));
+  assert.ok(!communityIds.includes("u-student-inactive"));
+});
+
+test("Meeting-Start Notifications E2E: all 8 multi-account scenarios (admin, teacher, parent, student, unrelated, late-open, refresh/dedupe, cross-school isolation)", async () => {
+  const { handleMeetingsRequest, __resetFallbackMeetingsForTests } = await import("../api/_lib/meetings.js");
+  const {
+    handleNotificationsRequest,
+    resolveEligibleMeetingRecipientIds,
+    buildMeetingStartedNotificationPayload,
+    __resetFallbackNotificationsForTests,
+  } = await import("../api/_lib/notifications.js");
+  const { createNotificationStateStore, sanitizeMeetingExternalUrl } = await import(
+    "../src/notifications-center.js"
+  );
+
+  __resetFallbackMeetingsForTests();
+  __resetFallbackNotificationsForTests();
+
+  const schoolA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const schoolB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const classA1 = "11111111-1111-4111-8111-111111111111";
+  const classA2 = "22222222-2222-4222-8222-222222222222";
+  const studentA1Id = "33333333-3333-4333-8333-333333333333";
+  const studentA2Id = "44444444-4444-4444-8444-444444444444";
+
+  const accounts = {
+    "tok-admin-a-1234567890": {
+      id: "u-admin-a",
+      email: "admin@schoola.edu.ng",
+      schoolId: schoolA,
+      role: "admin",
+      fullName: "Mrs. Bola Admin",
+      portal: "staff",
+    },
+    "tok-teacher-a1-1234567890": {
+      id: "u-teacher-a1",
+      email: "teacher1@schoola.edu.ng",
+      schoolId: schoolA,
+      role: "teacher",
+      fullName: "Mr. Chidi Okafor",
+      portal: "staff",
+    },
+    "tok-teacher-a2-1234567890": {
+      id: "u-teacher-a2",
+      email: "teacher2@schoola.edu.ng",
+      schoolId: schoolA,
+      role: "teacher",
+      fullName: "Ms. Kemi Ade",
+      portal: "staff",
+    },
+    "tok-parent-a1-1234567890": {
+      id: "u-parent-a1",
+      email: "parent1@schoola.edu.ng",
+      schoolId: schoolA,
+      role: "parent",
+      fullName: "Mr. Emeka Nwosu",
+      portal: "parent",
+      studentIds: [studentA1Id],
+    },
+    "tok-parent-a2-1234567890": {
+      id: "u-parent-a2",
+      email: "parent2@schoola.edu.ng",
+      schoolId: schoolA,
+      role: "parent",
+      fullName: "Mrs. Halima Musa",
+      portal: "parent",
+      studentIds: [studentA2Id],
+    },
+    "tok-student-a1-1234567890": {
+      id: "u-student-a1",
+      email: "student1@schoola.edu.ng",
+      schoolId: schoolA,
+      role: "student",
+      fullName: "Adaeze Nwosu",
+      portal: "student",
+      studentId: studentA1Id,
+      classId: classA1,
+    },
+    "tok-student-a2-1234567890": {
+      id: "u-student-a2",
+      email: "student2@schoola.edu.ng",
+      schoolId: schoolA,
+      role: "student",
+      fullName: "Yusuf Musa",
+      portal: "student",
+      studentId: studentA2Id,
+      classId: classA2,
+    },
+    "tok-admin-b-1234567890": {
+      id: "u-admin-b",
+      email: "admin@schoolb.edu.ng",
+      schoolId: schoolB,
+      role: "admin",
+      fullName: "Dr. Tunde OtherSchool",
+      portal: "staff",
+    },
+  };
+
+  // Simulated persistent Supabase database tables with RLS + idempotent unique index
+  const dbMeetings = [];
+  const dbNotifications = [];
+  let seq = 1;
+
+  const profilesTable = [
+    { id: "u-admin-a", school_id: schoolA, role: "admin", full_name: "Mrs. Bola Admin" },
+    { id: "u-teacher-a1", school_id: schoolA, role: "teacher", full_name: "Mr. Chidi Okafor" },
+    { id: "u-teacher-a2", school_id: schoolA, role: "teacher", full_name: "Ms. Kemi Ade" },
+    { id: "u-admin-b", school_id: schoolB, role: "admin", full_name: "Dr. Tunde OtherSchool" },
+  ];
+  const classesTable = [
+    { id: classA1, school_id: schoolA, name: "JSS 2A", teacher_id: "u-teacher-a1" },
+    { id: classA2, school_id: schoolA, name: "JSS 2B", teacher_id: "u-teacher-a2" },
+  ];
+  const studentsTable = [
+    { id: studentA1Id, school_id: schoolA, class_id: classA1, full_name: "Adaeze Nwosu", active: true },
+    { id: studentA2Id, school_id: schoolA, class_id: classA2, full_name: "Yusuf Musa", active: true },
+  ];
+  const guardiansTable = [
+    { school_id: schoolA, student_id: studentA1Id, guardian_user_id: "u-parent-a1", guardian_name: "Mr. Emeka Nwosu" },
+    { school_id: schoolA, student_id: studentA2Id, guardian_user_id: "u-parent-a2", guardian_name: "Mrs. Halima Musa" },
+  ];
+  const studentLinksTable = [
+    { school_id: schoolA, student_id: studentA1Id, user_id: "u-student-a1", status: "active" },
+    { school_id: schoolA, student_id: studentA2Id, user_id: "u-student-a2", status: "active" },
+  ];
+
+  function accountForHeaders(headers) {
+    const authHeader = String(headers?.Authorization || headers?.authorization || "");
+    const tok = authHeader.replace(/^Bearer\s+/i, "").trim();
+    return accounts[tok] || null;
+  }
+
+  function parseEqParam(urlObj, name) {
+    const raw = urlObj.searchParams.get(name) || "";
+    return raw.startsWith("eq.") ? raw.slice(3) : "";
+  }
+
+  await withMockFetch(
+    async (rawUrl, opts = {}) => {
+      const urlObj = new URL(rawUrl);
+      const pathName = urlObj.pathname;
+      const method = String(opts.method || "GET").toUpperCase();
+      const acct = accountForHeaders(opts.headers);
+      const body = opts.body ? JSON.parse(opts.body) : null;
+
+      if (pathName.endsWith("/auth/v1/user")) {
+        if (!acct) return jsonResponse({ error: "unauthorized" }, 401);
+        return jsonResponse({ id: acct.id, email: acct.email });
+      }
+      if (pathName.endsWith("/rest/v1/profiles")) {
+        if (acct?.portal === "staff") {
+          return jsonResponse(profilesTable.filter((p) => p.id === acct.id));
+        }
+        return jsonResponse([]);
+      }
+      if (pathName.endsWith("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+        if (!acct) return jsonResponse([]);
+        return jsonResponse([
+          {
+            school_id: acct.schoolId,
+            school_name: acct.schoolId === schoolA ? "Unity Academy" : "Horizon College",
+            role_key: acct.role,
+          },
+        ]);
+      }
+      if (pathName.endsWith("/rest/v1/rpc/schoolflow_my_school_id")) {
+        return jsonResponse(acct ? acct.schoolId : null);
+      }
+      if (pathName.endsWith("/rest/v1/student_guardians")) {
+        const gUid = parseEqParam(urlObj, "guardian_user_id");
+        if (gUid) return jsonResponse(guardiansTable.filter((g) => g.guardian_user_id === gUid));
+        return jsonResponse(guardiansTable.filter((g) => g.school_id === acct?.schoolId));
+      }
+      if (pathName.endsWith("/rest/v1/student_user_links")) {
+        const uid = parseEqParam(urlObj, "user_id");
+        if (uid) return jsonResponse(studentLinksTable.filter((l) => l.user_id === uid && l.status === "active"));
+        return jsonResponse(studentLinksTable.filter((l) => l.school_id === acct?.schoolId));
+      }
+      if (pathName.endsWith("/rest/v1/classes")) {
+        const cid = parseEqParam(urlObj, "id");
+        if (cid) return jsonResponse(classesTable.filter((c) => c.id === cid));
+        const tid = parseEqParam(urlObj, "teacher_id");
+        if (tid) return jsonResponse(classesTable.filter((c) => c.teacher_id === tid));
+        return jsonResponse(classesTable.filter((c) => c.school_id === acct?.schoolId));
+      }
+      if (pathName.endsWith("/rest/v1/students")) {
+        const sid = parseEqParam(urlObj, "id");
+        if (sid) return jsonResponse(studentsTable.filter((s) => s.id === sid));
+        return jsonResponse(studentsTable.filter((s) => s.school_id === acct?.schoolId));
+      }
+
+      // Simulated school_meetings CRUD
+      if (pathName.endsWith("/rest/v1/school_meetings")) {
+        if (method === "GET") {
+          const sid = parseEqParam(urlObj, "school_id");
+          const mid = parseEqParam(urlObj, "id");
+          let rows = dbMeetings.filter((m) => (!sid || m.school_id === sid) && (!mid || m.id === mid));
+          return jsonResponse(rows);
+        }
+        if (method === "POST") {
+          const row = {
+            id: `00000000-0000-4000-8000-${String(seq++).padStart(12, "0")}`,
+            created_at: new Date().toISOString(),
+            ...body,
+          };
+          dbMeetings.unshift(row);
+          return jsonResponse([row], 201);
+        }
+        if (method === "PATCH") {
+          const mid = parseEqParam(urlObj, "id");
+          const sid = parseEqParam(urlObj, "school_id");
+          const idx = dbMeetings.findIndex((m) => m.id === mid && m.school_id === sid);
+          if (idx === -1) return jsonResponse([], 200);
+          dbMeetings[idx] = { ...dbMeetings[idx], ...body };
+          return jsonResponse([dbMeetings[idx]], 200);
+        }
+      }
+
+      // Simulated SECURITY DEFINER fan-out RPC (mirrors SQL migration 20261226100000)
+      if (pathName.endsWith("/rest/v1/rpc/schoolflow_dispatch_meeting_started_notifications")) {
+        const meeting = dbMeetings.find((m) => m.id === body?.p_meeting_id);
+        if (!meeting || meeting.status !== "live") return jsonResponse(0);
+        const classByStudentId = new Map(studentsTable.map((s) => [s.id, s.class_id]));
+        const classTeacherIds = classesTable
+          .filter((c) => c.school_id === meeting.school_id && c.id === meeting.class_id && c.teacher_id)
+          .map((c) => c.teacher_id);
+        const recipients = resolveEligibleMeetingRecipientIds({
+          meeting,
+          actorUserId: acct?.id || "",
+          staffUsers: profilesTable.map((p) => ({ user_id: p.id, school_id: p.school_id, role: p.role })),
+          classTeacherIds,
+          guardians: guardiansTable.map((g) => ({
+            ...g,
+            class_id: classByStudentId.get(g.student_id) || "",
+            active: true,
+          })),
+          studentUsers: studentLinksTable.map((l) => ({
+            ...l,
+            class_id: classByStudentId.get(l.student_id) || "",
+            active: l.status === "active",
+          })),
+        });
+        let inserted = 0;
+        for (const uid of recipients) {
+          const dup = dbNotifications.some(
+            (n) =>
+              n.school_id === meeting.school_id &&
+              n.recipient_user_id === uid &&
+              n.event_type === "meeting_started" &&
+              n.entity_id === meeting.id
+          );
+          if (dup) continue;
+          const payload = buildMeetingStartedNotificationPayload(meeting, uid);
+          dbNotifications.unshift({
+            id: `10000000-0000-4000-8000-${String(seq++).padStart(12, "0")}`,
+            ...payload,
+            is_read: false,
+            read_at: null,
+            dismissed_at: null,
+            created_at: new Date().toISOString(),
+          });
+          inserted += 1;
+        }
+        return jsonResponse(inserted);
+      }
+
+      // Simulated school_notifications table with strict RLS (recipient_user_id = auth.uid() AND school_id)
+      if (pathName.endsWith("/rest/v1/school_notifications")) {
+        if (!acct) return jsonResponse({ error: "unauthorized" }, 401);
+        const sid = parseEqParam(urlObj, "school_id");
+        const uid = parseEqParam(urlObj, "recipient_user_id");
+        const nid = parseEqParam(urlObj, "id");
+
+        if (method === "GET") {
+          const rows = dbNotifications.filter(
+            (n) =>
+              n.recipient_user_id === acct.id &&
+              n.school_id === acct.schoolId &&
+              (!sid || n.school_id === sid) &&
+              (!uid || n.recipient_user_id === uid) &&
+              (!urlObj.searchParams.get("dismissed_at") || n.dismissed_at === null)
+          );
+          return jsonResponse(rows);
+        }
+        if (method === "PATCH") {
+          const updated = [];
+          for (const n of dbNotifications) {
+            if (n.recipient_user_id !== acct.id || n.school_id !== acct.schoolId) continue;
+            if (nid && n.id !== nid) continue;
+            if (sid && n.school_id !== sid) continue;
+            if (uid && n.recipient_user_id !== uid) continue;
+            Object.assign(n, body);
+            updated.push(n);
+          }
+          return jsonResponse(updated);
+        }
+      }
+
+      return jsonResponse([]);
+    },
+    async () => {
+      async function apiCall(handler, { method = "GET", url, token, schoolId, portal, body }) {
+        const headers = { authorization: `Bearer ${token}` };
+        if (schoolId) headers["x-schoolflow-school-id"] = schoolId;
+        if (portal) headers["x-schoolflow-portal"] = portal;
+        const res = makeRes();
+        await handler(makeReq({ method, url, headers, body }), res);
+        return res.out;
+      }
+
+      // ── SCENARIO 1: Admin creates a scheduled class_parents meeting (no alerts yet), then starts it ──
+      const created = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        url: "/api/meetings",
+        token: "tok-admin-a-1234567890",
+        schoolId: schoolA,
+        body: {
+          action: "create",
+          title: "JSS 2A Exam Readiness Briefing",
+          audienceType: "class_parents",
+          classId: classA1,
+          callMode: "video",
+          scheduledFor: new Date(Date.now() + 3600000).toISOString(),
+          startNow: false,
+        },
+      });
+      assert.equal(created.statusCode, 201);
+      assert.equal(created.json.meeting.status, "scheduled");
+      assert.equal(dbNotifications.length, 0, "Scheduled meeting must NOT dispatch live notifications yet");
+
+      const started = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        url: "/api/meetings",
+        token: "tok-admin-a-1234567890",
+        schoolId: schoolA,
+        body: { action: "start", id: created.json.meeting.id },
+      });
+      assert.equal(started.statusCode, 200);
+      assert.equal(started.json.meeting.status, "live");
+      assert.equal(started.json.notifications.recipientsNotified, 3, "Should notify teacherA1, parentA1, studentA1");
+
+      // ── SCENARIO 2: Teacher receives the notification in Staff Portal ──
+      const teacherNotifs = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+      });
+      assert.equal(teacherNotifs.statusCode, 200);
+      assert.equal(teacherNotifs.json.unreadCount, 1);
+      assert.equal(teacherNotifs.json.notifications.length, 1);
+      assert.equal(teacherNotifs.json.notifications[0].event_type, "meeting_started");
+      assert.equal(teacherNotifs.json.notifications[0].metadata.meetingTitle, "JSS 2A Exam Readiness Briefing");
+      assert.equal(teacherNotifs.json.notifications[0].metadata.hostName, "Mrs. Bola Admin");
+      assert.equal(teacherNotifs.json.notifications[0].metadata.meetingId, created.json.meeting.id);
+
+      // ── SCENARIO 3: Parent included in the audience receives the notification ──
+      const parentNotifs = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-parent-a1-1234567890",
+        schoolId: schoolA,
+      });
+      assert.equal(parentNotifs.statusCode, 200);
+      assert.equal(parentNotifs.json.unreadCount, 1);
+      assert.equal(parentNotifs.json.notifications[0].entity_id, created.json.meeting.id);
+
+      // ── SCENARIO 4: Student included in the audience receives the notification & can list live meeting ──
+      const studentNotifs = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-student-a1-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+      });
+      assert.equal(studentNotifs.statusCode, 200);
+      assert.equal(studentNotifs.json.unreadCount, 1);
+      assert.equal(studentNotifs.json.notifications[0].entity_id, created.json.meeting.id);
+
+      const studentMeetings = await apiCall(handleMeetingsRequest, {
+        url: "/api/meetings",
+        token: "tok-student-a1-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+      });
+      assert.equal(studentMeetings.statusCode, 200);
+      assert.equal(studentMeetings.json.meetings.length, 1);
+      assert.equal(studentMeetings.json.meetings[0].status, "live");
+
+      // ── SCENARIO 5: Unrelated users (starter, other class teacher/parent/student) receive ZERO notifications ──
+      for (const [label, tok, portal] of [
+        ["Starter admin", "tok-admin-a-1234567890", undefined],
+        ["Other class teacher", "tok-teacher-a2-1234567890", undefined],
+        ["Other class parent", "tok-parent-a2-1234567890", undefined],
+        ["Other class student", "tok-student-a2-1234567890", "student"],
+      ]) {
+        const res = await apiCall(handleNotificationsRequest, {
+          url: "/api/notifications",
+          token: tok,
+          schoolId: schoolA,
+          portal,
+        });
+        assert.equal(res.statusCode, 200);
+        assert.equal(res.json.notifications.length, 0, `${label} should receive 0 notifications`);
+      }
+
+      // Also verify staff_only instant meeting notifies staff ONLY (never parents or students)
+      const staffInstant = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        url: "/api/meetings",
+        token: "tok-admin-a-1234567890",
+        schoolId: schoolA,
+        body: {
+          action: "create",
+          title: "Confidential Staff Briefing",
+          audienceType: "staff_only",
+          callMode: "audio",
+          startNow: true,
+        },
+      });
+      assert.equal(staffInstant.statusCode, 201);
+      assert.equal(staffInstant.json.meeting.status, "live");
+      const teacher2AfterStaff = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-teacher-a2-1234567890",
+        schoolId: schoolA,
+      });
+      assert.equal(teacher2AfterStaff.json.notifications.length, 1);
+      const parent1AfterStaff = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-parent-a1-1234567890",
+        schoolId: schoolA,
+      });
+      assert.equal(parent1AfterStaff.json.notifications.length, 1, "Parent must NOT receive staff_only meeting alert");
+
+      // ── SCENARIO 6: Recipient opens portal AFTER meeting started, sees unread alert, marks read & dismisses ──
+      const parentLateNotifId = parent1AfterStaff.json.notifications[0].id;
+      const markReadRes = await apiCall(handleNotificationsRequest, {
+        method: "POST",
+        url: "/api/notifications",
+        token: "tok-parent-a1-1234567890",
+        schoolId: schoolA,
+        body: { action: "mark_read", notificationId: parentLateNotifId },
+      });
+      assert.equal(markReadRes.statusCode, 200);
+      const parentAfterRead = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-parent-a1-1234567890",
+        schoolId: schoolA,
+      });
+      assert.equal(parentAfterRead.json.unreadCount, 0);
+      assert.equal(parentAfterRead.json.notifications[0].is_read, true);
+
+      const dismissRes = await apiCall(handleNotificationsRequest, {
+        method: "POST",
+        url: "/api/notifications",
+        token: "tok-parent-a1-1234567890",
+        schoolId: schoolA,
+        body: { action: "dismiss", notificationId: parentLateNotifId },
+      });
+      assert.equal(dismissRes.statusCode, 200);
+      const parentAfterDismiss = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-parent-a1-1234567890",
+        schoolId: schoolA,
+      });
+      assert.equal(parentAfterDismiss.json.notifications.length, 0);
+
+      // ── SCENARIO 7: Repeated start, page refresh, and reconnect do NOT create duplicate notifications or popups ──
+      const secondStart = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        url: "/api/meetings",
+        token: "tok-admin-a-1234567890",
+        schoolId: schoolA,
+        body: { action: "start", id: created.json.meeting.id },
+      });
+      assert.equal(secondStart.statusCode, 200);
+      assert.equal(secondStart.json.notifications.recipientsNotified, 0, "Already-live meeting must not re-dispatch");
+
+      const teacherAfterRedundantStart = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+      });
+      const classMeetingNotifsForTeacher = teacherAfterRedundantStart.json.notifications.filter(
+        (n) => n.entity_id === created.json.meeting.id
+      );
+      assert.equal(classMeetingNotifsForTeacher.length, 1, "No duplicate notification records after repeated start");
+
+      // Simulate client refresh + reconnect using persisted sessionStorage
+      const memStorageMap = new Map();
+      const mockSessionStorage = {
+        getItem: (k) => (memStorageMap.has(k) ? memStorageMap.get(k) : null),
+        setItem: (k, v) => memStorageMap.set(k, String(v)),
+      };
+      const storeSession1 = createNotificationStateStore({
+        storage: mockSessionStorage,
+        storageKey: `sf_notif_alerted:${schoolA}:u-teacher-a1`,
+      });
+      storeSession1.setItems(teacherAfterRedundantStart.json.notifications);
+      const liveItem = classMeetingNotifsForTeacher[0];
+      assert.equal(storeSession1.shouldPopAlert(liveItem), true, "First delivery pops live banner");
+      storeSession1.markAlertPopped(liveItem);
+
+      // Simulate duplicate Realtime event + page refresh creating a fresh store instance
+      storeSession1.upsertItem(liveItem);
+      assert.equal(storeSession1.getItems().length, teacherAfterRedundantStart.json.notifications.length);
+      const storeAfterRefresh = createNotificationStateStore({
+        storage: mockSessionStorage,
+        storageKey: `sf_notif_alerted:${schoolA}:u-teacher-a1`,
+      });
+      storeAfterRefresh.setItems(teacherAfterRedundantStart.json.notifications);
+      assert.equal(
+        storeAfterRefresh.shouldPopAlert(liveItem),
+        false,
+        "Page refresh/reconnect must NOT re-pop already-alerted live banner"
+      );
+      assert.equal(storeAfterRefresh.getUnreadCount(), 2, "Unread count remains accurate after refresh");
+
+      // ── SCENARIO 8: User from another school cannot read or mutate School A's notifications ──
+      const schoolBList = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-admin-b-1234567890",
+        schoolId: schoolB,
+      });
+      assert.equal(schoolBList.statusCode, 200);
+      assert.equal(schoolBList.json.notifications.length, 0);
+
+      const crossSchoolMutate = await apiCall(handleNotificationsRequest, {
+        method: "POST",
+        url: "/api/notifications",
+        token: "tok-admin-b-1234567890",
+        schoolId: schoolB,
+        body: { action: "mark_read", notificationId: liveItem.id },
+      });
+      assert.equal(crossSchoolMutate.statusCode, 404, "Cross-school user must be blocked from mutating notification");
+
+      // Verify School A teacher's notification is completely untouched
+      const teacherVerifyIntact = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+      });
+      const intactItem = teacherVerifyIntact.json.notifications.find((n) => n.id === liveItem.id);
+      assert.equal(intactItem.is_read, false);
+
+      // Verify client-initiated notification creation is blocked
+      const forgeAttempt = await apiCall(handleNotificationsRequest, {
+        method: "POST",
+        url: "/api/notifications",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+        body: { action: "create", title: "Forged Alert" },
+      });
+      assert.equal(forgeAttempt.statusCode, 400);
+
+      // Verify external URL sanitizer blocks unsafe protocols
+      assert.equal(sanitizeMeetingExternalUrl("javascript:alert(1)"), "");
+      assert.equal(sanitizeMeetingExternalUrl("http://insecure.example/meet"), "");
+      assert.equal(sanitizeMeetingExternalUrl("https://meet.google.com/abc-defg-hij"), "https://meet.google.com/abc-defg-hij");
+    }
+  );
+});
+
+test("Meeting-Start Notifications: SQL migration, RLS, Realtime & all-portal UI wiring contracts", () => {
+  const migration = fs.readFileSync(
+    path.resolve("supabase/migrations/20261226100000_meeting_start_notifications.sql"),
+    "utf8"
+  );
+  assert.ok(migration.includes("CREATE TABLE IF NOT EXISTS public.school_notifications"));
+  assert.ok(migration.includes("idx_school_notifications_unique_delivery"));
+  assert.ok(migration.includes("ENABLE ROW LEVEL SECURITY"));
+  assert.ok(migration.includes("school_notifications_read_own"));
+  assert.ok(migration.includes("school_notifications_update_own"));
+  assert.ok(migration.includes("REVOKE ALL ON public.school_notifications FROM PUBLIC, anon"));
+  assert.ok(migration.includes("GRANT SELECT, UPDATE ON public.school_notifications TO authenticated"));
+  assert.ok(migration.includes("schoolflow_dispatch_meeting_started_notifications"));
+  assert.ok(migration.includes("school_meetings_student_read"));
+  assert.ok(migration.includes("ALTER PUBLICATION supabase_realtime ADD TABLE public.school_notifications"));
+  assert.ok(migration.includes("ALTER PUBLICATION supabase_realtime ADD TABLE public.school_meetings"));
+
+  const notifCenterSrc = fs.readFileSync(path.resolve("src/notifications-center.js"), "utf8");
+  assert.ok(notifCenterSrc.includes('table: "school_notifications"'));
+  assert.ok(notifCenterSrc.includes('table: "school_meetings"'));
+  assert.ok(notifCenterSrc.includes("Join Meeting"));
+
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('id="staffNotificationPanel"'));
+  assert.ok(portalHtml.includes('id="staffLiveMeetingBannerHost"'));
+
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  assert.ok(parentHtml.includes('id="parentNotificationsBtn"'));
+  assert.ok(parentHtml.includes('id="parentNotificationPanel"'));
+  assert.ok(parentHtml.includes('id="parentLiveMeetingBannerHost"'));
+
+  const studentHtml = fs.readFileSync(path.resolve("student.html"), "utf8");
+  assert.ok(studentHtml.includes('id="studentNotificationsBtn"'));
+  assert.ok(studentHtml.includes('id="studentNotificationPanel"'));
+  assert.ok(studentHtml.includes('id="studentLiveMeetingBannerHost"'));
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
+  const studentJs = fs.readFileSync(path.resolve("src/student.js"), "utf8");
+  assert.ok(portalJs.includes("staffNotificationCenter.start()"));
+  assert.ok(parentJs.includes("parentNotificationCenter.start()"));
+  assert.ok(studentJs.includes("studentNotificationCenter.start()"));
+  assert.ok(studentJs.includes("openMeetingRoom("));
+});
 

@@ -266,3 +266,202 @@ export function buildAcademicUpdates({ children = [], results = [], limit = 5 } 
       };
     });
 }
+
+/**
+ * Builds child-scoped homework items with per-child submission status and overdue flag.
+ * Strictly attributes each homework row to the specific child(ren) in that class.
+ */
+export function buildParentHomeworkSummary({
+  children = [],
+  selectedChildId = "all",
+  homework = [],
+  homeworkSubmissions = [],
+  todayIso = new Date().toISOString().slice(0, 10),
+  limit = 6,
+} = {}) {
+  const safeChildren = Array.isArray(children) ? children : [];
+  const scopedChildren =
+    selectedChildId && selectedChildId !== "all"
+      ? safeChildren.filter((c) => c && c.id === selectedChildId)
+      : safeChildren;
+  const safeHw = Array.isArray(homework) ? homework : [];
+  const safeSubs = Array.isArray(homeworkSubmissions) ? homeworkSubmissions : [];
+
+  const subMap = new Map();
+  for (const s of safeSubs) {
+    if (s?.homework_id && s?.student_id) {
+      subMap.set(`${s.homework_id}:${s.student_id}`, s);
+    }
+  }
+
+  const items = [];
+  for (const child of scopedChildren) {
+    if (!child?.class_id) continue;
+    const classHw = safeHw.filter((h) => h && h.class_id === child.class_id);
+    for (const hw of classHw) {
+      const sub = subMap.get(`${hw.id}:${child.id}`) || null;
+      const rawStatus = String(sub?.status || "").trim().toLowerCase();
+      const isSubmitted = ["submitted", "graded", "completed", "late_submitted"].includes(rawStatus);
+      const dueDate = String(hw.due_date || "").slice(0, 10);
+      const isOverdue = !isSubmitted && Boolean(dueDate && todayIso && dueDate < todayIso);
+      items.push({
+        id: `${hw.id}:${child.id}`,
+        homeworkId: hw.id,
+        studentId: child.id,
+        studentName: child.full_name || "Student",
+        className: child.class_name || "",
+        subject: hw.subject || "Subject",
+        title: hw.title || "Homework",
+        dueDate,
+        isSubmitted,
+        isOverdue,
+        statusLabel: isSubmitted
+          ? rawStatus === "graded"
+            ? "Graded"
+            : "Submitted"
+          : isOverdue
+            ? "Overdue"
+            : dueDate === todayIso
+              ? "Due today"
+              : "Upcoming",
+      });
+    }
+  }
+
+  items.sort((a, b) => {
+    const rank = (x) => (x.isOverdue ? 0 : !x.isSubmitted ? 1 : 2);
+    const diff = rank(a) - rank(b);
+    if (diff !== 0) return diff;
+    return String(a.dueDate || "9999-99-99").localeCompare(String(b.dueDate || "9999-99-99"));
+  });
+
+  return {
+    total: items.length,
+    pendingCount: items.filter((i) => !i.isSubmitted).length,
+    overdueCount: items.filter((i) => i.isOverdue).length,
+    items: items.slice(0, limit),
+  };
+}
+
+/**
+ * Builds an ordered list of actionable parent notifications strictly scoped to selectedChildId.
+ */
+export function buildParentActionableAlerts({
+  children = [],
+  selectedChildId = "all",
+  fees = [],
+  attendance = [],
+  homework = [],
+  homeworkSubmissions = [],
+  announcements = [],
+  meetings = [],
+  todayIso = new Date().toISOString().slice(0, 10),
+} = {}) {
+  const safeChildren = Array.isArray(children) ? children : [];
+  const scopedChildren =
+    selectedChildId && selectedChildId !== "all"
+      ? safeChildren.filter((c) => c && c.id === selectedChildId)
+      : safeChildren;
+  const scopedChildIds = new Set(scopedChildren.map((c) => c.id));
+
+  const alerts = [];
+
+  const unreadAnns = (Array.isArray(announcements) ? announcements : []).filter(
+    (a) => a && a.active !== false && !a.is_read_by_me
+  );
+  if (unreadAnns.length > 0) {
+    alerts.push({
+      id: "unread_announcements",
+      severity: unreadAnns.some((a) => a.severity === "urgent") ? "urgent" : "info",
+      title: `${unreadAnns.length} unread school announcement${unreadAnns.length === 1 ? "" : "s"}`,
+      detail: unreadAnns[0]?.title || "Review official school notices",
+      tab: "announcements",
+      cta: "Read Notices",
+    });
+  }
+
+  const hwSummary = buildParentHomeworkSummary({
+    children: scopedChildren,
+    selectedChildId,
+    homework,
+    homeworkSubmissions,
+    todayIso,
+    limit: 20,
+  });
+  if (hwSummary.overdueCount > 0) {
+    alerts.push({
+      id: "overdue_homework",
+      severity: "urgent",
+      title: `${hwSummary.overdueCount} overdue homework item${hwSummary.overdueCount === 1 ? "" : "s"}`,
+      detail: hwSummary.items[0]
+        ? `${hwSummary.items[0].studentName} · ${hwSummary.items[0].subject}: ${hwSummary.items[0].title}`
+        : "Check homework deadlines",
+      tab: "academics",
+      cta: "View Homework",
+    });
+  } else if (hwSummary.pendingCount > 0) {
+    alerts.push({
+      id: "upcoming_homework",
+      severity: "info",
+      title: `${hwSummary.pendingCount} upcoming assignment${hwSummary.pendingCount === 1 ? "" : "s"}`,
+      detail: hwSummary.items[0]
+        ? `${hwSummary.items[0].studentName} · Due ${hwSummary.items[0].dueDate || "soon"}`
+        : "Review class homework",
+      tab: "academics",
+      cta: "Open Homework",
+    });
+  }
+
+  const scopedAtt = (Array.isArray(attendance) ? attendance : []).filter((a) =>
+    scopedChildIds.has(a?.student_id)
+  );
+  const attAlerts = buildAttendanceAlerts({ children: scopedChildren, attendance: scopedAtt });
+  if (attAlerts.length > 0) {
+    alerts.push({
+      id: "attendance_alert",
+      severity: attAlerts[0].severity || "warning",
+      title: attAlerts[0].title,
+      detail: attAlerts[0].detail,
+      tab: "attendance",
+      cta: "Check Attendance",
+    });
+  }
+
+  const scopedFees = (Array.isArray(fees) ? fees : []).filter((f) =>
+    scopedChildIds.has(f?.student_id)
+  );
+  const outstanding = scopedFees.reduce(
+    (sum, f) => sum + Math.max(0, Number(f.amount_due || 0) - Number(f.amount_paid || 0)),
+    0
+  );
+  if (outstanding > 0) {
+    alerts.push({
+      id: "fee_balance",
+      severity: "warning",
+      title: "Outstanding school fee balance",
+      detail: "View itemized fee breakdown or upload bank transfer proof.",
+      tab: "fees",
+      cta: "Review Fees",
+    });
+  }
+
+  const scopedMeetings = scopeMeetingsToChild(meetings, selectedChildId, safeChildren).filter(
+    (m) => m && (m.status === "live" || m.status === "scheduled")
+  );
+  if (scopedMeetings.length > 0) {
+    alerts.push({
+      id: "upcoming_meeting",
+      severity: scopedMeetings[0].status === "live" ? "urgent" : "info",
+      title:
+        scopedMeetings[0].status === "live"
+          ? `Live meeting: ${scopedMeetings[0].title}`
+          : `${scopedMeetings.length} upcoming parent–teacher meeting${scopedMeetings.length === 1 ? "" : "s"}`,
+      detail: scopedMeetings[0].title || "View scheduled school meetings",
+      tab: "meetings",
+      cta: scopedMeetings[0].status === "live" ? "Join Now" : "View Meetings",
+    });
+  }
+
+  return alerts.slice(0, 4);
+}
+

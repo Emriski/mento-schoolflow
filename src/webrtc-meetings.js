@@ -91,6 +91,7 @@ function formatRoleBadge(role, isHost) {
   if (r === "head_teacher") return "Head Teacher";
   if (r === "teacher") return "Teacher";
   if (r === "parent") return "Parent";
+  if (r === "student") return "Student";
   return "";
 }
 

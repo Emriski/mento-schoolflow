@@ -153,6 +153,7 @@ function SchoolFlowLearnApp({
   getUserId,
   onNotify,
   onBootstrapData,
+  onOpenAssignments,
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -160,7 +161,7 @@ function SchoolFlowLearnApp({
 
   // Top-level Learn section: home | browse | personal | scripture | practical
   const [activeSection, setActiveSection] = useState("home");
-  const [personalTab, setPersonalTab] = useState("saved"); // saved | bookmarks | recent
+  const [personalTab, setPersonalTab] = useState("saved"); // saved | bookmarks | history | recent
 
   // Navigation hierarchy state (for E-books, Past Questions, & custom collections)
   const [selectedCollectionId, setSelectedCollectionId] = useState("");
@@ -1378,6 +1379,16 @@ function SchoolFlowLearnApp({
             {personalCount > 0 ? <span className="sf-learn-tab-count sf-num">{personalCount}</span> : null}
           </button>
 
+          {typeof onOpenAssignments === "function" ? (
+            <button
+              type="button"
+              className="sf-learn-nav-tab"
+              onClick={() => onOpenAssignments()}
+            >
+              Class Assignments →
+            </button>
+          ) : null}
+
           {isLeadership && (data?.stats?.pendingReview || 0) > 0 ? (
             <button
               type="button"
@@ -1952,6 +1963,15 @@ function SchoolFlowLearnApp({
               <button
                 type="button"
                 role="tab"
+                aria-selected={personalTab === "history"}
+                className={`sf-learn-seg-btn ${personalTab === "history" ? "is-active" : ""}`}
+                onClick={() => setPersonalTab("history")}
+              >
+                Learning History ({personalLibrary.recentItems.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={personalTab === "recent"}
                 className={`sf-learn-seg-btn ${personalTab === "recent" ? "is-active" : ""}`}
                 onClick={() => setPersonalTab("recent")}
@@ -2037,6 +2057,76 @@ function SchoolFlowLearnApp({
                   onClick={() => navigateSection("browse")}
                 >
                   Find a Document to Read
+                </button>
+              </div>
+            )
+          ) : null}
+
+          {personalTab === "history" ? (
+            personalLibrary.recentItems.length > 0 ? (
+              <div className="sf-learn-history-list">
+                {personalLibrary.recentItems.map((item) => {
+                  const pct = item.percent || 0;
+                  const lastOpened = item.entry?.lastOpenedAt
+                    ? new Date(item.entry.lastOpenedAt).toLocaleString("en-GB", {
+                        day: "numeric",
+                        month: "short",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })
+                    : "Recently opened";
+                  const bmCount = Array.isArray(item.entry?.bookmarkedPages)
+                    ? item.entry.bookmarkedPages.length
+                    : 0;
+                  return (
+                    <article key={item.resource.id} className="sf-learn-history-row">
+                      <div className="sf-learn-history-main">
+                        <div className="sf-learn-history-head">
+                          <strong>{item.resource.title}</strong>
+                          <span className="sf-learn-subtle-meta">{lastOpened}</span>
+                        </div>
+                        <p className="sf-learn-resource-meta">
+                          {[
+                            item.resource.subject_name || "General",
+                            collectionMap.get(item.resource.collection_id)?.title || "Library",
+                            `Page ${item.entry?.lastPage || 1}${item.entry?.totalPages ? ` of ${item.entry.totalPages}` : ""}`,
+                            bmCount > 0 ? `${bmCount} bookmark${bmCount === 1 ? "" : "s"}` : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                        <div className="sf-learn-progress-bar" aria-label={`Reading progress ${pct}%`}>
+                          <div className="sf-learn-progress-fill" style={{ width: `${Math.max(4, pct)}%` }} />
+                        </div>
+                      </div>
+                      <div className="sf-learn-history-actions">
+                        <span className="sf-learn-history-pct sf-num">{pct}%</span>
+                        <button
+                          type="button"
+                          className="sf-learn-btn-primary sf-learn-btn-compact"
+                          disabled={openingReaderId === item.resource.id}
+                          onClick={() => openResourceInReader(item.resource, item.entry?.lastPage || 1)}
+                        >
+                          {openingReaderId === item.resource.id ? "Opening…" : "Resume"}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="sf-learn-empty-card">
+                <h3>No learning history recorded yet</h3>
+                <p className="muted">
+                  As you open textbooks, past examination papers, and lab guides, your chronological
+                  reading history and completion progress will appear here.
+                </p>
+                <button
+                  type="button"
+                  className="sf-learn-btn-primary"
+                  onClick={() => navigateSection("browse")}
+                >
+                  Start Reading
                 </button>
               </div>
             )

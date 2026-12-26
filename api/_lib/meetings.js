@@ -8,11 +8,13 @@ import crypto from "node:crypto";
 import {
   authenticateSupabaseRequest,
   extractBearerToken,
+  getMatchingServiceRoleKey,
   getSupabaseServerConfig,
 } from "./auth.js";
 import { readJsonBody, sendJson } from "./gemini.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
 import { assertActiveSchoolSubscription } from "./billing.js";
+import { dispatchMeetingStartedNotifications } from "./notifications.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_AUDIENCES = new Set([
@@ -33,6 +35,10 @@ const ALLOWED_EXTERNAL_HOSTS = new Set([
 ]);
 
 const fallbackMeetingsBySchool = new Map();
+
+export function __resetFallbackMeetingsForTests() {
+  fallbackMeetingsBySchool.clear();
+}
 
 export function validateExternalMeetingUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
@@ -63,8 +69,8 @@ export function validateExternalMeetingUrl(rawUrl) {
   return { ok: true, value: parsed.toString() };
 }
 
-function getServiceRoleKey() {
-  return String(process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+function getServiceRoleKey(url) {
+  return getMatchingServiceRoleKey(url);
 }
 
 function isMissingTableError(status, text) {
@@ -101,7 +107,7 @@ function mergeMeetingLists(primaryList, fallbackList) {
 
 function buildHeaders(req, { useServiceRole = false } = {}) {
   const { url, anonKey } = getSupabaseServerConfig(req);
-  const serviceKey = getServiceRoleKey();
+  const serviceKey = useServiceRole ? getServiceRoleKey(url) : "";
   if (useServiceRole && serviceKey) {
     return {
       url,
@@ -178,6 +184,15 @@ function canUserViewMeeting(meeting, auth, { parentContext, teacherClassIds }) {
     }
     if (meeting.class_id && Array.isArray(teacherClassIds) && teacherClassIds.includes(meeting.class_id)) {
       return true;
+    }
+    return false;
+  }
+
+  if (auth.portal === "student") {
+    if (meeting.status === "cancelled") return false;
+    if (meeting.audience_type === "school_community") return true;
+    if (meeting.audience_type === "class_parents" && meeting.class_id && auth.classId) {
+      return meeting.class_id === auth.classId;
     }
     return false;
   }
@@ -724,7 +739,16 @@ export async function handleMeetingsRequest(req, res) {
       });
       if (dbRes.ok) {
         const inserted = await dbRes.json().catch(() => [row]);
-        return sendJson(res, 201, { meeting: inserted[0] || row, storage: "supabase" });
+        const savedMeeting = inserted[0] || row;
+        const notifications = startNow
+          ? await dispatchMeetingStartedNotifications({
+              req,
+              auth,
+              meeting: savedMeeting,
+              storage: "supabase",
+            })
+          : { recipientsNotified: 0, storage: "not_live" };
+        return sendJson(res, 201, { meeting: savedMeeting, storage: "supabase", notifications });
       }
       const errText = await dbRes.text().catch(() => "");
       if (!shouldFallbackFromDbError(dbRes.status, errText)) {
@@ -738,7 +762,15 @@ export async function handleMeetingsRequest(req, res) {
     const list = fallbackMeetingsBySchool.get(auth.schoolId) || [];
     list.unshift(row);
     fallbackMeetingsBySchool.set(auth.schoolId, list);
-    return sendJson(res, 201, { meeting: row, storage: "preview_fallback" });
+    const notifications = startNow
+      ? await dispatchMeetingStartedNotifications({
+          req,
+          auth,
+          meeting: row,
+          storage: "preview_fallback",
+        })
+      : { recipientsNotified: 0, storage: "not_live" };
+    return sendJson(res, 201, { meeting: row, storage: "preview_fallback", notifications });
   }
 
   if (["start", "end", "cancel", "reschedule"].includes(action)) {
@@ -800,6 +832,7 @@ export async function handleMeetingsRequest(req, res) {
             return sendJson(res, 403, { error: "Only the meeting host or a school admin can manage this meeting." });
           }
 
+          const transitionedToLive = action === "start" && existing.status !== "live";
           const upRes = await fetch(
             `${url}/rest/v1/school_meetings?id=eq.${encodeURIComponent(
               meetingId
@@ -812,7 +845,16 @@ export async function handleMeetingsRequest(req, res) {
           );
           if (upRes.ok) {
             const updated = await upRes.json().catch(() => [{ ...existing, ...patch }]);
-            return sendJson(res, 200, { meeting: updated[0] || { ...existing, ...patch }, storage: "supabase" });
+            const savedMeeting = updated[0] || { ...existing, ...patch };
+            const notifications = transitionedToLive
+              ? await dispatchMeetingStartedNotifications({
+                  req,
+                  auth,
+                  meeting: savedMeeting,
+                  storage: "supabase",
+                })
+              : { recipientsNotified: 0, skippedDuplicate: action === "start" };
+            return sendJson(res, 200, { meeting: savedMeeting, storage: "supabase", notifications });
           }
           const errText = await upRes.text().catch(() => "");
           if (!shouldFallbackFromDbError(upRes.status, errText)) {
@@ -827,7 +869,15 @@ export async function handleMeetingsRequest(req, res) {
             fallbackList.unshift(updatedFallback);
           }
           fallbackMeetingsBySchool.set(auth.schoolId, fallbackList);
-          return sendJson(res, 200, { meeting: updatedFallback, storage: "preview_fallback" });
+          const notifications = transitionedToLive
+            ? await dispatchMeetingStartedNotifications({
+                req,
+                auth,
+                meeting: updatedFallback,
+                storage: "preview_fallback",
+              })
+            : { recipientsNotified: 0, skippedDuplicate: action === "start" };
+          return sendJson(res, 200, { meeting: updatedFallback, storage: "preview_fallback", notifications });
         }
         if (fallbackIdx === -1) {
           return sendJson(res, 404, { error: "Meeting not found in your school." });
@@ -847,9 +897,23 @@ export async function handleMeetingsRequest(req, res) {
     if (auth.role === "teacher" && fallbackList[fallbackIdx].host_user_id !== auth.userId) {
       return sendJson(res, 403, { error: "Only the meeting host or a school admin can manage this meeting." });
     }
+    const prevFallbackStatus = fallbackList[fallbackIdx].status;
+    const transitionedToLive = action === "start" && prevFallbackStatus !== "live";
     fallbackList[fallbackIdx] = { ...fallbackList[fallbackIdx], ...patch };
     fallbackMeetingsBySchool.set(auth.schoolId, fallbackList);
-    return sendJson(res, 200, { meeting: fallbackList[fallbackIdx], storage: "preview_fallback" });
+    const notifications = transitionedToLive
+      ? await dispatchMeetingStartedNotifications({
+          req,
+          auth,
+          meeting: fallbackList[fallbackIdx],
+          storage: "preview_fallback",
+        })
+      : { recipientsNotified: 0, skippedDuplicate: action === "start" };
+    return sendJson(res, 200, {
+      meeting: fallbackList[fallbackIdx],
+      storage: "preview_fallback",
+      notifications,
+    });
   }
 
   return sendJson(res, 400, { error: "Unsupported meetings action." });

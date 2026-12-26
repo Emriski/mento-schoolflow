@@ -37,6 +37,8 @@ import {
 } from "./api/_lib/admission-numbers.js";
 import { handleAttendanceAlertsRequest } from "./api/_lib/attendance-alerts.js";
 import { handleLearnRequest } from "./api/_lib/learn.js";
+import { handleStudentDashboardRequest } from "./api/_lib/student-dashboard.js";
+import { handleNotificationsRequest } from "./api/_lib/notifications.js";
 import { blockReadOnlyPreviewMutation } from "./api/_lib/preview-guard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -135,7 +137,9 @@ async function handleRequest(req, res) {
       reqUrl.pathname === "/api/finance/discounts" ||
       reqUrl.pathname === "/api/settings/admission-numbers" ||
       reqUrl.pathname === "/api/attendance/absent-alerts" ||
-      reqUrl.pathname === "/api/learn";
+      reqUrl.pathname === "/api/learn" ||
+      reqUrl.pathname === "/api/student/dashboard" ||
+      reqUrl.pathname === "/api/notifications";
     if (blockReadOnlyPreviewMutation(req, res, { allowReadMethods })) {
       return;
     }
@@ -210,6 +214,12 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/learn") {
       return await handleLearnRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/student/dashboard") {
+      return await handleStudentDashboardRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/notifications") {
+      return await handleNotificationsRequest(req, res);
     }
     return sendJson(res, 404, { error: "API route not found." });
   }

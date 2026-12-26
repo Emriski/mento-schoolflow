@@ -58,6 +58,11 @@ import {
  buildSubscriptionInvoiceModel,
  downloadSubscriptionInvoicePdf,
 } from "./subscription-invoice-pdf.js";
+import {
+ buildAdminOperationalOverview,
+ buildTeacherDailyWorkspace,
+ renderRoleWorkspacePanelHtml,
+} from "./dashboard-role-views.js";
 import { mountFinanceCollectionChart } from "./finance-collection-chart.jsx";
 import { calculateFeeDiscount, getDiscountTypeLabel } from "./finance-discount-utils.js";
 import {
@@ -192,6 +197,7 @@ import {
  renderUpcomingNotificationStripHtml,
 } from "./meeting-scheduler.js";
 import { mountAnnouncementTicker } from "./announcement-ticker.js";
+import { mountNotificationCenter, sanitizeMeetingExternalUrl } from "./notifications-center.js";
 import { initPhotoShowcases } from "./photo-showcase.js";
 import {
  DEFAULT_ABSENT_ALERT_SETTINGS,
@@ -387,7 +393,6 @@ $('staffSidebar')?.addEventListener('click',e=>e.stopPropagation());
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('staffSidebar')?.classList.contains('mobile-open'))closeMobileSidebar()});
 mobileMq.addEventListener?.('change',e=>{if(!e.matches)closeMobileSidebar()});
 $('topMessagesBtn')?.addEventListener('click',()=>setTab('messages'));
-$('topNotificationsBtn')?.addEventListener('click',()=>setTab(['admin','head_teacher'].includes(profile?.role)?'admissions':'reports'));
 
 function getTeacherAssignedClasses(){
  if(profile?.role!=='teacher')return classes;
@@ -637,12 +642,14 @@ function show(view){
    if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();
    if(typeof closeStaffPhotoModal==='function')closeStaffPhotoModal();
   }
-  if(typeof syncFloatingQuickActions==='function')syncFloatingQuickActions(inApp);
-  applyStaffFeatureFlags().catch(()=>{});
+   if(typeof syncFloatingQuickActions==='function')syncFloatingQuickActions(inApp);
+   $('staffMobileBottomNav')?.classList.toggle('hidden',!inApp);
+   applyStaffFeatureFlags().catch(()=>{});
 }
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['overview','analytics','attendance','admissions','intake','fees','results','academics','learn','classes','staff','parents','reports','messages','meetings','finance','billing','settings'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));if(typeof loadAbsentAlertState==='function')loadAbsentAlertState().catch(()=>{});}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='meetings'){prepareStaffMeetingForm();loadStaffMeetings().catch(e=>msg(e.message||'Unable to load meetings.','error'));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'){applyStaffProfilePhotoUi();if(['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));}if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='learn')mountStaffLearnLibrary();if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'));if(tab==='settings'){applyStaffProfilePhotoUi();syncOfficialSchoolNameUi();if(profile?.role==='admin')loadAdmissionNumberConfig().catch(e=>admCfgStatusMsg(e.message||'Unable to load admission number configuration.','error'));}}
+function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>{const isCur=b.dataset.tab===tab;b.classList.toggle('active',isCur);if(isCur)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});['overview','analytics','attendance','admissions','intake','fees','results','academics','learn','classes','staff','parents','reports','messages','meetings','finance','billing','settings'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));if(typeof loadAbsentAlertState==='function')loadAbsentAlertState().catch(()=>{});}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='meetings'){prepareStaffMeetingForm();loadStaffMeetings().catch(e=>msg(e.message||'Unable to load meetings.','error'));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'){applyStaffProfilePhotoUi();if(['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));}if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='learn')mountStaffLearnLibrary();if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'));if(tab==='settings'){applyStaffProfilePhotoUi();syncOfficialSchoolNameUi();if(profile?.role==='admin')loadAdmissionNumberConfig().catch(e=>admCfgStatusMsg(e.message||'Unable to load admission number configuration.','error'));}}
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
+$('staffMobileMoreBtn')?.addEventListener('click',()=>{const menuBtn=$('menuBtn');if(menuBtn)menuBtn.click();});
 
 let staffActiveConversation=null,staffActiveConversationMeta=null,staffChatChannel=null,staffPendingMessageId=null,staffChatComposeMode='staff';
 function staffChatStatus(t){$('staffChatStatus').textContent=t||''}
@@ -890,6 +897,7 @@ function resetWorkspaceState(){
  closeActiveMeetingRoom();
  if(typeof staffReminderEngine!=='undefined')staffReminderEngine.stop();
  if(typeof staffAnnouncementTicker!=='undefined')staffAnnouncementTicker.clear();
+ if(typeof staffNotificationCenter!=='undefined')staffNotificationCenter.stop();
  if(typeof staffMeetings!=='undefined'){staffMeetings=[];staffMeetingsStorage='supabase';}
  $('staffBookedNotifyBanner')?.classList.add('hidden');
  if(typeof acadStorageMode!=='undefined')acadStorageMode='supabase';
@@ -1192,6 +1200,39 @@ async function loadOverviewAnalytics(){
   overviewState.feeRecords=feesRes.value.rows;
   overviewState.feeYear='all';
  }
+
+ // Fetch live role-specific operational feeds (academics for teachers; announcements, meetings, and admin transfer proofs)
+ try{
+  const {data:{session:roleSess}}=await db.auth.getSession();
+  const roleToken=roleSess?.access_token||'';
+  if(roleToken&&profile?.school_id===activeSchoolId){
+   const roleHeaders={Authorization:'Bearer '+roleToken,'x-schoolflow-school-id':activeSchoolId};
+   const [annOut,acadOut,meetOut,proofOut]=await Promise.allSettled([
+    fetch('/api/announcements',{headers:roleHeaders}).then(r=>r.ok?r.json():null),
+    profile.role==='teacher'?fetch('/api/academics/board',{headers:roleHeaders}).then(r=>r.ok?r.json():null):Promise.resolve(null),
+    ['admin','head_teacher'].includes(profile.role)?fetch('/api/meetings',{headers:roleHeaders}).then(r=>r.ok?r.json():null):Promise.resolve(null),
+    isAdmin?fetch('/api/fees/transfer-proof',{headers:roleHeaders}).then(r=>r.ok?r.json():null):Promise.resolve(null)
+   ]);
+   if(profile?.school_id===activeSchoolId){
+    if(annOut.status==='fulfilled'&&Array.isArray(annOut.value?.announcements)){
+     overviewState.announcements=annOut.value.announcements;
+    }
+    if(acadOut.status==='fulfilled'&&acadOut.value){
+     overviewState.timetables=Array.isArray(acadOut.value.allTimetables)&&acadOut.value.allTimetables.length?acadOut.value.allTimetables:(acadOut.value.timetables||[]);
+     overviewState.homework=acadOut.value.homework||[];
+     overviewState.homeworkSubmissions=acadOut.value.homeworkSubmissions||[];
+     overviewState.subjectAssignments=acadOut.value.subjectAssignments||[];
+    }
+    if(meetOut.status==='fulfilled'&&Array.isArray(meetOut.value?.meetings)){
+     overviewState.meetings=meetOut.value.meetings;
+    }
+    if(isAdmin&&proofOut.status==='fulfilled'&&Array.isArray(proofOut.value?.proofs)){
+     overviewState.feeProofs=proofOut.value.proofs;
+    }
+   }
+  }
+ }catch(_){}
+
  initOverviewTermSelectors();
  overviewState.loaded=true;
  if(activeTab==='overview')renderWorkspaceOverview();
@@ -1512,12 +1553,16 @@ function renderWorkspaceOverview(){
  });
  if(typeof syncFloatingQuickActions==='function')syncFloatingQuickActions(true);
 
- // Update top bar notification badge with real pending admissions count
- const notifBadge=$('topNotificationCount');
- if(notifBadge){
-  const showCount=['admin','head_teacher'].includes(profile?.role)&&pendingAdmissions>0;
-  notifBadge.textContent=String(pendingAdmissions);
-  notifBadge.classList.toggle('hidden',!showCount);
+ // Update top bar notification badge combining unread live notifications & pending admissions
+ if(typeof staffNotificationCenter!=='undefined'){
+  staffNotificationCenter.refreshBadge();
+ }else{
+  const notifBadge=$('topNotificationCount');
+  if(notifBadge){
+   const showCount=['admin','head_teacher'].includes(profile?.role)&&pendingAdmissions>0;
+   notifBadge.textContent=String(pendingAdmissions);
+   notifBadge.classList.toggle('hidden',!showCount);
+  }
  }
 
  // Real Attendance Today & period sparkline from Supabase sessions + records
@@ -1702,6 +1747,41 @@ function renderWorkspaceOverview(){
  renderOverviewChartAndCalendar();
  renderOverviewAnalyticsCharts();
  renderOverviewRecentActivities();
+
+ const roleHost=$('overviewRoleWorkspace');
+ if(roleHost){
+  const roleKey=String(profile?.role||'staff').toLowerCase();
+  if(roleKey==='teacher'){
+   const td=buildTeacherDailyWorkspace({
+    userId:user?.id||'',
+    teacherName:profile?.full_name||'',
+    classes,
+    students,
+    sessions:effectiveSessions,
+    results:overviewState.results||[],
+    timetables:overviewState.timetables||[],
+    homework:overviewState.homework||[],
+    homeworkSubmissions:overviewState.homeworkSubmissions||[],
+    subjectAssignments:overviewState.subjectAssignments||[],
+    announcements:overviewState.announcements||[]
+   });
+   roleHost.innerHTML=renderRoleWorkspacePanelHtml({role:'teacher',teacherData:td});
+  }else{
+   const ad=buildAdminOperationalOverview({
+    role:roleKey,
+    classes,
+    students,
+    sessions:effectiveSessions,
+    records:overviewState.records||[],
+    feeSummary:isAdmin?kpiFeeSummary:null,
+    pendingFeeProofs:isAdmin?(overviewState.feeProofs||[]):[],
+    announcements:overviewState.announcements||[],
+    meetings:overviewState.meetings||staffMeetings||[]
+   });
+   roleHost.innerHTML=renderRoleWorkspacePanelHtml({role:roleKey,adminData:ad,formatMoney:money});
+  }
+  roleHost.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
+ }
 }
 
 /* Finance workspace — server-side RLS remains the authority for every operation. */
@@ -2741,6 +2821,7 @@ async function loadWorkspace(){
  if($('sendParentInviteFromTab'))$('sendParentInviteFromTab').classList.toggle('hidden',profile.role!=='admin');
  $('admissionDate').value=today();
  staffAnnouncementTicker.refresh().catch(()=>{});
+ if(typeof staffNotificationCenter!=='undefined')staffNotificationCenter.start();
  await workspaceStep('Loading staff',loadStaff);
  await workspaceStep('Loading classes',loadClasses);
  await workspaceStep('Loading students',loadStudents);
@@ -13657,6 +13738,49 @@ const staffAnnouncementTicker=mountAnnouncementTicker({
  getCanManage:()=>['admin','head_teacher'].includes(profile?.role),
  getAccessToken:async()=>{const {data:{session}}=await db.auth.getSession();return session?.access_token||'';},
  onToast:(text,opts)=>showToast(text,opts)
+});
+
+const staffNotificationCenter=mountNotificationCenter({
+ db,
+ portal:'staff',
+ bellBtnEl:$('topNotificationsBtn'),
+ badgeEl:$('topNotificationCount'),
+ dropdownEl:$('staffNotificationPanel'),
+ bannerHostEl:$('staffLiveMeetingBannerHost'),
+ getSchoolId:()=>profile?.school_id||'',
+ getUserId:()=>user?.id||'',
+ getAccessToken:async()=>{const {data:{session}}=await db.auth.getSession();return session?.access_token||'';},
+ getExtraBadgeCount:()=>['admin','head_teacher'].includes(profile?.role)?students.filter(s=>(s.admission_status||'admitted')==='pending').length:0,
+ renderExtraItemsHtml:()=>{
+  if(!['admin','head_teacher'].includes(profile?.role))return '';
+  const pending=students.filter(s=>(s.admission_status||'admitted')==='pending').length;
+  if(!pending)return '';
+  return `<button type="button" class="sf-notif-extra-btn" data-notif-extra-action="admissions"><span><strong>${pending} pending admission${pending===1?'':'s'}</strong><small>Review in Admissions queue</small></span><span aria-hidden="true">→</span></button>`;
+ },
+ onExtraItemAction:(action)=>{
+  if(action==='admissions')setTab('admissions');
+ },
+ onNavigateToMeetings:()=>setTab('meetings'),
+ onMeetingsChanged:()=>{
+  loadStaffMeetings().catch(()=>{});
+ },
+ onJoinMeeting:async(meetingPayload)=>{
+  try{
+   let target=staffMeetings.find(m=>m.id===meetingPayload.id);
+   if(!target){
+    await loadStaffMeetings().catch(()=>{});
+    target=staffMeetings.find(m=>m.id===meetingPayload.id)||meetingPayload;
+   }
+   const safeUrl=sanitizeMeetingExternalUrl(target.external_url);
+   if(safeUrl){
+    window.open(safeUrl,'_blank','noopener,noreferrer');
+    return;
+   }
+   await joinStaffMeetingRoom(target);
+  }catch(err){
+   msg(err?.message||'Could not join live meeting.','error');
+  }
+ }
 });
 
 /* =========================================================================

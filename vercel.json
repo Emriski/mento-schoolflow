@@ -17,6 +17,8 @@
     { "source": "/api/admissions/register-student", "destination": "/api/roadmap?route=admissions-register-student" },
     { "source": "/api/attendance/absent-alerts", "destination": "/api/roadmap?route=attendance-absent-alerts" },
     { "source": "/api/learn", "destination": "/api/roadmap?route=learn" },
+    { "source": "/api/student/dashboard", "destination": "/api/roadmap?route=student-dashboard" },
+    { "source": "/api/notifications", "destination": "/api/roadmap?route=notifications" },
     { "source": "/api/ai/academic", "destination": "/api/roadmap?route=ai-academic" }
   ],
   "headers": [

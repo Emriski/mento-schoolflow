@@ -599,7 +599,7 @@ export function renderUpcomingNotificationStripHtml(meetings = [], { scope = "st
   const actionHtml = isLive
     ? nextMeeting.external_url
       ? `<a class="btn btn-sm" href="${escHtml(nextMeeting.external_url)}" target="_blank" rel="noopener noreferrer">Open Live Room</a>`
-      : `<button type="button" class="btn-sm" data-alert-join="${escHtml(nextMeeting.id)}" data-alert-scope="${escHtml(scope)}">Join Live Call</button>`
+      : `<button type="button" class="btn-sm" data-alert-join="${escHtml(nextMeeting.id)}" data-alert-scope="${escHtml(scope)}">${nextMeeting.can_rejoin ? "Rejoin Meeting" : "Join Live Call"}</button>`
     : `<button type="button" class="secondary btn-sm" data-alert-ics="${escHtml(nextMeeting.id)}" data-alert-scope="${escHtml(scope)}">Download Calendar Alert (.ics)</button>`;
 
   return `

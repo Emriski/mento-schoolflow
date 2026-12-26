@@ -58,6 +58,16 @@ import {
   DEFAULT_LEARN_COLLECTIONS,
 } from "../src/learn-utils.js";
 import {
+  handleRadioRequest,
+  __resetFallbackRadioForTests,
+} from "../api/_lib/radio.js";
+import {
+  RADIO_STAFF_ROLES,
+  shouldDeliverRadioAudioAlert,
+  selectRecommendedRadioTransport,
+} from "../src/radio-utils.js";
+import { createRadioEngine } from "../src/radio-engine.js";
+import {
   sanitizeStudentPhotoUrl,
   getStudentInitials,
   scopeRecordsToChild,
@@ -79,6 +89,13 @@ import {
   computeDateRangePreset,
   buildFeePaymentReceiptModel,
 } from "../src/finance-export-utils.js";
+import {
+  buildBursarCommandSummary,
+  buildClassCollectionCsv,
+  buildDailyCashUpSummary,
+  buildDebtorsListCsv,
+  computeQuickPayPreview,
+} from "../src/bursar-command-utils.js";
 import {
   calculateFeeDiscount,
   appendDiscountAuditNote,
@@ -7679,4 +7696,1643 @@ test("Meeting-Start Notifications: SQL migration, RLS, Realtime & all-portal UI 
   assert.ok(studentJs.includes("studentNotificationCenter.start()"));
   assert.ok(studentJs.includes("openMeetingRoom("));
 });
+
+// ---------------------------------------------------------------------------
+// Bursar Command Centre: Class Collection, Debtors Desk, Cash-Up, Quick Pay,
+// PDF/CSV Exports & Real-Time Fee Sync
+// ---------------------------------------------------------------------------
+test("Bursar Command Centre: class collection breakdown, Debtors Desk ranking, class/search scoping, and daily cash-up", () => {
+  const classes = [
+    { id: "cls-jss1", name: "JSS 1" },
+    { id: "cls-jss2", name: "JSS 2" },
+    { id: "cls-ss1", name: "SS 1" },
+  ];
+  const students = [
+    { id: "stu-1", full_name: "Adaeze Okafor", student_code: "SF/2026/001", class_id: "cls-jss1", active: true, admission_status: "admitted" },
+    { id: "stu-2", full_name: "Chinedu Eze", student_code: "SF/2026/002", class_id: "cls-jss1", active: true, admission_status: "admitted" },
+    { id: "stu-3", full_name: "Fatima Bello", student_code: "SF/2026/003", class_id: "cls-jss1", active: true, admission_status: "admitted" },
+    { id: "stu-4", full_name: "Tunde Balogun", student_code: "SF/2026/004", class_id: "cls-jss2", active: true, admission_status: "admitted" },
+    { id: "stu-5", full_name: "Grace Uche", student_code: "SF/2026/005", class_id: "cls-ss1", active: true, admission_status: "admitted" },
+  ];
+  const guardians = [
+    { student_id: "stu-2", guardian_name: "Mr. Eze", guardian_phone: "+2348031112222", guardian_user_id: "usr-eze" },
+    { student_id: "stu-4", guardian_name: "Mrs. Balogun", guardian_phone: "+2348053334444", guardian_user_id: null },
+  ];
+  const feeRecords = [
+    { id: "fr-1", student_id: "stu-1", academic_year: "2026/2027", term: "First Term", amount_due: 50000, amount_paid: 50000, note: "Tuition" },
+    { id: "fr-2", student_id: "stu-2", academic_year: "2026/2027", term: "First Term", amount_due: 50000, amount_paid: 20000, note: "Part payment" },
+    { id: "fr-4", student_id: "stu-4", academic_year: "2026/2027", term: "First Term", amount_due: 65000, amount_paid: 0, note: "Unpaid" },
+    { id: "fr-old", student_id: "stu-5", academic_year: "2025/2026", term: "Third Term", amount_due: 40000, amount_paid: 10000, note: "Prior year" },
+  ];
+  const now = new Date(2026, 9, 15, 14, 30, 0);
+  const feePayments = [
+    { id: "pay-1", fee_record_id: "fr-1", amount: 50000, paid_at: new Date(2026, 9, 15, 9, 15, 0).toISOString(), payment_method: "bank_transfer", status: "posted", is_reversed: false },
+    { id: "pay-2", fee_record_id: "fr-2", amount: 20000, paid_at: new Date(2026, 9, 15, 11, 0, 0).toISOString(), payment_method: "cash", status: "posted", is_reversed: false },
+    { id: "pay-rev", fee_record_id: "fr-2", amount: 15000, paid_at: new Date(2026, 9, 15, 11, 30, 0).toISOString(), payment_method: "pos", status: "reversed", is_reversed: true },
+    { id: "pay-prev", fee_record_id: "fr-old", amount: 10000, paid_at: new Date(2026, 9, 14, 16, 0, 0).toISOString(), payment_method: "cash", status: "posted", is_reversed: false },
+  ];
+  const parentProofs = [
+    { id: "prf-1", status: "pending", amount_ngn: 30000 },
+    { id: "prf-2", status: "approved", amount_ngn: 50000 },
+  ];
+
+  const summary = buildBursarCommandSummary({
+    feeRecords,
+    feePayments,
+    students,
+    classes,
+    guardians,
+    parentProofs,
+    yearFilter: "2026/2027",
+    termFilter: "First Term",
+    classFilter: "all",
+    now,
+  });
+
+  // Executive totals
+  assert.equal(summary.totals.expectedTotal, 165000);
+  assert.equal(summary.totals.collectedTotal, 70000);
+  assert.equal(summary.totals.outstandingTotal, 95000);
+  assert.equal(summary.totals.billedCount, 3);
+  assert.equal(summary.totals.paidCount, 1);
+  assert.equal(summary.totals.partPaidCount, 1);
+  assert.equal(summary.totals.unpaidCount, 1);
+  assert.equal(summary.totals.debtorCount, 2);
+  assert.equal(summary.totals.unbilledCount, 2, "Fatima (JSS 1) and Grace (SS 1) are active but unbilled for 2026/2027 First Term");
+  assert.equal(summary.totals.collectionRate, 42.4);
+
+  // Class breakdown sorted by highest outstanding balance first
+  assert.equal(summary.classBreakdown[0].className, "JSS 2");
+  assert.equal(summary.classBreakdown[0].outstandingTotal, 65000);
+  assert.equal(summary.classBreakdown[1].className, "JSS 1");
+  assert.equal(summary.classBreakdown[1].expectedTotal, 100000);
+  assert.equal(summary.classBreakdown[1].collectedTotal, 70000);
+  assert.equal(summary.classBreakdown[1].outstandingTotal, 30000);
+  assert.equal(summary.classBreakdown[1].unbilledCount, 1);
+  assert.equal(summary.classBreakdown[1].collectionRate, 70);
+
+  // Debtors sorted by highest balance owed, excluding paid-in-full Adaeze
+  assert.equal(summary.debtors.length, 2);
+  assert.equal(summary.debtors[0].studentName, "Tunde Balogun");
+  assert.equal(summary.debtors[0].balance, 65000);
+  assert.equal(summary.debtors[0].guardianName, "Mrs. Balogun");
+  assert.equal(summary.debtors[1].studentName, "Chinedu Eze");
+  assert.equal(summary.debtors[1].balance, 30000);
+  assert.equal(summary.debtors[1].statusLabel, "Part payment");
+  assert.equal(summary.debtors[1].guardianPhone, "+2348031112222");
+  assert.equal(summary.totalDebtorsBalance, 95000);
+
+  // Pending proofs count
+  assert.equal(summary.pendingProofsCount, 1);
+  assert.equal(summary.pendingProofsAmount, 30000);
+
+  // Today's cash-up excludes reversed payment & yesterday's payment
+  assert.equal(summary.todayCashUp.totalCollected, 70000);
+  assert.equal(summary.todayCashUp.receiptCount, 2);
+  assert.equal(summary.todayCashUp.byMethod.length, 2);
+  assert.equal(summary.todayCashUp.byMethod[0].methodKey, "bank_transfer");
+  assert.equal(summary.todayCashUp.byMethod[0].amount, 50000);
+  assert.equal(summary.todayCashUp.byMethod[1].methodKey, "cash");
+  assert.equal(summary.todayCashUp.byMethod[1].amount, 20000);
+
+  // Class filter scopes totals & debtors without erasing full classBreakdown
+  const jss1Only = buildBursarCommandSummary({
+    feeRecords,
+    feePayments,
+    students,
+    classes,
+    guardians,
+    yearFilter: "2026/2027",
+    termFilter: "First Term",
+    classFilter: "cls-jss1",
+    now,
+  });
+  assert.equal(jss1Only.scopedClasses.length, 1);
+  assert.equal(jss1Only.totals.outstandingTotal, 30000);
+  assert.equal(jss1Only.debtors.length, 1);
+  assert.equal(jss1Only.debtors[0].studentName, "Chinedu Eze");
+
+  // Search query matches guardian phone or name
+  const byGuardian = buildBursarCommandSummary({
+    feeRecords,
+    feePayments,
+    students,
+    classes,
+    guardians,
+    yearFilter: "2026/2027",
+    termFilter: "First Term",
+    searchQuery: "Balogun",
+    now,
+  });
+  assert.equal(byGuardian.debtors.length, 1);
+  assert.equal(byGuardian.debtors[0].studentId, "stu-4");
+
+  // Standalone daily cash-up safety with empty inputs
+  const emptyCashUp = buildDailyCashUpSummary({ feePayments: [], now });
+  assert.equal(emptyCashUp.totalCollected, 0);
+  assert.equal(emptyCashUp.receiptCount, 0);
+});
+
+test("Bursar Quick-Pay live calculator and sanitized Class Collection & Debtors CSV exports", () => {
+  // Quick-Pay balance preview & presets
+  const halfPay = computeQuickPayPreview({ due: 50000, alreadyPaid: 10000, payingNow: 20000 });
+  assert.equal(halfPay.currentBalance, 40000);
+  assert.equal(halfPay.projectedTotalPaid, 30000);
+  assert.equal(halfPay.projectedBalance, 20000);
+  assert.equal(halfPay.overpaymentAmount, 0);
+  assert.equal(halfPay.projectedStatus, "Part payment");
+  assert.deepEqual(halfPay.presets, { full: 40000, half: 20000, quarter: 10000 });
+
+  const fullPay = computeQuickPayPreview({ due: 50000, alreadyPaid: 10000, payingNow: 40000 });
+  assert.equal(fullPay.projectedBalance, 0);
+  assert.equal(fullPay.projectedStatus, "Paid in full");
+
+  const overPay = computeQuickPayPreview({ due: 50000, alreadyPaid: 10000, payingNow: 45000 });
+  assert.equal(overPay.projectedBalance, 0);
+  assert.equal(overPay.overpaymentAmount, 5000);
+  assert.equal(overPay.projectedStatus, "Paid in full");
+
+  // Class Collection CSV: UTF-8 BOM, TOTAL row, formula injection neutralization
+  const classCsv = buildClassCollectionCsv({
+    classBreakdown: [
+      {
+        className: "=CMD('calc')",
+        activeStudentCount: 12,
+        billedCount: 10,
+        unbilledCount: 2,
+        paidCount: 6,
+        partPaidCount: 2,
+        unpaidCount: 2,
+        debtorCount: 4,
+        expectedTotal: 500000,
+        collectedTotal: 350000,
+        outstandingTotal: 150000,
+        collectionRate: 70,
+      },
+    ],
+    totals: {
+      activeStudentCount: 12,
+      billedCount: 10,
+      unbilledCount: 2,
+      paidCount: 6,
+      partPaidCount: 2,
+      unpaidCount: 2,
+      debtorCount: 4,
+      expectedTotal: 500000,
+      collectedTotal: 350000,
+      outstandingTotal: 150000,
+      collectionRate: 70,
+    },
+    currencyCode: "NGN",
+  });
+  assert.ok(classCsv.startsWith("\uFEFF"), "Class CSV must include UTF-8 BOM for Excel");
+  assert.ok(classCsv.includes("Expected (NGN)"), "Class CSV must include currency headers");
+  assert.ok(classCsv.includes("\"'=CMD('calc')\""), "Class CSV must neutralize spreadsheet formula injection");
+  assert.ok(classCsv.includes('"TOTAL"'), "Class CSV must append a TOTAL summary row");
+
+  // Debtors CSV: UTF-8 BOM + formula injection neutralization on student/guardian/note
+  const debtorsCsv = buildDebtorsListCsv({
+    debtors: [
+      {
+        studentName: "@malicious",
+        studentCode: "SF/2026/009",
+        className: "JSS 1",
+        academicYear: "2026/2027",
+        term: "First Term",
+        statusLabel: "Unpaid",
+        due: 50000,
+        paid: 0,
+        balance: 50000,
+        guardianName: "+Guardian",
+        guardianPhone: "+2348011111111",
+        note: "-1+1",
+      },
+    ],
+    currencyCode: "NGN",
+  });
+  assert.ok(debtorsCsv.startsWith("\uFEFF"), "Debtors CSV must include UTF-8 BOM");
+  assert.ok(debtorsCsv.includes("\"'@malicious\""), "Debtors CSV must neutralize leading @");
+  assert.ok(debtorsCsv.includes("\"'+Guardian\""), "Debtors CSV must neutralize leading +");
+  assert.ok(debtorsCsv.includes("\"'-1+1\""), "Debtors CSV must neutralize leading -");
+});
+
+test("Bursar Command Centre & Quick Pay: portal.html, portal.js, finance-pdf-export.js, and CSS contracts", () => {
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const pdfExportJs = fs.readFileSync(path.resolve("src/finance-pdf-export.js"), "utf8");
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+
+  // DOM structure in portal.html
+  assert.ok(portalHtml.includes('id="bursarCommandSection"'));
+  assert.ok(portalHtml.includes('id="bursarSummaryStrip"'));
+  assert.ok(portalHtml.includes('id="bursarTodayCashUp"'));
+  assert.ok(portalHtml.includes('id="bursarTabClasses"'));
+  assert.ok(portalHtml.includes('id="bursarTabDebtors"'));
+  assert.ok(portalHtml.includes('id="bursarClassView"'));
+  assert.ok(portalHtml.includes('id="bursarDebtorsView"'));
+  assert.ok(portalHtml.includes('id="bursarExportPdfBtn"'));
+  assert.ok(portalHtml.includes('id="bursarExportClassCsvBtn"'));
+  assert.ok(portalHtml.includes('id="bursarExportDebtorsCsvBtn"'));
+  assert.ok(portalHtml.includes('id="feeFilterClass"'));
+  assert.ok(portalHtml.includes('value="debtors"'));
+  assert.ok(portalHtml.includes('id="openQuickPayBtn"'));
+  assert.ok(portalHtml.includes('id="quickPayBackdrop"'));
+  assert.ok(portalHtml.includes('id="quickPayForm"'));
+  assert.ok(portalHtml.includes('id="quickPayReceiptView"'));
+  assert.ok(portalHtml.includes('id="quickPayDownloadPdfBtn"'));
+  assert.ok(portalHtml.includes('id="quickPayPrintReceiptBtn"'));
+  assert.ok(portalHtml.includes('id="quickPayWhatsappBtn"'));
+
+  // Wiring in portal.js (zero schema migration: uses existing atomic RPC + existing tables for Realtime)
+  assert.ok(portalJs.includes("buildBursarCommandSummary"));
+  assert.ok(portalJs.includes("downloadClassCollectionAndDebtorsPdf"));
+  assert.ok(portalJs.includes("function renderBursarCommandCentre()"));
+  assert.ok(portalJs.includes("function openQuickPayModal("));
+  assert.ok(portalJs.includes("function ensureFeeRealtimeChannel()"));
+  assert.ok(portalJs.includes("table:'school_fee_records'"));
+  assert.ok(portalJs.includes("table:'school_fee_payments'"));
+  assert.ok(portalJs.includes("table:'school_fee_proofs'"));
+  assert.ok(portalJs.includes("teardownFeeRealtimeChannel()"));
+
+  // PDF exporter
+  assert.ok(pdfExportJs.includes("export function downloadClassCollectionAndDebtorsPdf("));
+  assert.ok(pdfExportJs.includes("1. Class-by-Class Fee Collection Breakdown"));
+  assert.ok(pdfExportJs.includes("2. Outstanding Debtors Register"));
+
+  // Styling & mobile responsiveness
+  assert.ok(css.includes(".sf-bursar-desk"));
+  assert.ok(css.includes(".sf-quickpay-modal"));
+  assert.ok(css.includes(".sf-qp-preview"));
+});
+
+test("64. Meetings E2E: strict hosting RBAC, same-school Student ID verification, saved invitations, and non-destructive leave/rejoin", async () => {
+  const { handleMeetingsRequest, __resetFallbackMeetingsForTests } = await import("../api/_lib/meetings.js");
+  const {
+    handleNotificationsRequest,
+    __resetFallbackNotificationsForTests,
+  } = await import("../api/_lib/notifications.js");
+
+  __resetFallbackMeetingsForTests();
+  __resetFallbackNotificationsForTests();
+
+  const makeFetchResponse = (status, data) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    async text() {
+      return typeof data === "string" ? data : JSON.stringify(data);
+    },
+    async json() {
+      return data;
+    },
+  });
+
+  const withEnvAndFetch = async (envOverrides, fetchImpl, fn) => {
+    const prevEnv = {};
+    for (const [k, v] of Object.entries(envOverrides)) {
+      prevEnv[k] = process.env[k];
+      process.env[k] = v;
+    }
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = fetchImpl;
+    try {
+      return await fn();
+    } finally {
+      globalThis.fetch = prevFetch;
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  };
+
+  const schoolA = "11111111-1111-4111-8111-111111111111";
+  const schoolB = "22222222-2222-4222-8222-222222222222";
+  const classA1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+  const studentA1Id = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
+  const studentA2Id = "cccccccc-cccc-4ccc-8ccc-ccccccccccc2";
+  const studentB1Id = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
+
+  const usersByToken = {
+    "tok-admin-a-1234567890": { id: "00000000-0000-4000-8000-000000000001", email: "admin@schoola.edu", name: "Principal Ada" },
+    "tok-teacher-a1-1234567890": { id: "00000000-0000-4000-8000-000000000002", email: "teacher1@schoola.edu", name: "Mr. Chidi Teacher" },
+    "tok-teacher-a2-1234567890": { id: "00000000-0000-4000-8000-000000000003", email: "teacher2@schoola.edu", name: "Ms. Zainab Teacher" },
+    "tok-parent-a1-1234567890": { id: "00000000-0000-4000-8000-000000000004", email: "parent1@schoola.edu", name: "Mr. Parent A1" },
+    "tok-student-a1-1234567890": { id: "00000000-0000-4000-8000-000000000005", email: "student1@schoola.edu", name: "Kemi Student A1" },
+    "tok-student-a2-1234567890": { id: "00000000-0000-4000-8000-000000000006", email: "student2@schoola.edu", name: "Tobi Student A2" },
+  };
+
+  const memberships = [
+    { user_id: "00000000-0000-4000-8000-000000000001", school_id: schoolA, role_key: "admin", status: "active" },
+    { user_id: "00000000-0000-4000-8000-000000000002", school_id: schoolA, role_key: "teacher", status: "active" },
+    { user_id: "00000000-0000-4000-8000-000000000003", school_id: schoolA, role_key: "teacher", status: "active" },
+  ];
+  const profiles = [
+    { id: "00000000-0000-4000-8000-000000000001", school_id: schoolA, role: "admin", full_name: "Principal Ada", email: "admin@schoola.edu" },
+    { id: "00000000-0000-4000-8000-000000000002", school_id: schoolA, role: "teacher", full_name: "Mr. Chidi Teacher", email: "teacher1@schoola.edu" },
+    { id: "00000000-0000-4000-8000-000000000003", school_id: schoolA, role: "teacher", full_name: "Ms. Zainab Teacher", email: "teacher2@schoola.edu" },
+  ];
+  const classes = [
+    { id: classA1, school_id: schoolA, name: "SS 1 Science", teacher_id: "00000000-0000-4000-8000-000000000002" },
+  ];
+  const students = [
+    { id: studentA1Id, school_id: schoolA, class_id: classA1, full_name: "Kemi Student A1", student_code: "STU-A-001", active: true },
+    { id: studentA2Id, school_id: schoolA, class_id: classA1, full_name: "Tobi Student A2", student_code: "STU-A-002", active: true },
+    { id: studentB1Id, school_id: schoolB, class_id: null, full_name: "Other School Student", student_code: "STU-B-999", active: true },
+  ];
+  const guardians = [
+    { guardian_user_id: "00000000-0000-4000-8000-000000000004", school_id: schoolA, student_id: studentA1Id },
+  ];
+  const studentLinks = [
+    { user_id: "00000000-0000-4000-8000-000000000005", school_id: schoolA, student_id: studentA1Id, status: "active" },
+    { user_id: "00000000-0000-4000-8000-000000000006", school_id: schoolA, student_id: studentA2Id, status: "active" },
+  ];
+
+  const dbMeetings = [];
+  const dbInvitations = [];
+  const dbNotifications = [];
+
+  const mockFetch = async (rawUrl, init = {}) => {
+    const u = new URL(String(rawUrl));
+    const method = (init.method || "GET").toUpperCase();
+    const authHeader = String(init.headers?.Authorization || init.headers?.authorization || "");
+    const bearer = authHeader.replace(/^Bearer\s+/i, "").trim();
+
+    if (u.pathname.endsWith("/auth/v1/user")) {
+      const user = usersByToken[bearer];
+      if (!user) return makeFetchResponse(401, { error: "invalid_token" });
+      return makeFetchResponse(200, { id: user.id, email: user.email, user_metadata: { full_name: user.name } });
+    }
+
+    if (u.pathname.includes("/rest/v1/rpc/schoolflow_dispatch_meeting_started_notifications")) {
+      return makeFetchResponse(404, { code: "PGRST202", message: "function not found" });
+    }
+
+    const eqVal = (key) => {
+      const raw = u.searchParams.get(key);
+      if (!raw || !raw.startsWith("eq.")) return null;
+      return raw.slice(3);
+    };
+    const ilikeVal = (key) => {
+      const raw = u.searchParams.get(key);
+      if (!raw || !raw.startsWith("ilike.")) return null;
+      return raw.slice(6).toLowerCase();
+    };
+
+    if (u.pathname.endsWith("/rest/v1/schools")) {
+      return makeFetchResponse(200, [{ id: eqVal("id") || schoolA, subscription_status: "active", plan_tier: "growth" }]);
+    }
+    if (u.pathname.endsWith("/rest/v1/school_memberships")) {
+      const uid = eqVal("user_id");
+      const sid = eqVal("school_id");
+      return makeFetchResponse(200, memberships.filter((m) => (!uid || m.user_id === uid) && (!sid || m.school_id === sid)));
+    }
+    if (u.pathname.endsWith("/rest/v1/profiles")) {
+      const id = eqVal("id");
+      const sid = eqVal("school_id");
+      return makeFetchResponse(200, profiles.filter((p) => (!id || p.id === id) && (!sid || p.school_id === sid)));
+    }
+    if (u.pathname.endsWith("/rest/v1/classes")) {
+      const id = eqVal("id");
+      const sid = eqVal("school_id");
+      const tid = eqVal("teacher_id");
+      return makeFetchResponse(200, classes.filter((c) => (!id || c.id === id) && (!sid || c.school_id === sid) && (!tid || c.teacher_id === tid)));
+    }
+    if (u.pathname.endsWith("/rest/v1/class_subject_assignments")) {
+      return makeFetchResponse(200, []);
+    }
+    if (u.pathname.endsWith("/rest/v1/students")) {
+      const id = eqVal("id");
+      const sid = eqVal("school_id");
+      const codeLower = ilikeVal("student_code");
+      const activeOnly = eqVal("active") === "true";
+      return makeFetchResponse(
+        200,
+        students.filter(
+          (s) =>
+            (!id || s.id === id) &&
+            (!sid || s.school_id === sid) &&
+            (!codeLower || String(s.student_code || "").toLowerCase() === codeLower) &&
+            (!activeOnly || s.active !== false)
+        )
+      );
+    }
+    if (u.pathname.endsWith("/rest/v1/student_guardians")) {
+      const sid = eqVal("school_id");
+      const guid = eqVal("guardian_user_id");
+      const stid = eqVal("student_id");
+      return makeFetchResponse(200, guardians.filter((g) => (!sid || g.school_id === sid) && (!guid || g.guardian_user_id === guid) && (!stid || g.student_id === stid)));
+    }
+    if (u.pathname.endsWith("/rest/v1/student_user_links")) {
+      const sid = eqVal("school_id");
+      const uid = eqVal("user_id");
+      const stid = eqVal("student_id");
+      return makeFetchResponse(200, studentLinks.filter((l) => (!sid || l.school_id === sid) && (!uid || l.user_id === uid) && (!stid || l.student_id === stid)));
+    }
+
+    if (u.pathname.endsWith("/rest/v1/school_meetings")) {
+      const sid = eqVal("school_id");
+      const id = eqVal("id");
+      if (method === "GET") {
+        return makeFetchResponse(200, dbMeetings.filter((m) => (!sid || m.school_id === sid) && (!id || m.id === id)));
+      }
+      if (method === "POST") {
+        const row = JSON.parse(init.body || "{}");
+        dbMeetings.unshift(row);
+        return makeFetchResponse(201, [row]);
+      }
+      if (method === "PATCH") {
+        const patch = JSON.parse(init.body || "{}");
+        const updated = [];
+        for (let i = 0; i < dbMeetings.length; i++) {
+          if (dbMeetings[i].id === id && (!sid || dbMeetings[i].school_id === sid)) {
+            dbMeetings[i] = { ...dbMeetings[i], ...patch };
+            updated.push(dbMeetings[i]);
+          }
+        }
+        return makeFetchResponse(200, updated);
+      }
+    }
+
+    if (u.pathname.endsWith("/rest/v1/school_meeting_invitations")) {
+      const sid = eqVal("school_id");
+      const mid = eqVal("meeting_id");
+      const ruid = eqVal("recipient_user_id");
+      const st = eqVal("status");
+      if (method === "GET") {
+        return makeFetchResponse(
+          200,
+          dbInvitations.filter(
+            (inv) =>
+              (!sid || inv.school_id === sid) &&
+              (!mid || inv.meeting_id === mid) &&
+              (!ruid || inv.recipient_user_id === ruid) &&
+              (!st || inv.status === st)
+          )
+        );
+      }
+      if (method === "POST") {
+        const rows = JSON.parse(init.body || "[]");
+        const arr = Array.isArray(rows) ? rows : [rows];
+        const saved = [];
+        for (const r of arr) {
+          const idx = dbInvitations.findIndex(
+            (x) => x.meeting_id === r.meeting_id && x.recipient_user_id === r.recipient_user_id
+          );
+          if (idx >= 0) {
+            dbInvitations[idx] = { ...dbInvitations[idx], ...r };
+            saved.push(dbInvitations[idx]);
+          } else {
+            dbInvitations.push(r);
+            saved.push(r);
+          }
+        }
+        return makeFetchResponse(201, saved);
+      }
+      if (method === "PATCH") {
+        const patch = JSON.parse(init.body || "{}");
+        for (let i = 0; i < dbInvitations.length; i++) {
+          if ((!mid || dbInvitations[i].meeting_id === mid) && (!sid || dbInvitations[i].school_id === sid)) {
+            dbInvitations[i] = { ...dbInvitations[i], ...patch };
+          }
+        }
+        return makeFetchResponse(200, []);
+      }
+    }
+
+    if (u.pathname.endsWith("/rest/v1/school_notifications")) {
+      const sid = eqVal("school_id");
+      const ruid = eqVal("recipient_user_id");
+      if (method === "GET") {
+        return makeFetchResponse(
+          200,
+          dbNotifications.filter((n) => (!sid || n.school_id === sid) && (!ruid || n.recipient_user_id === ruid) && !n.dismissed_at)
+        );
+      }
+      if (method === "POST") {
+        const rows = JSON.parse(init.body || "[]");
+        const arr = Array.isArray(rows) ? rows : [rows];
+        const inserted = [];
+        for (const r of arr) {
+          const dup = dbNotifications.some(
+            (e) =>
+              e.school_id === r.school_id &&
+              e.recipient_user_id === r.recipient_user_id &&
+              e.event_type === r.event_type &&
+              e.entity_id === r.entity_id
+          );
+          if (!dup) {
+            dbNotifications.push(r);
+            inserted.push(r);
+          }
+        }
+        return makeFetchResponse(201, inserted);
+      }
+    }
+
+    return makeFetchResponse(200, []);
+  };
+
+  await withEnvAndFetch(
+    {
+      VITE_SUPABASE_URL: "https://example.supabase.co",
+      VITE_SUPABASE_ANON_KEY: "anon-key-test",
+      SUPABASE_SERVICE_ROLE_KEY: "service-role-key-test",
+    },
+    mockFetch,
+    async () => {
+      async function apiCall(handler, { method = "GET", url = "/api/meetings", token, schoolId, portal, body }) {
+        const headers = {
+          authorization: `Bearer ${token}`,
+          "x-schoolflow-school-id": schoolId,
+        };
+        if (portal) headers["x-schoolflow-portal"] = portal;
+        const res = makeRes();
+        await handler(makeReq({ method, url, headers, body }), res);
+        return res.out;
+      }
+
+      // 1. Teacher verifies same-school student by Student ID (case-insensitive)
+      const verifiedOk = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+        body: { action: "verify_student", studentCode: "stu-a-001" },
+      });
+      assert.equal(verifiedOk.statusCode, 200);
+      assert.equal(verifiedOk.json.student.id, studentA1Id);
+      assert.equal(verifiedOk.json.student.studentCode, "STU-A-001");
+      assert.equal(verifiedOk.json.student.hasPortalAccount, true);
+
+      // 2. Teacher CANNOT verify/invite a student from another school or fake ID
+      const crossSchoolVerify = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+        body: { action: "verify_student", studentCode: "STU-B-999" },
+      });
+      assert.equal(crossSchoolVerify.statusCode, 404, "Cross-school student ID must be rejected");
+
+      const fakeInviteCreate = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+        body: {
+          action: "create",
+          title: "Unauthorized Cross-School Invite",
+          audienceType: "direct_student",
+          invitedStudents: ["STU-B-999"],
+          startNow: true,
+        },
+      });
+      assert.equal(fakeInviteCreate.statusCode, 404, "Creating a meeting with cross-school student ID must fail");
+
+      // 3. Parents CANNOT create, book, start, cancel, or invite to meetings
+      for (const action of ["create", "book_parent_appointment", "cancel_parent_appointment", "verify_student"]) {
+        const blocked = await apiCall(handleMeetingsRequest, {
+          method: "POST",
+          token: "tok-parent-a1-1234567890",
+          schoolId: schoolA,
+          body: { action, title: "Parent Host Attempt", audienceType: "direct_parent" },
+        });
+        assert.equal(blocked.statusCode, 403, `Parent must be blocked from action=${action}`);
+      }
+
+      // 4. Students CANNOT create, start, or verify other students
+      for (const action of ["create", "verify_student"]) {
+        const blocked = await apiCall(handleMeetingsRequest, {
+          method: "POST",
+          token: "tok-student-a1-1234567890",
+          schoolId: schoolA,
+          portal: "student",
+          body: { action, title: "Student Host Attempt", audienceType: "direct_student" },
+        });
+        assert.equal(blocked.statusCode, 403, `Student must be blocked from action=${action}`);
+      }
+
+      // 5. Teacher creates & starts a direct_student meeting for verified student STU-A-001
+      const studentMeetingRes = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+        body: {
+          action: "create",
+          title: "1-on-1 Physics Revision",
+          audienceType: "direct_student",
+          invitedStudents: ["STU-A-001"],
+          callMode: "video",
+          startNow: true,
+        },
+      });
+      assert.equal(studentMeetingRes.statusCode, 201);
+      assert.equal(studentMeetingRes.json.invitationsCount, 1);
+      assert.equal(studentMeetingRes.json.notifications.recipientsNotified, 1);
+      const meetingId = studentMeetingRes.json.meeting.id;
+
+      // Invited student receives notification & sees live meeting; uninvited student A2 does NOT
+      const st1Notifs = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-student-a1-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+      });
+      assert.equal(st1Notifs.json.notifications.length, 1);
+      assert.equal(st1Notifs.json.notifications[0].entity_id, meetingId);
+
+      const st2Notifs = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-student-a2-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+      });
+      assert.equal(st2Notifs.json.notifications.length, 0, "Uninvited student must not receive notification");
+
+      const st2Meetings = await apiCall(handleMeetingsRequest, {
+        token: "tok-student-a2-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+      });
+      assert.equal(st2Meetings.json.meetings.length, 0, "Uninvited student must not see direct_student meeting");
+
+      // 6. Leave & Rejoin Lifecycle: leaving keeps invitation active, meeting live, allows rejoin, ZERO duplicate alerts
+      const joinRes = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-student-a1-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+        body: { action: "join", id: meetingId },
+      });
+      assert.equal(joinRes.statusCode, 200);
+      assert.equal(joinRes.json.participation.hasJoined, true);
+      assert.equal(joinRes.json.participation.isInRoom, true);
+
+      const leaveRes = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-student-a1-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+        body: { action: "leave", id: meetingId },
+      });
+      assert.equal(leaveRes.statusCode, 200);
+      assert.equal(leaveRes.json.meeting.status, "live", "Participant leaving must NOT end the meeting");
+      assert.equal(leaveRes.json.participation.status, "active", "Participant leaving must NOT cancel invitation");
+      assert.equal(leaveRes.json.participation.canRejoin, true, "Participant must be able to rejoin while live");
+
+      const st1MeetingsAfterLeave = await apiCall(handleMeetingsRequest, {
+        token: "tok-student-a1-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+      });
+      assert.equal(st1MeetingsAfterLeave.json.meetings.length, 1);
+      assert.equal(st1MeetingsAfterLeave.json.meetings[0].can_rejoin, true);
+      assert.equal(st1MeetingsAfterLeave.json.meetings[0].my_invitation.status, "active");
+
+      const st1NotifsAfterLeave = await apiCall(handleNotificationsRequest, {
+        url: "/api/notifications",
+        token: "tok-student-a1-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+      });
+      assert.equal(st1NotifsAfterLeave.json.notifications.length, 1, "Leaving must NOT send repeat start notifications");
+
+      const rejoinRes = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-student-a1-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+        body: { action: "join", id: meetingId },
+      });
+      assert.equal(rejoinRes.statusCode, 200, "Student must be able to rejoin while meeting is still live");
+
+      // 7. Only host/admin ending marks meeting ended and stops further rejoins
+      const endRes = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+        body: { action: "end", id: meetingId },
+      });
+      assert.equal(endRes.statusCode, 200);
+      assert.equal(endRes.json.meeting.status, "ended");
+
+      const joinAfterEnd = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-student-a1-1234567890",
+        schoolId: schoolA,
+        portal: "student",
+        body: { action: "join", id: meetingId },
+      });
+      assert.equal(joinAfterEnd.statusCode, 409, "Joining after host ended meeting must be rejected");
+
+      // 8. Teacher can host with fellow teacher (staff_only), but NOT whole-school PTA
+      const staffColleagueRes = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+        body: {
+          action: "create",
+          title: "Science Dept Sync",
+          audienceType: "staff_only",
+          invitedStaffUserIds: ["00000000-0000-4000-8000-000000000003"],
+          startNow: true,
+        },
+      });
+      assert.equal(staffColleagueRes.statusCode, 201);
+
+      const teacherPtaBlocked = await apiCall(handleMeetingsRequest, {
+        method: "POST",
+        token: "tok-teacher-a1-1234567890",
+        schoolId: schoolA,
+        body: {
+          action: "create",
+          title: "Unauthorized PTA",
+          audienceType: "school_community",
+          startNow: false,
+        },
+      });
+      assert.equal(teacherPtaBlocked.statusCode, 403);
+    }
+  );
+});
+
+test("65. Persistent Floating Live-Meeting Alerts: visibility, UI-only dismiss, rejoin CTA, and immediate hide on end/cancel", async () => {
+  const { computeFloatingLiveMeetings } = await import("../src/notifications-center.js");
+
+  const liveMeeting = {
+    id: "m-live-1",
+    title: "Mathematics Revision",
+    host_name: "Mr. Chidi",
+    host_user_id: "u-teacher",
+    status: "live",
+    call_mode: "video",
+    started_at: new Date().toISOString(),
+    has_joined: false,
+    is_in_room: false,
+    can_rejoin: false,
+  };
+  const liveNotif = {
+    id: "n-1",
+    event_type: "meeting_started",
+    entity_id: "m-live-1",
+    is_read: false,
+    dismissed_at: null,
+    metadata: { meetingId: "m-live-1", meetingTitle: "Mathematics Revision", hostName: "Mr. Chidi" },
+  };
+
+  // Visible across all portal pages while live
+  const initial = computeFloatingLiveMeetings({
+    meetings: [liveMeeting],
+    notifications: [liveNotif],
+    currentUserId: "u-student",
+  });
+  assert.equal(initial.length, 1);
+  assert.equal(initial[0].canRejoin, false);
+
+  // Hidden while actively inside that exact meeting room
+  const inRoom = computeFloatingLiveMeetings({
+    meetings: [liveMeeting],
+    notifications: [liveNotif],
+    activeRoomMeetingId: "m-live-1",
+    currentUserId: "u-student",
+  });
+  assert.equal(inRoom.length, 0);
+
+  // After leaving while still live -> surfaces Rejoin Meeting CTA
+  const afterLeave = computeFloatingLiveMeetings({
+    meetings: [{ ...liveMeeting, has_joined: true, is_in_room: false, can_rejoin: true }],
+    notifications: [{ ...liveNotif, is_read: true }],
+    leftMeetingIds: new Set(["m-live-1"]),
+    currentUserId: "u-student",
+  });
+  assert.equal(afterLeave.length, 1);
+  assert.equal(afterLeave[0].canRejoin, true);
+
+  // UI-only dismissal hides floating banner without mutating meeting/invitation
+  const dismissed = computeFloatingLiveMeetings({
+    meetings: [{ ...liveMeeting, has_joined: true, is_in_room: false, can_rejoin: true }],
+    notifications: [liveNotif],
+    dismissedMeetingIds: new Set(["m-live-1"]),
+    currentUserId: "u-student",
+  });
+  assert.equal(dismissed.length, 0);
+
+  // Ended or cancelled meeting immediately disappears even if unread notification still exists
+  const afterEnd = computeFloatingLiveMeetings({
+    meetings: [{ ...liveMeeting, status: "ended" }],
+    notifications: [liveNotif],
+    currentUserId: "u-student",
+  });
+  assert.equal(afterEnd.length, 0);
+
+  const afterCancel = computeFloatingLiveMeetings({
+    meetings: [{ ...liveMeeting, status: "cancelled" }],
+    notifications: [liveNotif],
+    currentUserId: "u-student",
+  });
+  assert.equal(afterCancel.length, 0);
+});
+
+test("66. Meeting Invitations, Rejoin & Role Permissions: SQL migration, RLS & all-portal UI contracts", () => {
+  const migrationSql = fs.readFileSync(
+    path.resolve("supabase/migrations/20261226120000_meeting_invitations_rejoin_and_permissions.sql"),
+    "utf8"
+  );
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
+  const studentJs = fs.readFileSync(path.resolve("src/student.js"), "utf8");
+
+  // SQL migration & DB-layer permission enforcement
+  assert.ok(migrationSql.includes("CREATE TABLE IF NOT EXISTS public.school_meeting_invitations"));
+  assert.ok(migrationSql.includes("ENABLE ROW LEVEL SECURITY"));
+  assert.ok(migrationSql.includes("school_meetings_select_invited_recipient"));
+  assert.ok(migrationSql.includes("REVOKE ALL ON FUNCTION"));
+  assert.ok(migrationSql.includes("ALTER PUBLICATION supabase_realtime ADD TABLE public.school_meeting_invitations"));
+
+  // Staff/Teacher verified student ID invite UI & Rejoin
+  assert.ok(portalHtml.includes('id="meetingStudentCodeInput"'));
+  assert.ok(portalHtml.includes('id="meetingVerifyStudentBtn"'));
+  assert.ok(portalHtml.includes('value="direct_student"'));
+  assert.ok(portalJs.includes("action:'verify_student'"));
+  assert.ok(portalJs.includes("Rejoin Meeting"));
+  assert.ok(portalJs.includes("staffNotificationCenter.setLiveMeetings"));
+  assert.ok(portalJs.includes("staffNotificationCenter.markLeftLiveMeeting"));
+
+  // Parent portal strictly read-only invited access (zero create/book controls)
+  assert.ok(!parentHtml.includes('id="parentBookMeetingForm"'));
+  assert.ok(!parentJs.includes("book_parent_appointment"));
+  assert.ok(!parentJs.includes("cancel_parent_appointment"));
+  assert.ok(parentJs.includes("Rejoin Meeting"));
+  assert.ok(parentJs.includes("parentNotificationCenter.setLiveMeetings"));
+  assert.ok(parentJs.includes("parentNotificationCenter.markLeftLiveMeeting"));
+
+  // Student portal persistent floating alerts & non-destructive leave/rejoin
+  assert.ok(studentJs.includes("Rejoin Meeting"));
+  assert.ok(studentJs.includes("studentNotificationCenter.setLiveMeetings"));
+  assert.ok(studentJs.includes("studentNotificationCenter.markLeftLiveMeeting"));
+  assert.ok(studentJs.includes("postStudentMeetingParticipation"));
+});
+
+// ---------------------------------------------------------------------------
+// SchoolFlow Radio — Full E2E RBAC, Tenant Isolation, Two-Account WebRTC Audio
+// Transmission, Mic Lifecycle, PTT-Burst Fallback & SQL/Wiring Contracts
+// ---------------------------------------------------------------------------
+test("67. SchoolFlow Radio API: enforces staff-only access, tenant isolation, atomic floor locks, group RBAC, emergency broadcast, and configurable voice retention", async () => {
+  __resetFallbackRadioForTests();
+
+  const SCHOOL_A = "aaaa7001-1111-4111-8111-111111111111";
+  const SCHOOL_B = "bbbb7002-2222-4222-8222-222222222222";
+
+  const USERS = {
+    adminA: { id: "10000001-1111-4111-8111-111111111111", schoolId: SCHOOL_A, role: "admin", portal: "staff", fullName: "Dr. Amaka Obi" },
+    headA: { id: "10000002-1111-4111-8111-111111111111", schoolId: SCHOOL_A, role: "head_teacher", portal: "staff", fullName: "Mrs. Funke Ade" },
+    teacherA: { id: "10000003-1111-4111-8111-111111111111", schoolId: SCHOOL_A, role: "teacher", portal: "staff", fullName: "Mr. Chidi Eze" },
+    financeA: { id: "10000004-1111-4111-8111-111111111111", schoolId: SCHOOL_A, role: "finance", portal: "staff", fullName: "Ms. Zainab Musa" },
+    bursarA: { id: "10000005-1111-4111-8111-111111111111", schoolId: SCHOOL_A, role: "bursar", portal: "staff", fullName: "Mr. Tunde Balogun" },
+    securityA: { id: "10000006-1111-4111-8111-111111111111", schoolId: SCHOOL_A, role: "security", portal: "staff", fullName: "Sgt. Musa Bello" },
+    frontDeskA: { id: "10000007-1111-4111-8111-111111111111", schoolId: SCHOOL_A, role: "front_desk", portal: "staff", fullName: "Ms. Grace Okon" },
+    staffA: { id: "10000008-1111-4111-8111-111111111111", schoolId: SCHOOL_A, role: "staff", portal: "staff", fullName: "Mr. Samuel Danjuma" },
+    parentA: { id: "10000009-1111-4111-8111-111111111111", schoolId: SCHOOL_A, role: "parent", portal: "parent", fullName: "Parent User" },
+    studentA: { id: "10000010-1111-4111-8111-111111111111", schoolId: SCHOOL_A, role: "student", portal: "student", fullName: "Student User" },
+    adminB: { id: "20000001-2222-4222-8222-222222222222", schoolId: SCHOOL_B, role: "admin", portal: "staff", fullName: "School B Principal" },
+    teacherB: { id: "20000002-2222-4222-8222-222222222222", schoolId: SCHOOL_B, role: "teacher", portal: "staff", fullName: "School B Teacher" },
+  };
+
+  const staffBySchool = {
+    [SCHOOL_A]: Object.values(USERS).filter((u) => u.schoolId === SCHOOL_A && u.portal === "staff"),
+    [SCHOOL_B]: Object.values(USERS).filter((u) => u.schoolId === SCHOOL_B && u.portal === "staff"),
+  };
+
+  function makeRadioFetchForUser(u) {
+    return async (url) => {
+      const s = String(url);
+      if (s.includes("/auth/v1/user")) {
+        return jsonResponse({ id: u.id, email: `${u.role}@school.test`, user_metadata: { full_name: u.fullName } });
+      }
+      if (s.includes("/rest/v1/profiles?")) {
+        if (s.includes(`id=eq.${u.id}`)) {
+          if (u.portal === "staff") {
+            return jsonResponse([{ id: u.id, school_id: u.schoolId, role: u.role, full_name: u.fullName }]);
+          }
+          return jsonResponse([]);
+        }
+        if (s.includes(`school_id=eq.${SCHOOL_A}`)) {
+          return jsonResponse(staffBySchool[SCHOOL_A].map((x) => ({ id: x.id, school_id: x.schoolId, role: x.role, full_name: x.fullName })));
+        }
+        if (s.includes(`school_id=eq.${SCHOOL_B}`)) {
+          return jsonResponse(staffBySchool[SCHOOL_B].map((x) => ({ id: x.id, school_id: x.schoolId, role: x.role, full_name: x.fullName })));
+        }
+        return jsonResponse([]);
+      }
+      if (s.includes("/rest/v1/school_memberships?")) {
+        if (u.portal === "staff") {
+          return jsonResponse([{ school_id: u.schoolId, role_key: u.role, status: "active" }]);
+        }
+        return jsonResponse([]);
+      }
+      if (s.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+        if (u.portal === "staff") {
+          return jsonResponse([{ school_id: u.schoolId, school_role: u.role }]);
+        }
+        return jsonResponse([]);
+      }
+      if (s.includes("/rest/v1/rpc/schoolflow_my_school_id")) return jsonResponse(u.schoolId);
+      if (s.includes("/rest/v1/rpc/schoolflow_my_role")) return jsonResponse(u.role);
+      if (s.includes("/rest/v1/student_guardians?")) {
+        return jsonResponse(u.portal === "parent" ? [{ school_id: u.schoolId, student_id: "33333333-3333-4333-8333-333333333333" }] : []);
+      }
+      if (s.includes("/rest/v1/student_accounts?")) {
+        return jsonResponse(u.portal === "student" ? [{ school_id: u.schoolId, student_id: "44444444-4444-4444-8444-444444444444" }] : []);
+      }
+      // Return PGRST205 for radio tables so server executes full fallback store (mirroring exact RBAC & locks)
+      return jsonResponse({ code: "PGRST205", message: "Could not find the table in schema cache" }, 404);
+    };
+  }
+
+  async function callRadio(u, { method = "GET", url = "/api/radio?view=bootstrap", body, token = "valid-bearer-token-1234567890" } = {}) {
+    return withMockFetch(makeRadioFetchForUser(u), async () => {
+      const res = makeRes();
+      await handleRadioRequest(
+        makeReq({
+          method,
+          url,
+          token,
+          headers: { "x-schoolflow-school-id": u.schoolId },
+          body,
+        }),
+        res
+      );
+      return res.out;
+    });
+  }
+
+  // 1. Unauthenticated -> 401
+  const unauth = await callRadio(USERS.adminA, { token: "" });
+  assert.equal(unauth.statusCode, 401);
+
+  // 2. Parent & Student strictly excluded (403)
+  const parentBoot = await callRadio(USERS.parentA);
+  assert.equal(parentBoot.statusCode, 403);
+  const studentBoot = await callRadio(USERS.studentA);
+  assert.equal(studentBoot.statusCode, 403);
+
+  // 3. All 8 active staff roles gain Radio access in their school ($0 STUN default, TURN disabled)
+  for (const key of ["adminA", "headA", "teacherA", "financeA", "bursarA", "securityA", "frontDeskA", "staffA"]) {
+    const boot = await callRadio(USERS[key]);
+    assert.equal(boot.statusCode, 200, `Expected 200 for role ${USERS[key].role}`);
+    assert.equal(boot.json.me.role, USERS[key].role);
+    assert.equal(boot.json.settings.voice_retention_days, 30);
+    assert.equal(boot.json.staff.length, 8);
+    assert.ok(boot.json.channels.some((c) => c.channel_type === "broadcast"));
+  }
+
+  const iceRes = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "ice_servers" },
+  });
+  assert.equal(iceRes.statusCode, 200);
+  assert.equal(iceRes.json.turnEnabled, false);
+  assert.ok(iceRes.json.iceServers.length >= 1);
+
+  // 4. Stage 1 Private Radio + Atomic Floor Lock + Busy Rejection + DND Rejection
+  const privOpen = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "open_private", targetUserId: USERS.securityA.id },
+  });
+  assert.equal(privOpen.statusCode, 200);
+  const privChannelId = privOpen.json.channel.id;
+
+  // Deterministic re-open returns the exact same channel
+  const privReopen = await callRadio(USERS.securityA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "open_private", targetUserId: USERS.teacherA.id },
+  });
+  assert.equal(privReopen.statusCode, 200);
+  assert.equal(privReopen.json.channel.id, privChannelId);
+
+  // Teacher acquires floor -> 200; Security simultaneously tries -> 409 CHANNEL_BUSY
+  const lockA = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: privChannelId, transportMode: "webrtc" },
+  });
+  assert.equal(lockA.statusCode, 200);
+  assert.equal(lockA.json.acquired, true);
+
+  const lockContend = await callRadio(USERS.securityA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: privChannelId, transportMode: "webrtc" },
+  });
+  assert.equal(lockContend.statusCode, 409);
+  assert.equal(lockContend.json.code, "CHANNEL_BUSY");
+
+  // Teacher releases floor -> 200
+  const releaseA = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "release_floor", channelId: privChannelId, transmissionId: lockA.json.lock.transmission_id },
+  });
+  assert.equal(releaseA.statusCode, 200);
+
+  // Security sets Unavailable (DND) -> Private Radio PTT blocked cleanly with RECIPIENT_UNAVAILABLE
+  const setDnd = await callRadio(USERS.securityA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "set_presence", availability: "unavailable" },
+  });
+  assert.equal(setDnd.statusCode, 200);
+
+  const dndBlocked = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: privChannelId },
+  });
+  assert.equal(dndBlocked.statusCode, 409);
+  assert.equal(dndBlocked.json.code, "RECIPIENT_UNAVAILABLE");
+
+  // 5. Stage 2 Group Creation RBAC: Admin/Head create department; Teacher creates colleague ONLY (never department/broadcast/emergency); Security blocked
+  const deptGroup = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: {
+      action: "create_group",
+      name: "Campus Security & Gate",
+      channelCategory: "department",
+      memberUserIds: [USERS.securityA.id, USERS.frontDeskA.id],
+    },
+  });
+  assert.equal(deptGroup.statusCode, 201);
+  assert.equal(deptGroup.json.channel.channel_category, "department");
+
+  const teacherDeptBlocked = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_group", name: "Unauthorized Dept", channelCategory: "department", memberUserIds: [USERS.headA.id] },
+  });
+  assert.equal(teacherDeptBlocked.statusCode, 403);
+
+  const teacherEscalationBlocked = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_group", name: "Self-Escalated", channelCategory: "colleague", canBroadcast: true, emergencyOverrideDnd: true },
+  });
+  assert.equal(teacherEscalationBlocked.statusCode, 403);
+
+  const securityGroupBlocked = await callRadio(USERS.securityA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_group", name: "Gate Group", channelCategory: "colleague" },
+  });
+  assert.equal(securityGroupBlocked.statusCode, 403);
+
+  const colleagueGroup = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_group", name: "Science Teachers", channelCategory: "colleague", memberUserIds: [USERS.bursarA.id] },
+  });
+  assert.equal(colleagueGroup.statusCode, 201);
+  assert.equal(colleagueGroup.json.channel.channel_category, "colleague");
+
+  // 6. Stage 3 School-Wide Broadcast + Emergency DND Override
+  const adminBoot = await callRadio(USERS.adminA);
+  const broadcastCh = adminBoot.json.channels.find((c) => c.channel_type === "broadcast");
+  assert.ok(broadcastCh);
+
+  const teacherBroadcastBlocked = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: broadcastCh.id, isEmergency: true },
+  });
+  assert.equal(teacherBroadcastBlocked.statusCode, 403);
+
+  const adminEmergencyBroadcast = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: broadcastCh.id, isEmergency: true, transportMode: "ptt_burst" },
+  });
+  assert.equal(adminEmergencyBroadcast.statusCode, 200);
+  assert.equal(adminEmergencyBroadcast.json.lock.is_emergency, true);
+  await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "release_floor", channelId: broadcastCh.id, transmissionId: adminEmergencyBroadcast.json.lock.transmission_id },
+  });
+
+  // 7. Strict Cross-School Tenant Isolation (403 or 404 anti-enumeration)
+  const crossPriv = await callRadio(USERS.adminB, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "open_private", targetUserId: USERS.teacherA.id },
+  });
+  assert.ok([403, 404].includes(crossPriv.statusCode));
+
+  const crossFloor = await callRadio(USERS.adminB, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: privChannelId },
+  });
+  assert.ok([403, 404].includes(crossFloor.statusCode));
+
+  const crossMsgs = await callRadio(USERS.adminB, {
+    method: "GET",
+    url: `/api/radio?view=messages&channelId=${privChannelId}`,
+  });
+  assert.ok([403, 404].includes(crossMsgs.statusCode));
+
+  // 8. Stage 4 Voice Messages + Upload Validation + Retention Policy + Playback Authorization
+  const teacherRetentionBlocked = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "update_settings", voiceRetentionDays: 14 },
+  });
+  assert.equal(teacherRetentionBlocked.statusCode, 403);
+
+  const badRetention = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "update_settings", voiceRetentionDays: 999 },
+  });
+  assert.equal(badRetention.statusCode, 400);
+
+  const okRetention = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "update_settings", voiceRetentionDays: 14 },
+  });
+  assert.equal(okRetention.statusCode, 200);
+  assert.equal(okRetention.json.settings.voice_retention_days, 14);
+
+  const badMimeIntent = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: privChannelId, mimeType: "application/pdf", fileSizeBytes: 2048, durationMs: 3000 },
+  });
+  assert.equal(badMimeIntent.statusCode, 400);
+
+  const tooBigIntent = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: privChannelId, mimeType: "audio/webm", fileSizeBytes: 9 * 1024 * 1024, durationMs: 3000 },
+  });
+  assert.equal(tooBigIntent.statusCode, 400);
+
+  const validIntent = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: privChannelId, mimeType: "audio/webm", fileSizeBytes: 1200, durationMs: 4200, messageKind: "voice_note" },
+  });
+  assert.equal(validIntent.statusCode, 200);
+  assert.ok(validIntent.json.intent.storagePath.startsWith(`${SCHOOL_A}/${privChannelId}/`));
+
+  const sampleB64 = Buffer.from("RIFF-TEST-OPUS-AUDIO-PAYLOAD").toString("base64");
+  const finalized = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: {
+      action: "finalize_voice_message",
+      intentId: validIntent.json.intent.id,
+      durationMs: 4200,
+      fileSizeBytes: 1200,
+      audioBase64: sampleB64,
+    },
+  });
+  assert.equal(finalized.statusCode, 201);
+  const msgId = finalized.json.message.id;
+  // Verify 14-day retention expiration window was applied
+  const expDiffDays = Math.round((Date.parse(finalized.json.message.expires_at) - Date.now()) / 86400000);
+  assert.ok(expDiffDays >= 13 && expDiffDays <= 15);
+
+  // Authorized recipient (Security) gets signed playback URL; non-member (Front Desk) and School B Admin get 403
+  const secPlay = await callRadio(USERS.securityA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "playback_url", messageId: msgId },
+  });
+  assert.equal(secPlay.statusCode, 200);
+  assert.ok(secPlay.json.playbackUrl.startsWith("data:audio/webm;base64,"));
+
+  const nonMemberPlay = await callRadio(USERS.frontDeskA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "playback_url", messageId: msgId },
+  });
+  assert.ok([403, 404].includes(nonMemberPlay.statusCode));
+
+  const crossPlay = await callRadio(USERS.adminB, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "playback_url", messageId: msgId },
+  });
+  assert.ok([403, 404].includes(crossPlay.statusCode));
+
+  // Mark listened & delete by sender
+  const listened = await callRadio(USERS.securityA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "mark_listened", messageId: msgId },
+  });
+  assert.equal(listened.statusCode, 200);
+
+  const delOk = await callRadio(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "delete_voice_message", messageId: msgId },
+  });
+  assert.equal(delOk.statusCode, 200);
+});
+
+test("68. SchoolFlow Radio Engine: verifies real two-account WebRTC audio transmission, strict PTT mic activation/release, zero default recording, and Emergency PTT-Burst DND override", async () => {
+  __resetFallbackRadioForTests();
+
+  const SCHOOL_ID = "cccc8001-1111-4111-8111-111111111111";
+  const USER_A = { id: "30000001-1111-4111-8111-111111111111", schoolId: SCHOOL_ID, role: "admin", portal: "staff", fullName: "Principal Amina" };
+  const USER_B = { id: "30000002-1111-4111-8111-111111111111", schoolId: SCHOOL_ID, role: "security", portal: "staff", fullName: "Gate Officer Bala" };
+  const ALL_STAFF = [USER_A, USER_B];
+
+  // Shared in-memory Realtime signaling bus mirroring Supabase Realtime channels
+  const topicSubscribers = new Map(); // topic -> Set<{ userId, handlers, presence }>
+  function createMockRealtimeDb(currentUserId) {
+    return {
+      channel(topic) {
+        const sub = {
+          topic,
+          userId: currentUserId,
+          broadcastHandlers: new Map(),
+          presenceHandlers: [],
+          presencePayload: null,
+        };
+        const api = {
+          on(type, filter, cb) {
+            if (type === "broadcast") {
+              sub.broadcastHandlers.set(filter.event, cb);
+            } else if (type === "presence") {
+              sub.presenceHandlers.push(cb);
+            }
+            return api;
+          },
+          subscribe(cb) {
+            if (!topicSubscribers.has(topic)) topicSubscribers.set(topic, new Set());
+            topicSubscribers.get(topic).add(sub);
+            setTimeout(() => cb?.("SUBSCRIBED"), 0);
+            return api;
+          },
+          track(payload) {
+            sub.presencePayload = payload;
+            const set = topicSubscribers.get(topic) || new Set();
+            for (const s of set) {
+              s.presenceHandlers.forEach((fn) => fn());
+            }
+            return Promise.resolve("ok");
+          },
+          presenceState() {
+            const state = {};
+            const set = topicSubscribers.get(topic) || new Set();
+            for (const s of set) {
+              if (s.presencePayload) state[s.userId] = [s.presencePayload];
+            }
+            return state;
+          },
+          send({ type, event, payload }) {
+            if (type === "broadcast") {
+              const set = topicSubscribers.get(topic) || new Set();
+              for (const s of set) {
+                if (s.userId === currentUserId) continue;
+                const fn = s.broadcastHandlers.get(event);
+                if (fn) fn({ payload });
+              }
+            }
+            return Promise.resolve("ok");
+          },
+        };
+        api.__sub = sub;
+        return api;
+      },
+      removeChannel(ch) {
+        const set = topicSubscribers.get(ch?.__sub?.topic);
+        if (set) set.delete(ch.__sub);
+      },
+    };
+  }
+
+  // Wire each engine's apiFetch directly into the REAL handleRadioRequest server API
+  function makeServerApiFetch(u) {
+    return async (url, { method = "GET", body } = {}) => {
+      const mockSupaFetch = async (supaUrl) => {
+        const s = String(supaUrl);
+        if (s.includes("/auth/v1/user")) {
+          return jsonResponse({ id: u.id, email: `${u.role}@school.test`, user_metadata: { full_name: u.fullName } });
+        }
+        if (s.includes("/rest/v1/profiles?")) {
+          if (s.includes(`id=eq.${u.id}`)) {
+            return jsonResponse([{ id: u.id, school_id: u.schoolId, role: u.role, full_name: u.fullName }]);
+          }
+          return jsonResponse(ALL_STAFF.map((x) => ({ id: x.id, school_id: x.schoolId, role: x.role, full_name: x.fullName })));
+        }
+        if (s.includes("/rest/v1/school_memberships?")) {
+          return jsonResponse([{ school_id: u.schoolId, role_key: u.role, status: "active" }]);
+        }
+        if (s.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+          return jsonResponse([{ school_id: u.schoolId, school_role: u.role }]);
+        }
+        return jsonResponse({ code: "PGRST205", message: "Could not find the table in schema cache" }, 404);
+      };
+
+      const parsedBody = typeof body === "string" ? JSON.parse(body) : body;
+      const out = await withMockFetch(mockSupaFetch, async () => {
+        const res = makeRes();
+        await handleRadioRequest(
+          makeReq({
+            method,
+            url,
+            token: "valid-bearer-token-1234567890",
+            headers: { "x-schoolflow-school-id": u.schoolId },
+            body: parsedBody,
+          }),
+          res
+        );
+        return res.out;
+      });
+      return new Response(JSON.stringify(out.json || {}), {
+        status: out.statusCode || 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+  }
+
+  // Deterministic Mock RTCPeerConnection that pairs SDP offer/answer/ICE and delivers the real audio track to ontrack
+  const createdTracksA = [];
+  let micCallsA = 0;
+  let micCallsB = 0;
+
+  function makeMockMicStream(bucket) {
+    const track = {
+      kind: "audio",
+      readyState: "live",
+      stopped: false,
+      stop() {
+        this.readyState = "ended";
+        this.stopped = true;
+      },
+    };
+    bucket.push(track);
+    return {
+      getTracks: () => [track],
+      getAudioTracks: () => [track],
+    };
+  }
+
+  let iceCandidatesExchanged = 0;
+  let remoteTracksReceivedByB = 0;
+
+  class MockRTCPeerConnection {
+    constructor(config) {
+      this.config = config;
+      this.connectionState = "new";
+      this.iceConnectionState = "new";
+      this.localTracks = [];
+      this.onicecandidate = null;
+      this.ontrack = null;
+      this.onconnectionstatechange = null;
+      this.oniceconnectionstatechange = null;
+    }
+    addTrack(track, stream) {
+      this.localTracks.push({ track, stream });
+    }
+    async createOffer() {
+      return { type: "offer", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n" };
+    }
+    async createAnswer() {
+      return { type: "answer", sdp: "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n" };
+    }
+    async setLocalDescription(desc) {
+      this.localDescription = desc;
+      setTimeout(() => {
+        this.onicecandidate?.({ candidate: { candidate: "candidate:1 1 UDP 2122252543 127.0.0.1 54321 typ host", sdpMid: "0", sdpMLineIndex: 0 } });
+      }, 5);
+    }
+    async setRemoteDescription(desc) {
+      this.remoteDescription = desc;
+      this.connectionState = "connected";
+      this.iceConnectionState = "connected";
+      this.onconnectionstatechange?.();
+      this.oniceconnectionstatechange?.();
+      if (desc.type === "offer") {
+        // Receiver gets the live remote audio stream from sender
+        const remoteStream = { id: "remote-stream-a", getTracks: () => [{ kind: "audio", readyState: "live" }] };
+        remoteTracksReceivedByB += 1;
+        this.ontrack?.({ streams: [remoteStream], track: remoteStream.getTracks()[0] });
+      }
+    }
+    async addIceCandidate() {
+      iceCandidatesExchanged += 1;
+    }
+    close() {
+      this.connectionState = "closed";
+    }
+  }
+
+  // Deterministic Mock MediaRecorder for Stage 3 / Stage 4 PTT Burst Relay verification
+  class MockMediaRecorder {
+    constructor(_stream, opts) {
+      this.mimeType = opts?.mimeType || "audio/webm";
+      this.state = "inactive";
+      this.ondataavailable = null;
+      this.onstop = null;
+    }
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      const fakeBlob = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42])], { type: this.mimeType });
+      this.ondataavailable?.({ data: fakeBlob });
+      this.onstop?.();
+    }
+  }
+
+  const incomingAlertsB = [];
+  const voiceEventsB = [];
+
+  const engineA = createRadioEngine({
+    db: createMockRealtimeDb(USER_A.id),
+    getSchoolId: () => SCHOOL_ID,
+    getUserId: () => USER_A.id,
+    getAccessToken: async () => "jwt-a",
+    apiFetch: makeServerApiFetch(USER_A),
+    rtcpcFactory: (cfg) => new MockRTCPeerConnection(cfg),
+    getUserMediaFn: async () => {
+      micCallsA += 1;
+      return makeMockMicStream(createdTracksA);
+    },
+    mediaRecorderFactory: (s, o) => new MockMediaRecorder(s, o),
+  });
+
+  const engineB = createRadioEngine({
+    db: createMockRealtimeDb(USER_B.id),
+    getSchoolId: () => SCHOOL_ID,
+    getUserId: () => USER_B.id,
+    getAccessToken: async () => "jwt-b",
+    apiFetch: makeServerApiFetch(USER_B),
+    rtcpcFactory: (cfg) => new MockRTCPeerConnection(cfg),
+    getUserMediaFn: async () => {
+      micCallsB += 1;
+      return makeMockMicStream([]);
+    },
+    mediaRecorderFactory: (s, o) => new MockMediaRecorder(s, o),
+    onIncomingBroadcast: (payload) => incomingAlertsB.push(payload),
+    onVoiceMessageReceived: (payload) => voiceEventsB.push(payload),
+  });
+
+  try {
+    await engineA.start();
+    await engineB.start();
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Microphone MUST NOT be activated before intentional PTT
+    assert.equal(micCallsA, 0);
+    assert.equal(micCallsB, 0);
+    assert.equal(engineA.getSnapshot().hasLiveMicStream, false);
+
+    // Account A opens Private Radio with Account B, and both select the channel
+    const privResp = await engineA.openPrivateChannel(USER_B.id);
+    const privId = privResp.channelId;
+    assert.ok(privId);
+    await engineB.refreshBootstrap();
+    await engineB.selectChannel(privId);
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Mark both online in presence map
+    engineA.__testSetOnlineUsers([USER_A.id, USER_B.id]);
+    engineB.__testSetOnlineUsers([USER_A.id, USER_B.id]);
+
+    // Account A presses & holds PTT -> acquires floor -> activates mic -> WebRTC offer/answer/ICE -> Account B receives live audio track!
+    const txStart = await engineA.startTransmission(privId);
+    assert.equal(txStart.ok, true);
+    assert.equal(txStart.transportMode, "webrtc");
+    assert.equal(micCallsA, 1, "Microphone must activate exactly once when PTT begins");
+    assert.equal(engineA.getSnapshot().hasLiveMicStream, true);
+
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(remoteTracksReceivedByB >= 1, "Account B must receive Account A's live WebRTC audio track");
+    assert.ok(iceCandidatesExchanged >= 1, "ICE candidates must exchange between Account A and Account B");
+    assert.equal(engineB.getSnapshot().receivingFrom?.userId, USER_A.id);
+
+    // Account A releases PTT -> mic track stops IMMEDIATELY, server floor lock releases, and ZERO voice recording is saved!
+    await engineA.stopTransmission();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(createdTracksA[0].stopped, true, "Mic MediaStreamTrack must be stopped immediately on PTT release");
+    assert.equal(engineA.getSnapshot().hasLiveMicStream, false);
+    assert.equal(engineA.getSnapshot().transmitting, false);
+    assert.equal(engineB.getSnapshot().receivingFrom, null);
+
+    const msgsAfterLiveCall = await engineA.loadMessages(privId);
+    assert.equal(msgsAfterLiveCall.length, 0, "Live WebRTC push-to-talk must NEVER be recorded by default");
+
+    // Emergency Broadcast DND Override via $0 Instant PTT Burst Relay:
+    // Account B sets Unavailable (DND); Account A sends Emergency School-Wide Broadcast -> overrides DND & delivers clip!
+    await engineB.setAvailability("unavailable");
+    const broadcastCh = engineA.getSnapshot().channels.find((c) => c.channel_type === "broadcast");
+    assert.ok(broadcastCh);
+
+    // Verify pure transport & DND policy helpers too
+    assert.equal(selectRecommendedRadioTransport({ channelType: "broadcast", onlineListenerCount: 40 }), "ptt_burst");
+    assert.equal(selectRecommendedRadioTransport({ channelType: "group", onlineListenerCount: 4, webrtcFailed: true }), "ptt_burst");
+    assert.equal(selectRecommendedRadioTransport({ channelType: "private", onlineListenerCount: 1, webrtcFailed: false }), "webrtc");
+    const emergDel = shouldDeliverRadioAudioAlert({ channelType: "broadcast", isEmergency: true, recipientAvailability: "unavailable" });
+    assert.equal(emergDel.deliver, true);
+    assert.equal(emergDel.overrideDnd, true);
+    const privDndDel = shouldDeliverRadioAudioAlert({ channelType: "private", isEmergency: false, recipientAvailability: "unavailable" });
+    assert.equal(privDndDel.deliver, false);
+    assert.equal(privDndDel.overrideDnd, false);
+
+    const bcastTx = await engineA.startTransmission(broadcastCh.id, { isEmergency: true });
+    assert.equal(bcastTx.ok, true);
+    assert.equal(bcastTx.transportMode, "ptt_burst");
+    await new Promise((r) => setTimeout(r, 380));
+    await engineA.stopTransmission();
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Verify Account B received the emergency override alert AND clip-ready notification despite Unavailable (DND)
+    assert.ok(incomingAlertsB.some((a) => a.isEmergency && a.overrideDnd === true));
+    assert.ok(voiceEventsB.some((v) => v.isEmergency && v.messageKind === "broadcast_clip"));
+  } finally {
+    engineA.stop();
+    engineB.stop();
+  }
+});
+
+test("69. SchoolFlow Radio: SQL migrations, private Storage RLS, Vercel 12-function limit, and staff-only portal wiring contracts", () => {
+  const migFoundation = fs.readFileSync(
+    path.resolve("supabase/migrations/20261227100000_schoolflow_radio_foundation.sql"),
+    "utf8"
+  );
+  const migStorage = fs.readFileSync(
+    path.resolve("supabase/migrations/20261227100500_schoolflow_radio_voice_storage.sql"),
+    "utf8"
+  );
+
+  // Foundation migration security contracts
+  assert.ok(migFoundation.includes("CREATE TABLE IF NOT EXISTS public.school_radio_settings"));
+  assert.ok(migFoundation.includes("CREATE TABLE IF NOT EXISTS public.radio_channels"));
+  assert.ok(migFoundation.includes("CREATE TABLE IF NOT EXISTS public.radio_channel_locks"));
+  assert.ok(migFoundation.includes("CREATE TABLE IF NOT EXISTS public.staff_radio_presence"));
+  assert.ok(migFoundation.includes("FOR UPDATE"));
+  assert.ok(migFoundation.includes("ENABLE ROW LEVEL SECURITY"));
+  assert.ok(migFoundation.includes("REVOKE ALL ON FUNCTION"));
+  assert.ok(migFoundation.includes("realtime.messages"));
+  assert.ok(migFoundation.includes("bursar") && migFoundation.includes("security") && migFoundation.includes("front_desk"));
+
+  // Private Storage & upload-intent contracts
+  assert.ok(migStorage.includes("schoolflow-radio-audio"));
+  assert.match(migStorage, /false,\s*5242880/);
+  assert.ok(migStorage.includes("CREATE TABLE IF NOT EXISTS public.radio_upload_intents"));
+  assert.ok(migStorage.includes("CREATE TABLE IF NOT EXISTS public.radio_voice_messages"));
+  assert.ok(migStorage.includes("schoolflow_radio_storage_insert_authorized"));
+  assert.ok(migStorage.includes("schoolflow_radio_upload_intent_authorized"));
+
+  // Vercel 12-function Hobby cap check (count all api/**/*.js excluding api/_lib/**)
+  function countApiFunctions(dir) {
+    let count = 0;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "_lib") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) count += countApiFunctions(full);
+      else if (entry.isFile() && entry.name.endsWith(".js")) count += 1;
+    }
+    return count;
+  }
+  const apiCount = countApiFunctions(path.resolve("api"));
+  assert.ok(apiCount <= 12, `Vercel Hobby limit exceeded: ${apiCount} serverless functions in api/`);
+
+  // Routing & Staff-only portal wiring (parents & students excluded!)
+  const vercelJson = fs.readFileSync(path.resolve("vercel.json"), "utf8");
+  const roadmapJs = fs.readFileSync(path.resolve("api/roadmap.js"), "utf8");
+  const serverMjs = fs.readFileSync(path.resolve("server.mjs"), "utf8");
+  assert.ok(vercelJson.includes('"/api/radio"'));
+  assert.ok(roadmapJs.includes('route === "radio"'));
+  assert.ok(serverMjs.includes('reqUrl.pathname === "/api/radio"'));
+
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  const studentHtml = fs.readFileSync(path.resolve("student.html"), "utf8");
+
+  assert.ok(portalHtml.includes('id="schoolflowRadioMount"'));
+  assert.ok(portalHtml.includes('id="topRadioBtn"'));
+  assert.ok(portalHtml.includes('id="staffRadioEmergencyHost"'));
+  assert.ok(portalHtml.includes('data-tab="radio"'));
+  assert.ok(portalJs.includes("mountSchoolFlowRadio("));
+  assert.ok(portalJs.includes("staffRadioController.start()"));
+  assert.ok(portalJs.includes("staffRadioController.stop()"));
+  assert.equal(RADIO_STAFF_ROLES.includes("parent"), false);
+  assert.equal(RADIO_STAFF_ROLES.includes("student"), false);
+  assert.ok(!parentHtml.includes("schoolflowRadioMount"));
+  assert.ok(!studentHtml.includes("schoolflowRadioMount"));
+});
+
+
+
 

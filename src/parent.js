@@ -838,77 +838,22 @@ document.querySelectorAll('[data-parent-quick-day]').forEach(btn=>btn.addEventLi
  renderParentMeetings();
 }));
 
-$('parentBookMeetingForm')?.addEventListener('submit',async e=>{
- e.preventDefault();
- const statusEl=$('parentBookStatus');
- const setStatus=t=>{if(statusEl)statusEl.textContent=t||'';};
- const studentId=$('parentBookStudent')?.value||'';
- const recipientRole=$('parentBookRole')?.value==='admin'?'admin':'teacher';
- const hostUserId=$('parentBookHost')?.value||'';
- const callMode=$('parentBookCallMode')?.value==='audio'?'audio':'video';
- const title=($('parentBookTitle')?.value||'').trim();
- const dateKey=$('parentBookDate')?.value||toLocalDateKey(new Date());
- const timeVal=$('parentBookCustomTime')?.value||parentBookSelectedTime||'10:00';
- const durationMinutes=Number($('parentBookDuration')?.value||30);
- const scheduledFor=combineDateAndTimeToIso(dateKey,timeVal);
- const notes=($('parentBookNotes')?.value||'').trim();
- const autoIcs=Boolean($('parentBookAutoIcs')?.checked);
- if(!studentId){setStatus('Select a child first.');return;}
- if(!hostUserId){setStatus(recipientRole==='teacher'?'No class teacher is available for this child yet.':'No school administrator is available.');return;}
- if(title.length<2){setStatus('Enter an appointment topic.');return;}
- if(!scheduledFor){setStatus('Choose a valid date and time slot.');return;}
-
- const submitBtn=$('parentBookSubmitBtn');
- if(submitBtn)submitBtn.disabled=true;
- setStatus('Booking appointment & generating calendar alert…');
+async function postParentMeetingParticipation(action,meetingId){
+ if(!meetingId||!schoolId)return;
  try{
   const token=await getSessionAccessToken();
-  if(!token)throw new Error('Sign in is required to book appointments.');
-  const res=await fetch('/api/meetings',{
+  if(!token)return;
+  await fetch('/api/meetings',{
    method:'POST',
    headers:{
-    'Authorization':'Bearer '+token,
+    Authorization:'Bearer '+token,
     'Content-Type':'application/json',
     'x-schoolflow-school-id':schoolId||''
    },
-   body:JSON.stringify({
-    action:'book_parent_appointment',
-    studentId,
-    hostUserId,
-    recipientRole,
-    title,
-    callMode,
-    scheduledFor,
-    description:encodeMeetingDescription(notes,durationMinutes)
-   })
+   body:JSON.stringify({action,id:meetingId})
   });
-  const json=await res.json().catch(()=>({}));
-  if(!res.ok)throw new Error(json.error||'Could not book appointment.');
-  $('parentBookMeetingForm')?.reset();
-  if($('parentBookStudent'))$('parentBookStudent').value=studentId;
-  if($('parentBookRole'))$('parentBookRole').value=recipientRole;
-  if($('parentBookDate'))$('parentBookDate').value=dateKey;
-  if($('parentBookCustomTime'))$('parentBookCustomTime').value=timeVal;
-  if($('parentBookDuration'))$('parentBookDuration').value='30';
-  if($('parentBookAutoIcs'))$('parentBookAutoIcs').checked=autoIcs;
-  await loadParentBookRecipients();
-  setStatus('Appointment booked! Your calendar notification is ready.');
-  await loadParentMeetings();
-  if(json?.meeting){
-   showParentBookedBanner(json.meeting);
-   if(autoIcs){
-    const activeSchoolName=parentSchools.find(s=>s.school_id===schoolId)?.school_name||'SchoolFlow';
-    downloadMeetingIcs(json.meeting,{schoolName:activeSchoolName,portalUrl:window.location.origin+'/parent.html'});
-   }
-  }
-  showToast('Video call appointment booked & calendar notification (.ics) generated.',{type:'success',title:'Appointment Booked'});
- }catch(err){
-  setStatus(err.message||'Could not book appointment.');
-  showToast(err.message||'Could not book appointment.',{type:'error',title:'Booking Failed'});
- }finally{
-  if(submitBtn)submitBtn.disabled=false;
- }
-});
+ }catch{}
+}
 
 async function loadParentMeetings(){
  const token=await getSessionAccessToken();
@@ -922,9 +867,11 @@ async function loadParentMeetings(){
   parentMeetings=[];
   parentMeetingsStorage='supabase';
  }
+ if(typeof parentNotificationCenter!=='undefined'){
+  parentNotificationCenter.setLiveMeetings(parentMeetings);
+ }
  syncParentAlertsBtn();
  renderParentMeetings();
- renderParentBookTimeSlots();
  parentReminderEngine.start();
 }
 
@@ -972,7 +919,7 @@ function renderParentMeetings(){
   return dt&&toLocalDateKey(dt)===parentSchedSelectedDate;
  });
  if(!visible.length){
-  listEl.innerHTML='<p class="muted">'+(parentSchedSelectedDate?'No meetings scheduled on this date. Pick a time slot on the left to book one for this day, or click "Show all dates".':'No meetings scheduled'+(selectedChildId!=='all'?' for '+esc(childName(selectedChildId)):' for your family')+' right now. Use the scheduler on the left to book a 1-on-1 call with your child\'s class teacher or school administrator.')+'</p>';
+  listEl.innerHTML='<p class="muted">'+(parentSchedSelectedDate?'No invited meetings scheduled on this date. Click "Show all dates" to view your full schedule.':'No meetings scheduled'+(selectedChildId!=='all'?' for '+esc(childName(selectedChildId)):' for your family')+' right now. Meetings hosted by your child\'s teachers and school administrators will appear here.')+'</p>';
   return;
  }
  const portalUrl=window.location.origin+'/parent.html';
@@ -984,13 +931,12 @@ function renderParentMeetings(){
   const {durationMinutes,cleanDescription}=parseMeetingDurationAndDesc(m.description);
   const countdown=formatRelativeCountdown(m);
   const gcalUrl=buildGoogleCalendarUrl(m,{schoolName:activeSchoolName,portalUrl});
-  const canParentCancel=m.status==='scheduled'&&m.audience_type==='direct_parent'&&m.target_user_id===user?.id;
   const actions=[];
   if(m.status==='live'){
    if(m.external_url){
     actions.push('<a class="btn btn-sm" href="'+esc(m.external_url)+'" target="_blank" rel="noopener noreferrer">Join External Meeting</a>');
    }else{
-    actions.push('<button type="button" class="btn-sm" data-parent-join-meeting="'+esc(m.id)+'">'+(m.call_mode==='audio'?'Join Audio Call':'Join Video Call')+'</button>');
+    actions.push('<button type="button" class="btn-sm" data-parent-join-meeting="'+esc(m.id)+'">'+(m.can_rejoin?'Rejoin Meeting':(m.call_mode==='audio'?'Join Audio Call':'Join Meeting'))+'</button>');
    }
   }else if(m.status==='scheduled'){
    if(m.external_url){
@@ -1000,9 +946,6 @@ function renderParentMeetings(){
    }
    actions.push('<button type="button" class="secondary btn-sm" data-parent-ics-meeting="'+esc(m.id)+'">Calendar Alert (.ics)</button>');
    actions.push('<a class="btn secondary btn-sm" href="'+esc(gcalUrl)+'" target="_blank" rel="noopener noreferrer">Google Cal</a>');
-   if(canParentCancel){
-    actions.push('<button type="button" class="secondary btn-sm" data-parent-cancel-meeting="'+esc(m.id)+'">Cancel</button>');
-   }
   }
   return '<article class="sf-meeting-card is-'+esc(m.status)+'">'
    +'<div class="sf-meeting-card-top">'
@@ -1075,10 +1018,28 @@ async function joinParentMeetingById(meetingId,btn){
    meeting,
    participant:{userId:user?.id||'',name:parentDisplayName,role:'parent'},
    isHost:false,
+   isRejoin:Boolean(meeting.can_rejoin),
    schoolName:activeSchoolName,
-   onLeave:()=>{loadParentMeetings().catch(()=>{});}
+   onJoinedRoom:()=>{
+    if(typeof parentNotificationCenter!=='undefined')parentNotificationCenter.setActiveRoomMeetingId(meeting.id);
+    postParentMeetingParticipation('join',meeting.id).catch(()=>{});
+   },
+   onLeave:({endedByHost,joinedRoom}={})=>{
+    if(typeof parentNotificationCenter!=='undefined'){
+     parentNotificationCenter.setActiveRoomMeetingId('');
+     if(!endedByHost&&joinedRoom)parentNotificationCenter.markLeftLiveMeeting(meeting.id);
+    }
+    if(!endedByHost&&joinedRoom){
+     postParentMeetingParticipation('leave',meeting.id)
+      .catch(()=>{})
+      .finally(()=>loadParentMeetings().catch(()=>{}));
+    }else{
+     loadParentMeetings().catch(()=>{});
+    }
+   }
   });
  }catch(err){
+  if(typeof parentNotificationCenter!=='undefined')parentNotificationCenter.setActiveRoomMeetingId('');
   message(err.message||'Could not join virtual classroom.','error');
  }finally{
   if(btn)btn.disabled=false;
@@ -1111,31 +1072,6 @@ $('parentMeetingsList')?.addEventListener('click',async e=>{
    const activeSchoolName=parentSchools.find(s=>s.school_id===schoolId)?.school_name||'SchoolFlow';
    downloadMeetingIcs(meeting,{schoolName:activeSchoolName,portalUrl:window.location.origin+'/parent.html'});
    showToast('Calendar alert (.ics) downloaded with 15m & 5m reminders.',{type:'success',title:'Saved to calendar'});
-  }
-  return;
- }
- const cancelBtn=e.target.closest('button[data-parent-cancel-meeting]');
- if(cancelBtn){
-  const meeting=parentMeetings.find(m=>m.id===cancelBtn.dataset.parentCancelMeeting);
-  if(!meeting)return;
-  const ok=await openConfirmModal({title:'Cancel booked appointment?',message:'Cancel "'+meeting.title+'" with '+(meeting.host_name||'School Staff')+'?',confirmLabel:'Cancel appointment',danger:true});
-  if(!ok)return;
-  cancelBtn.disabled=true;
-  try{
-   const token=await getSessionAccessToken();
-   const res=await fetch('/api/meetings',{
-    method:'POST',
-    headers:{'Authorization':'Bearer '+token,'Content-Type':'application/json','x-schoolflow-school-id':schoolId||''},
-    body:JSON.stringify({action:'cancel_parent_appointment',id:meeting.id})
-   });
-   const json=await res.json().catch(()=>({}));
-   if(!res.ok)throw new Error(json.error||'Could not cancel appointment.');
-   await loadParentMeetings();
-   showToast('Appointment cancelled.',{type:'info',title:'Meetings'});
-  }catch(err){
-   message(err.message||'Could not cancel appointment.','error');
-  }finally{
-   cancelBtn.disabled=false;
   }
   return;
  }

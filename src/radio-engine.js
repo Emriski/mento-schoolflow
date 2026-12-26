@@ -1,0 +1,1816 @@
+// SchoolFlow Radio — Real-Time WebRTC PTT, Instant PTT-Burst Relay, Presence & Voice Recorder Engine
+//
+// Core guarantees:
+// 1. Microphone is ONLY activated after the server grants an atomic floor lock during intentional PTT
+//    (or explicit Record Voice Message), and ALL MediaStreamTracks are stopped immediately on release.
+// 2. Live WebRTC conversations are NEVER recorded by default.
+// 3. Real WebRTC audio-only P2P transmission (Opus, public STUN + optional Cloudflare TURN via /api/radio)
+//    between authenticated same-school staff accounts, with automatic $0 PTT-burst fallback & SFU-ready adapter seam.
+// 4. Clear, user-facing transmission error reporting (mic denied, busy channel, DND, offline, ICE failure).
+
+import { createAudioLevelMonitor } from "./classroom-whiteboard.js";
+import {
+  RADIO_DEFAULT_STUN_SERVERS,
+  RADIO_MAX_AUDIO_BYTES,
+  RADIO_MAX_VOICE_DURATION_MS,
+  RADIO_STORAGE_BUCKET,
+  computeRadioReconnectDelayMs,
+  isFloorLockActive,
+  normalizeAudioMimeType,
+  pickSupportedRecorderMimeType,
+  selectRecommendedRadioTransport,
+  shouldDeliverRadioAudioAlert,
+} from "./radio-utils.js";
+
+async function blobToBase64(blob) {
+  if (typeof FileReader !== "undefined") {
+    return await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const str = String(reader.result || "");
+        const idx = str.indexOf(",");
+        resolve(idx >= 0 ? str.slice(idx + 1) : str);
+      };
+      reader.onerror = () => reject(new Error("Could not encode recorded audio."));
+      reader.readAsDataURL(blob);
+    });
+  }
+  if (blob && typeof blob.arrayBuffer === "function") {
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    let binary = "";
+    for (let i = 0; i < buf.length; i += 1) {
+      binary += String.fromCharCode(buf[i]);
+    }
+    if (typeof btoa === "function") return btoa(binary);
+    if (typeof Buffer !== "undefined") return Buffer.from(buf).toString("base64");
+  }
+  return "";
+}
+
+function playRadioTone(kind = "roger") {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    const now = ctx.currentTime;
+
+    if (kind === "emergency") {
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.setValueAtTime(660, now + 0.14);
+      osc.frequency.setValueAtTime(880, now + 0.28);
+      gain.gain.setValueAtTime(0.08, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.44);
+      osc.start(now);
+      osc.stop(now + 0.45);
+    } else if (kind === "start") {
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(740, now);
+      osc.frequency.exponentialRampToValueAtTime(980, now + 0.08);
+      gain.gain.setValueAtTime(0.05, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    } else {
+      // Roger beep
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(620, now);
+      osc.frequency.exponentialRampToValueAtTime(480, now + 0.08);
+      gain.gain.setValueAtTime(0.04, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    }
+    window.setTimeout(() => {
+      ctx.close?.().catch?.(() => {});
+    }, 600);
+  } catch {
+    // Ignore autoplay/AudioContext restrictions before user gesture
+  }
+}
+
+function mapMicErrorMessage(err) {
+  const name = String(err?.name || "");
+  if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+    return "Microphone access was denied. Allow microphone permission in your browser settings and try again.";
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No microphone was detected on this device. Connect a microphone or headset to transmit.";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "Your microphone is currently in use by another app or call. Close the other app and try again.";
+  }
+  if (name === "OverconstrainedError") {
+    return "Your microphone could not be started with the requested audio settings.";
+  }
+  return err?.message || "Could not start your microphone for transmission.";
+}
+
+/**
+ * Create a self-contained SchoolFlow Radio engine for one authenticated staff session.
+ * All external media/network primitives can be injected for deterministic automated testing.
+ */
+export function createRadioEngine({
+  db,
+  getSchoolId,
+  getUserId,
+  getAccessToken,
+  apiFetch,
+  rtcpcFactory,
+  getUserMediaFn,
+  mediaRecorderFactory,
+  onStateChange,
+  onError,
+  onIncomingBroadcast,
+  onVoiceMessageReceived,
+  onAutoplayBlocked,
+} = {}) {
+  let running = false;
+  let storageMode = "supabase";
+  let schoolId = "";
+  let userId = "";
+  let me = null;
+  let settings = { voice_retention_days: 30, allow_teacher_groups: true };
+  let staff = [];
+  let channels = [];
+  let activeChannelId = "";
+  let messagesByChannel = new Map();
+
+  let connectionState = "disconnected"; // disconnected | connecting | connected | reconnecting | offline
+  let iceServers = RADIO_DEFAULT_STUN_SERVERS.map((s) => ({ ...s }));
+  let turnEnabled = false;
+  let webrtcFallbackActive = false;
+
+  // Live Realtime Presence map: userId -> { userId, fullName, role, availability, statusNote, activeChannelId, online }
+  const onlinePresenceByUser = new Map();
+
+  // Active PTT Transmission state
+  let transmitting = false;
+  let transmittingChannelId = "";
+  let activeTransmissionId = "";
+  let activeTransportMode = "webrtc"; // 'webrtc' | 'ptt_burst'
+  let activeIsEmergency = false;
+  let txStartedMs = 0;
+  let localMicStream = null;
+  let localAudioMonitor = null;
+  let localMicLevel = 0;
+  let pttBurstRecorder = null;
+  let pttBurstChunks = [];
+  let pttBurstMime = "audio/webm";
+  let leaseRenewTimer = null;
+  let leaseMaxTimer = null;
+  let iceFallbackTimer = null;
+
+  // Incoming live reception state
+  let receivingFrom = null; // { channelId, userId, name, transmissionId, isEmergency, mode }
+  let pendingAutoplayStream = null;
+
+  // Explicit Recorded Voice Message state (strictly opt-in, separate from live PTT)
+  let recordingVoiceNote = false;
+  let voiceNoteRecorder = null;
+  let voiceNoteStream = null;
+  let voiceNoteChunks = [];
+  let voiceNoteMime = "audio/webm";
+  let voiceNoteStartedMs = 0;
+  let voiceNoteTimer = null;
+  let voiceNoteChannelId = "";
+  let pendingFailedVoiceNote = null; // { channelId, blob, mimeType, durationMs, messageKind, isEmergency }
+
+  // WebRTC PeerConnections keyed by `${channelId}:${remoteUserId}`
+  const peers = new Map(); // key -> { pc, channelId, remoteUserId, role: 'sender'|'receiver', stream, audioEl, pendingCandidates, connected }
+
+  // Supabase Realtime channels
+  let schoolChannel = null;
+  let activeSignalChannel = null;
+  let activeSignalChannelId = "";
+  let reconnectAttempts = 0;
+  let reconnectTimer = null;
+  let pollFallbackTimer = null;
+
+  function emitState() {
+    if (typeof onStateChange === "function") {
+      onStateChange(getSnapshot());
+    }
+  }
+
+  function emitError(message, details = {}) {
+    const clean = String(message || "Radio transmission failed.");
+    if (typeof onError === "function") {
+      onError(clean, details);
+    }
+  }
+
+  async function requestApi(path, { method = "GET", body = null } = {}) {
+    const token = typeof getAccessToken === "function" ? await getAccessToken() : "";
+    const sid = schoolId || (typeof getSchoolId === "function" ? getSchoolId() : "");
+    if (!token || !sid) {
+      throw new Error("Sign in to your staff workspace to use SchoolFlow Radio.");
+    }
+    const fetcher = typeof apiFetch === "function" ? apiFetch : fetch;
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "x-schoolflow-school-id": sid,
+      "x-schoolflow-portal": "staff",
+      Accept: "application/json",
+    };
+    const opts = { method, headers };
+    if (body !== null) {
+      headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const res = await fetcher(path, opts);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data?.error || `Radio request failed (${res.status}).`);
+      err.statusCode = res.status;
+      err.code = data?.code || "";
+      err.payload = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function createPeerConnectionInstance() {
+    if (typeof rtcpcFactory === "function") {
+      return rtcpcFactory({ iceServers });
+    }
+    if (typeof RTCPeerConnection === "undefined") {
+      throw new Error("Real-time WebRTC audio is not supported by this browser.");
+    }
+    return new RTCPeerConnection({ iceServers });
+  }
+
+  async function acquireMicrophoneTrack() {
+    const constraints = {
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+      video: false,
+    };
+    if (typeof getUserMediaFn === "function") {
+      return await getUserMediaFn(constraints);
+    }
+    if (!navigator?.mediaDevices?.getUserMedia) {
+      throw new Error("Microphone capture is unavailable in this browser.");
+    }
+    return await navigator.mediaDevices.getUserMedia(constraints);
+  }
+
+  function releaseLocalMicImmediately() {
+    if (localAudioMonitor) {
+      try {
+        localAudioMonitor.stop();
+      } catch {}
+      localAudioMonitor = null;
+    }
+    localMicLevel = 0;
+    if (localMicStream) {
+      try {
+        for (const track of localMicStream.getTracks()) {
+          track.stop();
+        }
+      } catch {}
+      localMicStream = null;
+    }
+  }
+
+  function closePeerByKey(key) {
+    const entry = peers.get(key);
+    if (!entry) return;
+    peers.delete(key);
+    try {
+      if (entry.audioEl) {
+        entry.audioEl.pause?.();
+        entry.audioEl.srcObject = null;
+        entry.audioEl.remove?.();
+      }
+    } catch {}
+    try {
+      entry.pc?.close?.();
+    } catch {}
+  }
+
+  function closeAllPeersForChannel(channelId, roleFilter = "") {
+    for (const [key, entry] of [...peers.entries()]) {
+      if (entry.channelId === channelId && (!roleFilter || entry.role === roleFilter)) {
+        closePeerByKey(key);
+      }
+    }
+  }
+
+  function closeAllPeers() {
+    for (const key of [...peers.keys()]) {
+      closePeerByKey(key);
+    }
+  }
+
+  function getChannelById(channelId) {
+    return channels.find((c) => c.id === channelId) || null;
+  }
+
+  function getOnlineListenersForChannel(channelId) {
+    const ch = getChannelById(channelId);
+    if (!ch) return [];
+    const results = [];
+    for (const [uid, p] of onlinePresenceByUser.entries()) {
+      if (!uid || uid === userId || !p.online) continue;
+      if (ch.channel_type === "broadcast") {
+        results.push(uid);
+      } else if (Array.isArray(ch.members) && ch.members.some((m) => m.user_id === uid)) {
+        results.push(uid);
+      }
+    }
+    return results;
+  }
+
+  function sendChannelSignal(event, payload) {
+    if (!activeSignalChannel || !running) return;
+    Promise.resolve(
+      activeSignalChannel.send({
+        type: "broadcast",
+        event,
+        payload: {
+          ...payload,
+          fromUserId: userId,
+          fromName: me?.fullName || "Staff Member",
+          schoolId,
+        },
+      })
+    ).catch(() => {});
+  }
+
+  function sendSchoolSignal(event, payload) {
+    if (!schoolChannel || !running) return;
+    Promise.resolve(
+      schoolChannel.send({
+        type: "broadcast",
+        event,
+        payload: {
+          ...payload,
+          fromUserId: userId,
+          fromName: me?.fullName || "Staff Member",
+          schoolId,
+        },
+      })
+    ).catch(() => {});
+  }
+
+  function attachRemoteAudioStream(entry, stream) {
+    entry.stream = stream;
+    if (typeof document === "undefined") return;
+    if (!entry.audioEl) {
+      const audioEl = document.createElement("audio");
+      audioEl.autoplay = true;
+      audioEl.playsInline = true;
+      audioEl.className = "sr-only";
+      audioEl.dataset.radioPeer = entry.remoteUserId;
+      document.body.appendChild(audioEl);
+      entry.audioEl = audioEl;
+    }
+    entry.audioEl.srcObject = stream;
+    const playPromise = entry.audioEl.play?.();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {
+        pendingAutoplayStream = entry.audioEl;
+        if (typeof onAutoplayBlocked === "function") {
+          onAutoplayBlocked({
+            channelId: entry.channelId,
+            fromUserId: entry.remoteUserId,
+          });
+        }
+      });
+    }
+  }
+
+  async function unlockPendingAudioPlayback() {
+    if (!pendingAutoplayStream) return true;
+    try {
+      await pendingAutoplayStream.play();
+      pendingAutoplayStream = null;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // Create outbound WebRTC audio offer to a specific online listener while holding floor
+  async function sendOfferToListener(channelId, remoteUserId, transmissionId, stream) {
+    const key = `${channelId}:${remoteUserId}`;
+    closePeerByKey(key);
+    const pc = createPeerConnectionInstance();
+    const entry = {
+      pc,
+      channelId,
+      remoteUserId,
+      role: "sender",
+      transmissionId,
+      stream: null,
+      audioEl: null,
+      pendingCandidates: [],
+      connected: false,
+    };
+    peers.set(key, entry);
+
+    for (const track of stream.getAudioTracks()) {
+      pc.addTrack(track, stream);
+    }
+
+    pc.onicecandidate = (evt) => {
+      if (evt.candidate) {
+        const candJson = typeof evt.candidate.toJSON === "function" ? evt.candidate.toJSON() : evt.candidate;
+        sendChannelSignal("radio:webrtc-ice", {
+          channelId,
+          toUserId: remoteUserId,
+          transmissionId,
+          candidate: candJson,
+        });
+      }
+    };
+
+    const onConnChange = () => {
+      const st = pc.connectionState || pc.iceConnectionState;
+      if (st === "connected" || st === "completed") {
+        entry.connected = true;
+        webrtcFallbackActive = false;
+        if (iceFallbackTimer) {
+          clearTimeout(iceFallbackTimer);
+          iceFallbackTimer = null;
+        }
+        emitState();
+      } else if (st === "failed") {
+        entry.connected = false;
+        webrtcFallbackActive = true;
+        emitError(
+          "Direct audio connection could not traverse this network. Switched to automatic Instant PTT Burst Relay ($0).",
+          { code: "ICE_FAILED_FALLBACK", channelId }
+        );
+        emitState();
+      }
+    };
+    pc.onconnectionstatechange = onConnChange;
+    pc.oniceconnectionstatechange = onConnChange;
+
+    const offer = await pc.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
+    await pc.setLocalDescription(offer);
+    sendChannelSignal("radio:webrtc-offer", {
+      channelId,
+      toUserId: remoteUserId,
+      transmissionId,
+      isEmergency: activeIsEmergency,
+      sdp: pc.localDescription,
+    });
+  }
+
+  // Listener receives an authorized WebRTC audio offer from the active floor holder
+  async function handleIncomingOffer(payload) {
+    if (!running || !payload || payload.toUserId !== userId) return;
+    const { channelId, fromUserId, fromName, transmissionId, isEmergency, sdp } = payload;
+    if (!channelId || !fromUserId || !sdp) return;
+
+    const ch = getChannelById(channelId);
+    if (!ch) return;
+
+    // Respect availability & mute unless this is an authorized emergency broadcast
+    const delivery = shouldDeliverRadioAudioAlert({
+      channelType: ch.channel_type,
+      isEmergency: Boolean(isEmergency),
+      recipientAvailability: me?.availability || "available",
+      channelMuted: Boolean(ch.muted),
+    });
+    if (!delivery.deliver) return;
+
+    const key = `${channelId}:${fromUserId}`;
+    closePeerByKey(key);
+    const pc = createPeerConnectionInstance();
+    const entry = {
+      pc,
+      channelId,
+      remoteUserId: fromUserId,
+      role: "receiver",
+      transmissionId,
+      stream: null,
+      audioEl: null,
+      pendingCandidates: [],
+      connected: false,
+    };
+    peers.set(key, entry);
+
+    pc.onicecandidate = (evt) => {
+      if (evt.candidate) {
+        const candJson = typeof evt.candidate.toJSON === "function" ? evt.candidate.toJSON() : evt.candidate;
+        sendChannelSignal("radio:webrtc-ice", {
+          channelId,
+          toUserId: fromUserId,
+          transmissionId,
+          candidate: candJson,
+        });
+      }
+    };
+
+    pc.ontrack = (evt) => {
+      const remoteStream = (evt.streams && evt.streams[0]) || (typeof MediaStream !== "undefined" ? new MediaStream([evt.track]) : null);
+      if (remoteStream) {
+        attachRemoteAudioStream(entry, remoteStream);
+      }
+      entry.connected = true;
+      receivingFrom = {
+        channelId,
+        userId: fromUserId,
+        name: fromName || "Staff Member",
+        transmissionId,
+        isEmergency: Boolean(isEmergency),
+        mode: "webrtc",
+      };
+      if (isEmergency) playRadioTone("emergency");
+      else playRadioTone("start");
+      emitState();
+    };
+
+    pc.onconnectionstatechange = () => {
+      const st = pc.connectionState || pc.iceConnectionState;
+      if (st === "closed" || st === "disconnected" || st === "failed") {
+        if (receivingFrom?.transmissionId === transmissionId) {
+          receivingFrom = null;
+          emitState();
+        }
+      }
+    };
+
+    await pc.setRemoteDescription(
+      typeof RTCSessionDescription !== "undefined" ? new RTCSessionDescription(sdp) : sdp
+    );
+    for (const cand of entry.pendingCandidates.splice(0)) {
+      await pc
+        .addIceCandidate(typeof RTCIceCandidate !== "undefined" ? new RTCIceCandidate(cand) : cand)
+        .catch(() => {});
+    }
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    sendChannelSignal("radio:webrtc-answer", {
+      channelId,
+      toUserId: fromUserId,
+      transmissionId,
+      sdp: pc.localDescription,
+    });
+  }
+
+  async function handleIncomingAnswer(payload) {
+    if (!running || !payload || payload.toUserId !== userId) return;
+    const key = `${payload.channelId}:${payload.fromUserId}`;
+    const entry = peers.get(key);
+    if (!entry || entry.role !== "sender" || !payload.sdp) return;
+    try {
+      if (entry.pc.signalingState === "have-local-offer") {
+        await entry.pc.setRemoteDescription(
+          typeof RTCSessionDescription !== "undefined"
+            ? new RTCSessionDescription(payload.sdp)
+            : payload.sdp
+        );
+        for (const cand of entry.pendingCandidates.splice(0)) {
+          await entry.pc
+            .addIceCandidate(typeof RTCIceCandidate !== "undefined" ? new RTCIceCandidate(cand) : cand)
+            .catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore stale answers
+    }
+  }
+
+  async function handleIncomingIce(payload) {
+    if (!running || !payload || payload.toUserId !== userId || !payload.candidate) return;
+    const key = `${payload.channelId}:${payload.fromUserId}`;
+    const entry = peers.get(key);
+    if (!entry) return;
+    try {
+      if (entry.pc.remoteDescription && entry.pc.remoteDescription.type) {
+        await entry.pc.addIceCandidate(
+          typeof RTCIceCandidate !== "undefined"
+            ? new RTCIceCandidate(payload.candidate)
+            : payload.candidate
+        );
+      } else {
+        entry.pendingCandidates.push(payload.candidate);
+      }
+    } catch {
+      // Ignore late/stale candidate
+    }
+  }
+
+  // Upload a recorded audio Blob through the server upload-intent workflow
+  async function uploadRecordedAudioClip({
+    channelId,
+    blob,
+    mimeType,
+    durationMs,
+    messageKind = "voice_note",
+    isEmergency = false,
+  }) {
+    const cleanMime = normalizeAudioMimeType(mimeType || blob?.type || "audio/webm") || "audio/webm";
+    const size = Number(blob?.size || 0);
+    if (!size || size > RADIO_MAX_AUDIO_BYTES) {
+      throw new Error("Audio clip is empty or exceeds the 5 MB limit.");
+    }
+    const safeDuration = Math.max(500, Math.min(Number(durationMs) || 1000, RADIO_MAX_VOICE_DURATION_MS));
+
+    const intentResp = await requestApi("/api/radio", {
+      method: "POST",
+      body: {
+        action: "create_upload_intent",
+        channelId,
+        mimeType: cleanMime,
+        fileSizeBytes: size,
+        durationMs: safeDuration,
+        messageKind,
+        isEmergency,
+      },
+    });
+
+    const intent = intentResp.intent;
+    let audioBase64 = "";
+
+    if (intentResp.storage === "supabase" && db?.storage) {
+      if (intent.signedUploadUrl) {
+        const putRes = await fetch(intent.signedUploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": cleanMime },
+          body: blob,
+        });
+        if (!putRes.ok) {
+          throw new Error("Could not upload recorded voice clip to private storage.");
+        }
+      } else {
+        const { error: upErr } = await db.storage
+          .from(intent.bucket || RADIO_STORAGE_BUCKET)
+          .upload(intent.storagePath, blob, {
+            contentType: cleanMime,
+            upsert: false,
+          });
+        if (upErr) {
+          throw new Error(upErr.message || "Could not upload recorded voice clip.");
+        }
+      }
+    } else {
+      audioBase64 = await blobToBase64(blob);
+    }
+
+    const finResp = await requestApi("/api/radio", {
+      method: "POST",
+      body: {
+        action: "finalize_voice_message",
+        intentId: intent.id,
+        durationMs: safeDuration,
+        fileSizeBytes: size,
+        isEmergency,
+        audioBase64,
+      },
+    });
+
+    const saved = finResp.message;
+    if (saved) {
+      const existing = messagesByChannel.get(channelId) || [];
+      messagesByChannel.set(channelId, [saved, ...existing.filter((m) => m.id !== saved.id)]);
+      if (messageKind === "broadcast_clip" || messageKind === "ptt_burst") {
+        sendSchoolSignal("radio:clip-ready", {
+          channelId,
+          messageId: saved.id,
+          messageKind,
+          isEmergency: Boolean(saved.is_emergency),
+          senderName: saved.sender_name,
+          durationMs: saved.duration_ms,
+        });
+      }
+      emitState();
+    }
+    return saved;
+  }
+
+  async function playSignedVoiceMessage(messageId, { auto = false, isEmergency = false } = {}) {
+    try {
+      const resp = await requestApi("/api/radio", {
+        method: "POST",
+        body: { action: "playback_url", messageId },
+      });
+      if (!resp?.playbackUrl) {
+        throw new Error("Audio link unavailable.");
+      }
+      if (typeof Audio !== "undefined") {
+        const audio = new Audio(resp.playbackUrl);
+        if (isEmergency) playRadioTone("emergency");
+        const p = audio.play();
+        if (p && typeof p.catch === "function") {
+          await p.catch(() => {
+            pendingAutoplayStream = audio;
+            if (typeof onAutoplayBlocked === "function") {
+              onAutoplayBlocked({ messageId, isEmergency, auto });
+            }
+          });
+        }
+      }
+      requestApi("/api/radio", {
+        method: "POST",
+        body: { action: "mark_listened", messageId },
+      }).catch(() => {});
+      return resp;
+    } catch (err) {
+      if (!auto) emitError(err?.message || "Could not play voice message.");
+      throw err;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Public PTT Control: Hold-to-Talk Start & Release
+  // -------------------------------------------------------------------------
+  async function startTransmission(channelId, { isEmergency = false } = {}) {
+    if (!running) {
+      emitError("Radio is not connected yet.");
+      return { ok: false, error: "Radio is not connected yet." };
+    }
+    if (transmitting) {
+      return { ok: false, error: "Already transmitting." };
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      const msg = "You are offline. Reconnect to the internet to transmit on SchoolFlow Radio.";
+      emitError(msg, { code: "OFFLINE" });
+      return { ok: false, error: msg };
+    }
+
+    const ch = getChannelById(channelId);
+    if (!ch) {
+      const msg = "Select a valid radio channel before transmitting.";
+      emitError(msg);
+      return { ok: false, error: msg };
+    }
+
+    // Ensure signaling channel is subscribed to this channel
+    if (activeSignalChannelId !== channelId) {
+      subscribeChannelSignaling(channelId);
+    }
+
+    const onlineListeners = getOnlineListenersForChannel(channelId);
+    const chosenTransport = selectRecommendedRadioTransport({
+      channelType: ch.channel_type,
+      onlineListenerCount: onlineListeners.length,
+      webrtcFailed: webrtcFallbackActive,
+      isEmergency: Boolean(isEmergency),
+    });
+
+    // Step 1: Acquire server-authoritative floor lock BEFORE touching the microphone!
+    let lockResp;
+    try {
+      lockResp = await requestApi("/api/radio", {
+        method: "POST",
+        body: {
+          action: "acquire_floor",
+          channelId,
+          isEmergency: Boolean(isEmergency),
+          transportMode: chosenTransport,
+        },
+      });
+    } catch (err) {
+      emitError(err?.message || "Could not acquire radio channel.", {
+        code: err?.code || "FLOOR_DENIED",
+        statusCode: err?.statusCode,
+        channelId,
+        payload: err?.payload,
+      });
+      return { ok: false, error: err?.message, code: err?.code };
+    }
+
+    const lock = lockResp.lock || {};
+    const txId = lock.transmission_id || `tx-${Date.now()}`;
+
+    // Step 2: Activate microphone ONLY now that server confirmed intentional PTT floor ownership
+    let stream;
+    try {
+      stream = await acquireMicrophoneTrack();
+    } catch (err) {
+      // Release server floor lock immediately if mic failed!
+      requestApi("/api/radio", {
+        method: "POST",
+        body: { action: "release_floor", channelId, transmissionId: txId },
+      }).catch(() => {});
+      const micMsg = mapMicErrorMessage(err);
+      emitError(micMsg, { code: "MIC_ERROR", channelId });
+      return { ok: false, error: micMsg, code: "MIC_ERROR" };
+    }
+
+    transmitting = true;
+    transmittingChannelId = channelId;
+    activeTransmissionId = txId;
+    activeTransportMode = chosenTransport;
+    activeIsEmergency = Boolean(isEmergency);
+    txStartedMs = Date.now();
+    localMicStream = stream;
+
+    // Local channel lock optimistic update
+    ch.lock = {
+      active_speaker_user_id: userId,
+      active_speaker_name: me?.fullName || "You",
+      active_speaker_role: me?.role || "staff",
+      transmission_id: txId,
+      floor_epoch: lock.floor_epoch || 1,
+      is_emergency: activeIsEmergency,
+      transport_mode: chosenTransport,
+      locked_at: new Date().toISOString(),
+      lock_expires_at: lock.lock_expires_at || new Date(Date.now() + 45000).toISOString(),
+    };
+
+    try {
+      localAudioMonitor = createAudioLevelMonitor(stream, {
+        onLevel: (norm) => {
+          localMicLevel = norm;
+          emitState();
+        },
+      });
+    } catch {
+      localAudioMonitor = null;
+    }
+
+    playRadioTone(activeIsEmergency ? "emergency" : "start");
+
+    // Broadcast floor start to listeners across school/channel
+    sendChannelSignal("radio:floor-start", {
+      channelId,
+      transmissionId: txId,
+      floorEpoch: lock.floor_epoch || 1,
+      isEmergency: activeIsEmergency,
+      transportMode: chosenTransport,
+    });
+    if (ch.channel_type === "broadcast" || ch.channel_type === "private") {
+      sendSchoolSignal("radio:floor-start", {
+        channelId,
+        channelType: ch.channel_type,
+        channelName: ch.display_name || ch.name,
+        transmissionId: txId,
+        isEmergency: activeIsEmergency,
+        transportMode: chosenTransport,
+      });
+    }
+
+    // Step 3: Start actual audio transport
+    if (chosenTransport === "webrtc") {
+      // Live ephemeral WebRTC audio stream (NEVER recorded by default)
+      for (const listenerId of onlineListeners) {
+        sendOfferToListener(channelId, listenerId, txId, stream).catch(() => {
+          // Individual listener handshake error handled by ICE watchdog
+        });
+      }
+      if (onlineListeners.length > 0) {
+        if (iceFallbackTimer) clearTimeout(iceFallbackTimer);
+        iceFallbackTimer = setTimeout(() => {
+          if (!transmitting || activeTransmissionId !== txId) return;
+          const anyConnected = [...peers.values()].some(
+            (p) => p.channelId === channelId && p.role === "sender" && p.connected
+          );
+          if (!anyConnected) {
+            webrtcFallbackActive = true;
+            emitError(
+              "Direct audio could not connect through the network firewall. Next push-to-talk will automatically use Instant PTT Burst Relay ($0).",
+              { code: "ICE_TIMEOUT_FALLBACK", channelId }
+            );
+            emitState();
+          }
+        }, 5000);
+      }
+    } else {
+      // $0 Instant PTT Burst Relay (School-Wide Broadcast, >15 listeners, or automatic NAT fallback)
+      pttBurstChunks = [];
+      pttBurstMime = pickSupportedRecorderMimeType();
+      try {
+        const rec =
+          typeof mediaRecorderFactory === "function"
+            ? mediaRecorderFactory(stream, { mimeType: pttBurstMime, audioBitsPerSecond: 24000 })
+            : new MediaRecorder(stream, { mimeType: pttBurstMime, audioBitsPerSecond: 24000 });
+        pttBurstRecorder = rec;
+        rec.ondataavailable = (e) => {
+          if (e?.data && e.data.size > 0) pttBurstChunks.push(e.data);
+        };
+        rec.start(250);
+      } catch (err) {
+        await stopTransmission({ abort: true });
+        const msg = err?.message || "Could not start PTT Burst audio capture on this device.";
+        emitError(msg, { code: "BURST_RECORDER_ERROR", channelId });
+        return { ok: false, error: msg };
+      }
+    }
+
+    // Renew lease at 25s if still holding PTT; hard stop at 43s before 45s lease expiry
+    if (leaseRenewTimer) clearInterval(leaseRenewTimer);
+    leaseRenewTimer = setInterval(() => {
+      if (!transmitting || activeTransmissionId !== txId) return;
+      requestApi("/api/radio", {
+        method: "POST",
+        body: { action: "renew_floor", channelId, transmissionId: txId },
+      }).catch(() => {
+        stopTransmission().catch(() => {});
+      });
+    }, 25000);
+
+    if (leaseMaxTimer) clearTimeout(leaseMaxTimer);
+    leaseMaxTimer = setTimeout(() => {
+      if (transmitting && activeTransmissionId === txId) {
+        stopTransmission().catch(() => {});
+        emitError("Maximum single push-to-talk duration (43s) reached. Press again to continue.", {
+          code: "MAX_LEASE_REACHED",
+        });
+      }
+    }, 43000);
+
+    emitState();
+    return { ok: true, transmissionId: txId, transportMode: chosenTransport };
+  }
+
+  async function stopTransmission({ abort = false } = {}) {
+    if (!transmitting) return;
+    const cid = transmittingChannelId;
+    const txId = activeTransmissionId;
+    const mode = activeTransportMode;
+    const wasEmergency = activeIsEmergency;
+    const durationMs = Math.max(300, Date.now() - txStartedMs);
+    const ch = getChannelById(cid);
+
+    transmitting = false;
+    transmittingChannelId = "";
+    activeTransmissionId = "";
+    activeIsEmergency = false;
+
+    if (leaseRenewTimer) {
+      clearInterval(leaseRenewTimer);
+      leaseRenewTimer = null;
+    }
+    if (leaseMaxTimer) {
+      clearTimeout(leaseMaxTimer);
+      leaseMaxTimer = null;
+    }
+    if (iceFallbackTimer) {
+      clearTimeout(iceFallbackTimer);
+      iceFallbackTimer = null;
+    }
+
+    // Finalize burst clip if we were in PTT Burst Relay mode
+    let burstBlob = null;
+    const rec = pttBurstRecorder;
+    pttBurstRecorder = null;
+    if (rec && mode === "ptt_burst") {
+      burstBlob = await new Promise((resolve) => {
+        if (rec.state === "inactive") {
+          resolve(
+            pttBurstChunks.length
+              ? new Blob(pttBurstChunks, { type: normalizeAudioMimeType(pttBurstMime) || "audio/webm" })
+              : null
+          );
+          return;
+        }
+        rec.onstop = () => {
+          const b = pttBurstChunks.length
+            ? new Blob(pttBurstChunks, { type: normalizeAudioMimeType(pttBurstMime) || "audio/webm" })
+            : null;
+          resolve(b);
+        };
+        try {
+          rec.stop();
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+    pttBurstChunks = [];
+
+    // ALWAYS stop microphone hardware tracks immediately on release!
+    releaseLocalMicImmediately();
+    closeAllPeersForChannel(cid, "sender");
+
+    if (ch && ch.lock?.transmission_id === txId) {
+      ch.lock = null;
+    }
+
+    playRadioTone("roger");
+    sendChannelSignal("radio:floor-end", { channelId: cid, transmissionId: txId });
+    sendSchoolSignal("radio:floor-end", { channelId: cid, transmissionId: txId });
+
+    // Release server-side atomic lock
+    requestApi("/api/radio", {
+      method: "POST",
+      body: { action: "release_floor", channelId: cid, transmissionId: txId },
+    }).catch(() => {});
+
+    emitState();
+
+    // Relay the PTT burst / broadcast clip after mic is cleanly released
+    if (!abort && burstBlob && burstBlob.size > 0 && durationMs >= 350) {
+      const kind = ch?.channel_type === "broadcast" ? "broadcast_clip" : "ptt_burst";
+      try {
+        await uploadRecordedAudioClip({
+          channelId: cid,
+          blob: burstBlob,
+          mimeType: pttBurstMime,
+          durationMs,
+          messageKind: kind,
+          isEmergency: wasEmergency,
+        });
+      } catch (err) {
+        pendingFailedVoiceNote = {
+          channelId: cid,
+          blob: burstBlob,
+          mimeType: pttBurstMime,
+          durationMs,
+          messageKind: kind,
+          isEmergency: wasEmergency,
+        };
+        emitError(
+          err?.message || "Voice transmission could not be delivered. Use Retry Send to try again.",
+          { code: "UPLOAD_FAILED", canRetry: true, channelId: cid }
+        );
+        emitState();
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Explicit Recorded Voice Messages (Opt-In, Separate from Live PTT)
+  // -------------------------------------------------------------------------
+  async function startVoiceNoteRecording(channelId) {
+    if (recordingVoiceNote || transmitting) {
+      emitError("Finish your current transmission before recording a voice message.");
+      return false;
+    }
+    const ch = getChannelById(channelId);
+    if (!ch || !ch.can_transmit) {
+      emitError("You do not have permission to send a voice message to this channel.");
+      return false;
+    }
+    let stream;
+    try {
+      stream = await acquireMicrophoneTrack();
+    } catch (err) {
+      emitError(mapMicErrorMessage(err), { code: "MIC_ERROR" });
+      return false;
+    }
+
+    voiceNoteChunks = [];
+    voiceNoteMime = pickSupportedRecorderMimeType();
+    voiceNoteStream = stream;
+    voiceNoteChannelId = channelId;
+    voiceNoteStartedMs = Date.now();
+    recordingVoiceNote = true;
+
+    try {
+      const rec =
+        typeof mediaRecorderFactory === "function"
+          ? mediaRecorderFactory(stream, { mimeType: voiceNoteMime, audioBitsPerSecond: 24000 })
+          : new MediaRecorder(stream, { mimeType: voiceNoteMime, audioBitsPerSecond: 24000 });
+      voiceNoteRecorder = rec;
+      rec.ondataavailable = (e) => {
+        if (e?.data && e.data.size > 0) voiceNoteChunks.push(e.data);
+      };
+      rec.start(250);
+    } catch (err) {
+      cancelVoiceNoteRecording();
+      emitError(err?.message || "Voice message recording is not supported on this browser.");
+      return false;
+    }
+
+    if (voiceNoteTimer) clearTimeout(voiceNoteTimer);
+    voiceNoteTimer = setTimeout(() => {
+      if (recordingVoiceNote) {
+        stopAndSendVoiceNote().catch(() => {});
+      }
+    }, RADIO_MAX_VOICE_DURATION_MS - 1000);
+
+    emitState();
+    return true;
+  }
+
+  function cancelVoiceNoteRecording() {
+    if (voiceNoteTimer) {
+      clearTimeout(voiceNoteTimer);
+      voiceNoteTimer = null;
+    }
+    try {
+      if (voiceNoteRecorder && voiceNoteRecorder.state !== "inactive") {
+        voiceNoteRecorder.stop();
+      }
+    } catch {}
+    voiceNoteRecorder = null;
+    if (voiceNoteStream) {
+      for (const t of voiceNoteStream.getTracks()) t.stop();
+      voiceNoteStream = null;
+    }
+    voiceNoteChunks = [];
+    recordingVoiceNote = false;
+    voiceNoteChannelId = "";
+    emitState();
+  }
+
+  async function stopAndSendVoiceNote({ isEmergency = false } = {}) {
+    if (!recordingVoiceNote) return null;
+    if (voiceNoteTimer) {
+      clearTimeout(voiceNoteTimer);
+      voiceNoteTimer = null;
+    }
+    const cid = voiceNoteChannelId;
+    const durationMs = Math.max(500, Date.now() - voiceNoteStartedMs);
+    const rec = voiceNoteRecorder;
+    const ch = getChannelById(cid);
+
+    const blob = await new Promise((resolve) => {
+      if (!rec || rec.state === "inactive") {
+        resolve(
+          voiceNoteChunks.length
+            ? new Blob(voiceNoteChunks, { type: normalizeAudioMimeType(voiceNoteMime) || "audio/webm" })
+            : null
+        );
+        return;
+      }
+      rec.onstop = () => {
+        resolve(
+          voiceNoteChunks.length
+            ? new Blob(voiceNoteChunks, { type: normalizeAudioMimeType(voiceNoteMime) || "audio/webm" })
+            : null
+        );
+      };
+      try {
+        rec.stop();
+      } catch {
+        resolve(null);
+      }
+    });
+
+    // Always release microphone immediately
+    if (voiceNoteStream) {
+      for (const t of voiceNoteStream.getTracks()) t.stop();
+      voiceNoteStream = null;
+    }
+    voiceNoteRecorder = null;
+    voiceNoteChunks = [];
+    recordingVoiceNote = false;
+    voiceNoteChannelId = "";
+    emitState();
+
+    if (!blob || blob.size === 0) {
+      emitError("No audio was captured. Hold and speak closer to your microphone.");
+      return null;
+    }
+
+    const messageKind = ch?.channel_type === "broadcast" ? "broadcast_clip" : "voice_note";
+    try {
+      const saved = await uploadRecordedAudioClip({
+        channelId: cid,
+        blob,
+        mimeType: voiceNoteMime,
+        durationMs,
+        messageKind,
+        isEmergency: Boolean(isEmergency),
+      });
+      pendingFailedVoiceNote = null;
+      emitState();
+      return saved;
+    } catch (err) {
+      pendingFailedVoiceNote = {
+        channelId: cid,
+        blob,
+        mimeType: voiceNoteMime,
+        durationMs,
+        messageKind,
+        isEmergency: Boolean(isEmergency),
+      };
+      emitError(err?.message || "Failed to send voice message. Tap Retry Send to try again.", {
+        code: "UPLOAD_FAILED",
+        canRetry: true,
+      });
+      emitState();
+      return null;
+    }
+  }
+
+  async function retryPendingVoiceNote() {
+    if (!pendingFailedVoiceNote) return null;
+    const pending = pendingFailedVoiceNote;
+    try {
+      const saved = await uploadRecordedAudioClip(pending);
+      pendingFailedVoiceNote = null;
+      emitState();
+      return saved;
+    } catch (err) {
+      emitError(err?.message || "Retry failed. Check your internet connection.", { canRetry: true });
+      return null;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Realtime Subscriptions (School Presence + Active Channel Signaling)
+  // -------------------------------------------------------------------------
+  function syncPresenceFromChannel() {
+    if (!schoolChannel || typeof schoolChannel.presenceState !== "function") return;
+    const state = schoolChannel.presenceState() || {};
+    const seen = new Set();
+    for (const [key, entries] of Object.entries(state)) {
+      const latest = Array.isArray(entries) && entries.length ? entries[entries.length - 1] : null;
+      if (!latest) continue;
+      const uid = String(latest.userId || key);
+      seen.add(uid);
+      onlinePresenceByUser.set(uid, {
+        userId: uid,
+        fullName: latest.fullName || "Staff Member",
+        role: latest.role || "staff",
+        availability: latest.availability || "available",
+        statusNote: latest.statusNote || "",
+        activeChannelId: latest.activeChannelId || "",
+        online: true,
+      });
+    }
+    for (const uid of [...onlinePresenceByUser.keys()]) {
+      if (!seen.has(uid)) {
+        onlinePresenceByUser.delete(uid);
+      }
+    }
+    emitState();
+  }
+
+  function trackMyPresence() {
+    if (!schoolChannel || !running || !me) return;
+    Promise.resolve(
+      schoolChannel.track({
+        userId,
+        fullName: me.fullName,
+        role: me.role,
+        availability: me.availability || "available",
+        statusNote: me.statusNote || "",
+        activeChannelId,
+      })
+    ).catch(() => {});
+  }
+
+  function subscribeChannelSignaling(channelId, { usePrivate = true } = {}) {
+    if (!db || !running || !channelId) return;
+    if (activeSignalChannel) {
+      try {
+        db.removeChannel(activeSignalChannel);
+      } catch {}
+      activeSignalChannel = null;
+    }
+    activeSignalChannelId = channelId;
+
+    const topic = `radio-channel:${schoolId}:${channelId}`;
+    const ch = db.channel(topic, {
+      config: {
+        private: usePrivate,
+        broadcast: { self: false },
+        presence: { key: userId },
+      },
+    });
+
+    ch.on("broadcast", { event: "radio:webrtc-offer" }, ({ payload }) => {
+      handleIncomingOffer(payload).catch(() => {});
+    })
+      .on("broadcast", { event: "radio:webrtc-answer" }, ({ payload }) => {
+        handleIncomingAnswer(payload).catch(() => {});
+      })
+      .on("broadcast", { event: "radio:webrtc-ice" }, ({ payload }) => {
+        handleIncomingIce(payload).catch(() => {});
+      })
+      .on("broadcast", { event: "radio:floor-start" }, ({ payload }) => {
+        if (!payload || payload.fromUserId === userId) return;
+        const target = getChannelById(payload.channelId);
+        if (target) {
+          target.lock = {
+            active_speaker_user_id: payload.fromUserId,
+            active_speaker_name: payload.fromName || "Staff Member",
+            transmission_id: payload.transmissionId,
+            floor_epoch: payload.floorEpoch || 1,
+            is_emergency: Boolean(payload.isEmergency),
+            transport_mode: payload.transportMode || "webrtc",
+            lock_expires_at: new Date(Date.now() + 45000).toISOString(),
+          };
+          emitState();
+        }
+      })
+      .on("broadcast", { event: "radio:floor-end" }, ({ payload }) => {
+        if (!payload) return;
+        const target = getChannelById(payload.channelId);
+        if (target && (!payload.transmissionId || target.lock?.transmission_id === payload.transmissionId)) {
+          target.lock = null;
+        }
+        if (receivingFrom?.transmissionId === payload.transmissionId) {
+          receivingFrom = null;
+          playRadioTone("roger");
+        }
+        closeAllPeersForChannel(payload.channelId, "receiver");
+        emitState();
+      });
+
+    ch.subscribe((status) => {
+      if (!running) return;
+      if ((status === "CHANNEL_ERROR" || status === "TIMED_OUT") && usePrivate) {
+        // Fallback smoothly if Realtime Authorization private channels aren't enabled on the Supabase project yet
+        subscribeChannelSignaling(channelId, { usePrivate: false });
+      }
+    });
+    activeSignalChannel = ch;
+  }
+
+  function connectSchoolRealtime({ usePrivate = true } = {}) {
+    if (!db || !running || !schoolId) return;
+    if (schoolChannel) {
+      try {
+        db.removeChannel(schoolChannel);
+      } catch {}
+      schoolChannel = null;
+    }
+
+    connectionState = reconnectAttempts > 0 ? "reconnecting" : "connecting";
+    emitState();
+
+    const topic = `radio-school:${schoolId}:presence`;
+    const ch = db.channel(topic, {
+      config: {
+        private: usePrivate,
+        broadcast: { self: false },
+        presence: { key: userId },
+      },
+    });
+
+    ch.on("presence", { event: "sync" }, syncPresenceFromChannel)
+      .on("presence", { event: "join" }, syncPresenceFromChannel)
+      .on("presence", { event: "leave" }, syncPresenceFromChannel)
+      .on("broadcast", { event: "radio:floor-start" }, ({ payload }) => {
+        if (!payload || payload.fromUserId === userId) return;
+        const target = getChannelById(payload.channelId);
+        if (target) {
+          target.lock = {
+            active_speaker_user_id: payload.fromUserId,
+            active_speaker_name: payload.fromName || "Staff Member",
+            transmission_id: payload.transmissionId,
+            is_emergency: Boolean(payload.isEmergency),
+            transport_mode: payload.transportMode || "webrtc",
+            lock_expires_at: new Date(Date.now() + 45000).toISOString(),
+          };
+        }
+        const delivery = shouldDeliverRadioAudioAlert({
+          channelType: payload.channelType || target?.channel_type || "group",
+          isEmergency: Boolean(payload.isEmergency),
+          recipientAvailability: me?.availability || "available",
+          channelMuted: Boolean(target?.muted),
+        });
+        if (delivery.deliver && (payload.channelType === "broadcast" || payload.channelType === "private")) {
+          if (typeof onIncomingBroadcast === "function") {
+            onIncomingBroadcast({
+              channelId: payload.channelId,
+              channelType: payload.channelType,
+              channelName: payload.channelName || target?.display_name || "SchoolFlow Radio",
+              speakerName: payload.fromName || "School Leadership",
+              isEmergency: Boolean(payload.isEmergency),
+              overrideDnd: delivery.overrideDnd,
+              transmissionId: payload.transmissionId,
+            });
+          }
+        }
+        emitState();
+      })
+      .on("broadcast", { event: "radio:clip-ready" }, ({ payload }) => {
+        if (!payload || payload.fromUserId === userId) return;
+        const target = getChannelById(payload.channelId);
+        const delivery = shouldDeliverRadioAudioAlert({
+          channelType: target?.channel_type || (payload.messageKind === "broadcast_clip" ? "broadcast" : "group"),
+          isEmergency: Boolean(payload.isEmergency),
+          recipientAvailability: me?.availability || "available",
+          channelMuted: Boolean(target?.muted),
+        });
+        loadMessages(payload.channelId).catch(() => {});
+        if (delivery.deliver) {
+          if (typeof onVoiceMessageReceived === "function") {
+            onVoiceMessageReceived(payload);
+          }
+          if (payload.messageKind === "broadcast_clip" || payload.messageKind === "ptt_burst") {
+            playSignedVoiceMessage(payload.messageId, {
+              auto: true,
+              isEmergency: Boolean(payload.isEmergency),
+            }).catch(() => {});
+          }
+        }
+      })
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "radio_channel_locks",
+          filter: `school_id=eq.${schoolId}`,
+        },
+        (evt) => {
+          const row = evt?.new;
+          if (!row?.channel_id) return;
+          const target = getChannelById(row.channel_id);
+          if (target) {
+            target.lock = isFloorLockActive(row) ? row : null;
+            emitState();
+          }
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "staff_radio_presence",
+          filter: `school_id=eq.${schoolId}`,
+        },
+        (evt) => {
+          const row = evt?.new;
+          if (!row?.user_id) return;
+          const person = staff.find((s) => s.user_id === row.user_id);
+          if (person) {
+            person.availability = row.availability;
+            person.status_note = row.status_note || "";
+            person.last_seen_at = row.last_seen_at;
+            emitState();
+          }
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "radio_voice_messages",
+          filter: `school_id=eq.${schoolId}`,
+        },
+        (evt) => {
+          const vm = evt?.new;
+          if (!vm?.channel_id) return;
+          const list = messagesByChannel.get(vm.channel_id) || [];
+          if (!list.some((x) => x.id === vm.id)) {
+            messagesByChannel.set(vm.channel_id, [
+              { ...vm, listened: vm.sender_user_id === userId },
+              ...list,
+            ]);
+            emitState();
+          }
+        }
+      );
+
+    ch.subscribe((status) => {
+      if (!running) return;
+      if (status === "SUBSCRIBED") {
+        reconnectAttempts = 0;
+        connectionState = "connected";
+        trackMyPresence();
+        emitState();
+      } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+        if (usePrivate) {
+          connectSchoolRealtime({ usePrivate: false });
+          return;
+        }
+        connectionState = "reconnecting";
+        emitState();
+        const delay = computeRadioReconnectDelayMs(reconnectAttempts);
+        reconnectAttempts += 1;
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => {
+          if (running) {
+            refreshBootstrap().catch(() => {});
+            connectSchoolRealtime({ usePrivate: false });
+          }
+        }, delay);
+      }
+    });
+
+    schoolChannel = ch;
+  }
+
+  // -------------------------------------------------------------------------
+  // Lifecycle & Data Actions
+  // -------------------------------------------------------------------------
+  async function refreshBootstrap() {
+    const data = await requestApi("/api/radio?view=bootstrap");
+    storageMode = data.storage || "supabase";
+    me = data.me || me;
+    settings = data.settings || settings;
+    staff = Array.isArray(data.staff) ? data.staff : [];
+    channels = Array.isArray(data.channels) ? data.channels : [];
+
+    // Default select School-Wide Broadcast or first channel if none selected
+    if (!activeChannelId || !channels.some((c) => c.id === activeChannelId)) {
+      const bc = channels.find((c) => c.channel_type === "broadcast");
+      activeChannelId = bc?.id || channels[0]?.id || "";
+    }
+    if (activeChannelId && activeSignalChannelId !== activeChannelId && running) {
+      subscribeChannelSignaling(activeChannelId);
+    }
+    emitState();
+    return data;
+  }
+
+  async function loadMessages(channelId) {
+    if (!channelId) return [];
+    const data = await requestApi(`/api/radio?view=messages&channelId=${encodeURIComponent(channelId)}`);
+    const list = Array.isArray(data.messages) ? data.messages : [];
+    messagesByChannel.set(channelId, list);
+    emitState();
+    return list;
+  }
+
+  async function selectChannel(channelId) {
+    if (!channelId) return;
+    if (transmitting) {
+      await stopTransmission();
+    }
+    activeChannelId = channelId;
+    subscribeChannelSignaling(channelId);
+    trackMyPresence();
+    emitState();
+    await loadMessages(channelId).catch(() => {});
+  }
+
+  async function openPrivateChannel(targetUserId) {
+    const resp = await requestApi("/api/radio", {
+      method: "POST",
+      body: { action: "open_private", targetUserId },
+    });
+    await refreshBootstrap();
+    if (resp.channelId) {
+      await selectChannel(resp.channelId);
+    }
+    return resp;
+  }
+
+  async function createGroupChannel({ name, description = "", channelCategory = "colleague", memberUserIds = [] }) {
+    const resp = await requestApi("/api/radio", {
+      method: "POST",
+      body: { action: "create_group", name, description, channelCategory, memberUserIds },
+    });
+    await refreshBootstrap();
+    if (resp.channel?.id) {
+      await selectChannel(resp.channel.id);
+    }
+    return resp;
+  }
+
+  async function updateGroupMembers(channelId, { addUserIds = [], removeUserIds = [] }) {
+    const resp = await requestApi("/api/radio", {
+      method: "POST",
+      body: { action: "update_group_members", channelId, addUserIds, removeUserIds },
+    });
+    await refreshBootstrap();
+    return resp;
+  }
+
+  async function setAvailability(availability, statusNote = "") {
+    const resp = await requestApi("/api/radio", {
+      method: "POST",
+      body: {
+        action: "set_presence",
+        availability,
+        statusNote,
+        activeChannelId: activeChannelId || null,
+      },
+    });
+    if (me) {
+      me = { ...me, availability, statusNote };
+    }
+    const mine = staff.find((s) => s.user_id === userId);
+    if (mine) {
+      mine.availability = availability;
+      mine.status_note = statusNote;
+    }
+    trackMyPresence();
+    emitState();
+    return resp;
+  }
+
+  async function toggleChannelMute(channelId, muted) {
+    await requestApi("/api/radio", {
+      method: "POST",
+      body: { action: "toggle_channel_mute", channelId, muted: Boolean(muted) },
+    });
+    const ch = getChannelById(channelId);
+    if (ch) ch.muted = Boolean(muted);
+    emitState();
+  }
+
+  async function updateRetentionDays(voiceRetentionDays) {
+    const resp = await requestApi("/api/radio", {
+      method: "POST",
+      body: { action: "update_settings", voiceRetentionDays: Number(voiceRetentionDays) },
+    });
+    if (resp.settings) settings = resp.settings;
+    emitState();
+    return resp;
+  }
+
+  async function deleteVoiceMessage(messageId, channelId) {
+    await requestApi("/api/radio", {
+      method: "POST",
+      body: { action: "delete_voice_message", messageId },
+    });
+    if (channelId && messagesByChannel.has(channelId)) {
+      messagesByChannel.set(
+        channelId,
+        messagesByChannel.get(channelId).filter((m) => m.id !== messageId)
+      );
+      emitState();
+    }
+  }
+
+  // Browser safety listeners: release microphone immediately on window blur, hidden tab, or offline
+  function handleVisibilityChange() {
+    if (typeof document !== "undefined" && document.hidden && transmitting) {
+      stopTransmission().catch(() => {});
+    }
+  }
+  function handleWindowBlur() {
+    if (transmitting) {
+      stopTransmission().catch(() => {});
+    }
+  }
+  function handleOffline() {
+    connectionState = "offline";
+    if (transmitting) {
+      stopTransmission({ abort: true }).catch(() => {});
+      emitError("Internet connection dropped during transmission. Microphone released.", { code: "OFFLINE" });
+    }
+    emitState();
+  }
+  function handleOnline() {
+    if (!running) return;
+    connectionState = "reconnecting";
+    emitState();
+    refreshBootstrap()
+      .then(() => connectSchoolRealtime({ usePrivate: true }))
+      .catch(() => {});
+  }
+
+  async function start() {
+    schoolId = typeof getSchoolId === "function" ? String(getSchoolId() || "") : "";
+    userId = typeof getUserId === "function" ? String(getUserId() || "") : "";
+    if (!schoolId || !userId) return;
+    if (running) return;
+    running = true;
+
+    if (typeof window !== "undefined") {
+      window.addEventListener("blur", handleWindowBlur);
+      window.addEventListener("offline", handleOffline);
+      window.addEventListener("online", handleOnline);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+
+    try {
+      const [ice] = await Promise.all([
+        requestApi("/api/radio?view=ice_servers").catch(() => null),
+        refreshBootstrap(),
+      ]);
+      if (ice?.iceServers?.length) {
+        iceServers = ice.iceServers;
+        turnEnabled = Boolean(ice.turnEnabled);
+      }
+      connectSchoolRealtime({ usePrivate: true });
+      if (activeChannelId) {
+        loadMessages(activeChannelId).catch(() => {});
+      }
+    } catch (err) {
+      connectionState = "disconnected";
+      emitError(err?.message || "Could not connect to SchoolFlow Radio.");
+      emitState();
+    }
+
+    // Light safety poll (20s) to keep locks & voice messages fresh even if Realtime drops briefly
+    if (pollFallbackTimer) clearInterval(pollFallbackTimer);
+    pollFallbackTimer = setInterval(() => {
+      if (!running || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+      refreshBootstrap().catch(() => {});
+    }, 20000);
+  }
+
+  function stop() {
+    running = false;
+    stopTransmission({ abort: true }).catch(() => {});
+    cancelVoiceNoteRecording();
+    closeAllPeers();
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (pollFallbackTimer) {
+      clearInterval(pollFallbackTimer);
+      pollFallbackTimer = null;
+    }
+    if (schoolChannel && db) {
+      try {
+        db.removeChannel(schoolChannel);
+      } catch {}
+    }
+    if (activeSignalChannel && db) {
+      try {
+        db.removeChannel(activeSignalChannel);
+      } catch {}
+    }
+    schoolChannel = null;
+    activeSignalChannel = null;
+    activeSignalChannelId = "";
+    onlinePresenceByUser.clear();
+    messagesByChannel.clear();
+    channels = [];
+    staff = [];
+    activeChannelId = "";
+    connectionState = "disconnected";
+
+    if (typeof window !== "undefined") {
+      window.removeEventListener("blur", handleWindowBlur);
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("online", handleOnline);
+    }
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    }
+    emitState();
+  }
+
+  function getSnapshot() {
+    const enrichedStaff = staff.map((s) => {
+      const live = onlinePresenceByUser.get(s.user_id);
+      const isOnline = Boolean(live?.online) || s.user_id === userId;
+      return {
+        ...s,
+        online: isOnline,
+        availability: live?.availability || s.availability || "available",
+        status_note: live?.statusNote ?? s.status_note ?? "",
+      };
+    });
+
+    const activeChannel = getChannelById(activeChannelId);
+    const activeMessages = activeChannelId ? messagesByChannel.get(activeChannelId) || [] : [];
+    const onlineListeners = activeChannelId ? getOnlineListenersForChannel(activeChannelId) : [];
+
+    return {
+      running,
+      storageMode,
+      connectionState,
+      turnEnabled,
+      webrtcFallbackActive,
+      me,
+      settings,
+      staff: enrichedStaff,
+      channels,
+      activeChannelId,
+      activeChannel,
+      activeMessages,
+      onlineListenerCount: onlineListeners.length,
+      transmitting,
+      transmittingChannelId,
+      activeTransmissionId,
+      activeTransportMode,
+      activeIsEmergency,
+      localMicLevel,
+      hasLiveMicStream: Boolean(localMicStream && localMicStream.getTracks().some((t) => t.readyState === "live")),
+      receivingFrom,
+      recordingVoiceNote,
+      voiceNoteChannelId,
+      pendingFailedVoiceNote: Boolean(pendingFailedVoiceNote),
+      hasPendingAutoplay: Boolean(pendingAutoplayStream),
+    };
+  }
+
+  return {
+    start,
+    stop,
+    refreshBootstrap,
+    loadMessages,
+    selectChannel,
+    openPrivateChannel,
+    createGroupChannel,
+    updateGroupMembers,
+    setAvailability,
+    toggleChannelMute,
+    updateRetentionDays,
+    startTransmission,
+    stopTransmission,
+    startVoiceNoteRecording,
+    stopAndSendVoiceNote,
+    cancelVoiceNoteRecording,
+    retryPendingVoiceNote,
+    playSignedVoiceMessage,
+    deleteVoiceMessage,
+    unlockPendingAudioPlayback,
+    getSnapshot,
+    // Expose signaling handlers for deterministic two-account WebRTC integration tests
+    __testHandleOffer: handleIncomingOffer,
+    __testHandleAnswer: handleIncomingAnswer,
+    __testHandleIce: handleIncomingIce,
+    __testSetOnlineUsers: (ids) => {
+      onlinePresenceByUser.clear();
+      for (const id of ids) {
+        onlinePresenceByUser.set(id, { userId: id, online: true, availability: "available" });
+      }
+    },
+  };
+}

@@ -686,7 +686,7 @@ function renderStudentNotices() {
               (safeLink
                 ? `<a href="${esc(safeLink)}" target="_blank" rel="noopener noreferrer" class="btn-sm">Join Session</a>`
                 : m.status === "live"
-                  ? `<button type="button" class="btn-sm" data-student-join-meeting="${esc(m.id)}">Join Live Call</button>`
+                  ? `<button type="button" class="btn-sm" data-student-join-meeting="${esc(m.id)}">${m.can_rejoin ? "Rejoin Meeting" : "Join Meeting"}</button>`
                   : `<span class="sf-meeting-status is-${esc(m.status || "scheduled")}">Scheduled</span>`) +
               `</div></div>`
             );
@@ -770,6 +770,9 @@ async function fetchStudentDashboardData() {
     }
     dashboardData = payload;
     dashboardError = "";
+    if (Array.isArray(payload?.meetings)) {
+      studentNotificationCenter.setLiveMeetings(payload.meetings);
+    }
   } catch (err) {
     dashboardError = err?.message || "Could not load your student dashboard.";
   } finally {
@@ -778,10 +781,29 @@ async function fetchStudentDashboardData() {
   }
 }
 
+async function postStudentMeetingParticipation(action, meetingId) {
+  if (!meetingId || !activeSchoolId) return;
+  try {
+    const token = await getAccessToken();
+    if (!token) return;
+    await fetch("/api/meetings", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "x-schoolflow-portal": "student",
+        "x-schoolflow-school-id": activeSchoolId,
+      },
+      body: JSON.stringify({ action, id: meetingId }),
+    });
+  } catch {}
+}
+
 async function joinStudentMeeting(meeting) {
   if (!meeting) return;
   const safeUrl = sanitizeMeetingExternalUrl(meeting.external_url);
   if (safeUrl) {
+    postStudentMeetingParticipation("join", meeting.id).catch(() => {});
     window.open(safeUrl, "_blank", "noopener,noreferrer");
     return;
   }
@@ -802,12 +824,26 @@ async function joinStudentMeeting(meeting) {
         role: "student",
       },
       isHost: false,
+      isRejoin: Boolean(meeting.can_rejoin),
       schoolName,
-      onLeave: () => {
-        fetchStudentDashboardData().catch(() => {});
+      onJoinedRoom: () => {
+        studentNotificationCenter.setActiveRoomMeetingId(meeting.id);
+        postStudentMeetingParticipation("join", meeting.id).catch(() => {});
+      },
+      onLeave: ({ endedByHost, joinedRoom } = {}) => {
+        studentNotificationCenter.setActiveRoomMeetingId("");
+        if (!endedByHost && joinedRoom) {
+          studentNotificationCenter.markLeftLiveMeeting(meeting.id);
+          postStudentMeetingParticipation("leave", meeting.id)
+            .catch(() => {})
+            .finally(() => fetchStudentDashboardData().catch(() => {}));
+        } else {
+          fetchStudentDashboardData().catch(() => {});
+        }
       },
     });
   } catch (err) {
+    studentNotificationCenter.setActiveRoomMeetingId("");
     showToast(err?.message || "Could not join live meeting.", { type: "error" });
   }
 }

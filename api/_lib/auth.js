@@ -13,7 +13,16 @@ const DEFAULT_PROD_SUPABASE_KEY = "sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFy
 const DEFAULT_STAGING_SUPABASE_URL = "https://jzrxzbejnudzkhbjyxai.supabase.co";
 const DEFAULT_STAGING_SUPABASE_KEY = "sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o";
 
-const STAFF_ROLES = new Set(["admin", "head_teacher", "teacher"]);
+export const STAFF_ROLES = new Set([
+  "admin",
+  "head_teacher",
+  "teacher",
+  "finance",
+  "bursar",
+  "security",
+  "front_desk",
+  "staff",
+]);
 
 function isValidSupabaseUrl(value) {
   if (!value || /\s/.test(value)) return false;
@@ -296,72 +305,82 @@ export async function authenticateSupabaseRequest(req) {
       headers: authHeaders,
     });
 
+    let profile = null;
     if (profileRes.ok) {
       const rows = await profileRes.json().catch(() => []);
-      const profile = Array.isArray(rows) ? rows[0] : null;
-      if (profile && STAFF_ROLES.has(String(profile.role || "").toLowerCase())) {
-        // Resolve all memberships and the session-selected school using the caller JWT.
-        // The legacy profile remains a fallback for clients that have not selected a workspace.
-        let memberships = [];
-        let activeSchoolId = profile.school_id || null;
-        let activeRole = String(profile.role || "").toLowerCase();
-        try {
-          const [membershipsRes, schoolRes, roleRes] = await Promise.all([
-            fetch(`${url}/rest/v1/rpc/schoolflow_my_school_memberships`, {
-              method: "POST",
-              headers: { ...authHeaders, "Content-Type": "application/json" },
-              body: "{}",
-            }),
-            fetch(`${url}/rest/v1/rpc/schoolflow_my_school_id`, {
-              method: "POST",
-              headers: { ...authHeaders, "Content-Type": "application/json" },
-              body: "{}",
-            }),
-            fetch(`${url}/rest/v1/rpc/schoolflow_my_role`, {
-              method: "POST",
-              headers: { ...authHeaders, "Content-Type": "application/json" },
-              body: "{}",
-            }),
-          ]);
-          if (membershipsRes.ok) {
-            const membershipRows = await membershipsRes.json().catch(() => []);
-            memberships = Array.isArray(membershipRows) ? membershipRows : [];
-          }
-          if (schoolRes.ok) {
-            const resolvedSchoolId = await schoolRes.json().catch(() => null);
-            if (typeof resolvedSchoolId === "string" && resolvedSchoolId) activeSchoolId = resolvedSchoolId;
-          }
-          if (roleRes.ok) {
-            const resolvedRole = await roleRes.json().catch(() => null);
-            if (typeof resolvedRole === "string" && resolvedRole) activeRole = resolvedRole;
-          }
-        } catch {
-          // Keep legacy auth available if optional workspace resolution is unavailable.
-        }
+      profile = Array.isArray(rows) ? rows[0] : null;
+    }
 
-        if (requestedSchoolId && requestedSchoolId !== activeSchoolId) {
-          const matchedMembership = memberships.find(
-            (m) =>
-              m?.school_id === requestedSchoolId &&
-              STAFF_ROLES.has(String(m?.role_key || "").toLowerCase())
-          );
-          if (!matchedMembership) {
-            throw httpError(403, "You do not have staff access to the selected school.");
-          }
-          activeSchoolId = requestedSchoolId;
-          activeRole = String(matchedMembership.role_key || activeRole).toLowerCase();
-        }
-
-        return {
-          userId,
-          email: user.email || "",
-          portal: "staff",
-          role: activeRole,
-          schoolId: activeSchoolId,
-          fullName: profile.full_name || "",
-          memberships,
-        };
+    // Resolve all memberships and the session-selected school using the caller JWT.
+    // Supports admin, head_teacher, teacher, finance, bursar, security, front_desk, and staff.
+    let memberships = [];
+    let activeSchoolId = profile?.school_id || null;
+    let activeRole = String(profile?.role || "").toLowerCase();
+    try {
+      const [membershipsRes, schoolRes, roleRes] = await Promise.all([
+        fetch(`${url}/rest/v1/rpc/schoolflow_my_school_memberships`, {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: "{}",
+        }),
+        fetch(`${url}/rest/v1/rpc/schoolflow_my_school_id`, {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: "{}",
+        }),
+        fetch(`${url}/rest/v1/rpc/schoolflow_my_role`, {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: "{}",
+        }),
+      ]);
+      if (membershipsRes.ok) {
+        const membershipRows = await membershipsRes.json().catch(() => []);
+        memberships = Array.isArray(membershipRows) ? membershipRows : [];
       }
+      if (schoolRes.ok) {
+        const resolvedSchoolId = await schoolRes.json().catch(() => null);
+        if (typeof resolvedSchoolId === "string" && resolvedSchoolId) activeSchoolId = resolvedSchoolId;
+      }
+      if (roleRes.ok) {
+        const resolvedRole = await roleRes.json().catch(() => null);
+        if (typeof resolvedRole === "string" && resolvedRole) activeRole = resolvedRole.toLowerCase();
+      }
+    } catch {
+      // Keep legacy auth available if optional workspace resolution is unavailable.
+    }
+
+    const staffMemberships = memberships.filter((m) =>
+      STAFF_ROLES.has(String(m?.role_key || m?.school_role || "").toLowerCase())
+    );
+    const hasStaffAccess = STAFF_ROLES.has(activeRole) || staffMemberships.length > 0;
+
+    if (hasStaffAccess) {
+      if (!STAFF_ROLES.has(activeRole) && staffMemberships.length > 0) {
+        activeSchoolId = staffMemberships[0].school_id || activeSchoolId;
+        activeRole = String(staffMemberships[0].role_key || staffMemberships[0].school_role || "").toLowerCase();
+      }
+
+      if (requestedSchoolId && requestedSchoolId !== activeSchoolId) {
+        const matchedMembership = staffMemberships.find((m) => m?.school_id === requestedSchoolId);
+        if (!matchedMembership) {
+          throw httpError(403, "You do not have staff access to the selected school.");
+        }
+        activeSchoolId = requestedSchoolId;
+        activeRole = String(
+          matchedMembership.role_key || matchedMembership.school_role || activeRole
+        ).toLowerCase();
+      }
+
+      return {
+        userId,
+        email: user.email || "",
+        portal: "staff",
+        role: activeRole,
+        schoolId: activeSchoolId,
+        fullName: profile?.full_name || user.user_metadata?.full_name || "",
+        memberships,
+      };
     }
   }
 

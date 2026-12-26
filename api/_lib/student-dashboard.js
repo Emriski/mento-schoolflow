@@ -13,6 +13,7 @@ import {
   getSupabaseServerConfig,
 } from "./auth.js";
 import { sendJson } from "./gemini.js";
+import { getFallbackInvitationsForUser, getFallbackMeetingsForSchool } from "./meetings.js";
 
 function buildHeaders(req, { useServiceRole = false } = {}) {
   const { url, anonKey } = getSupabaseServerConfig(req);
@@ -61,10 +62,15 @@ function isStudentAnnouncementVisible(row) {
   return audience === "all" || audience === "students";
 }
 
-function isStudentMeetingVisible(meeting, { schoolId, classId }) {
+function isStudentMeetingVisible(meeting, { schoolId, classId, studentId, userId, invitedMeetingIds }) {
   if (!meeting || meeting.school_id !== schoolId) return false;
   const st = String(meeting.status || "").toLowerCase();
   if (st === "cancelled" || st === "ended") return false;
+  if (invitedMeetingIds && invitedMeetingIds.has(meeting.id)) return true;
+  if (meeting.audience_type === "direct_student") {
+    if (meeting.target_user_id && userId && meeting.target_user_id === userId) return true;
+    if (meeting.student_id && studentId && meeting.student_id === studentId) return true;
+  }
   if (meeting.audience_type === "school_community") return true;
   if (meeting.audience_type === "class_parents" && meeting.class_id && classId) {
     return meeting.class_id === classId;
@@ -120,6 +126,7 @@ export async function handleStudentDashboardRequest(req, res) {
     announcementsOut,
     meetingsOut,
     guardiansOut,
+    meetingInvitesOut,
   ] = await Promise.all([
     safeSelect(
       `${url}/rest/v1/schools?select=id,name,logo_url,motto,phone,email,address&id=eq.${encodeURIComponent(
@@ -170,11 +177,17 @@ export async function handleStudentDashboardRequest(req, res) {
       headers
     ),
     safeSelect(
-      `${url}/rest/v1/school_meetings?select=id,school_id,title,description,audience_type,class_id,student_id,status,call_mode,scheduled_for,started_at,host_user_id,host_name,host_role,external_url,created_at&${schoolFilter}&order=scheduled_for.asc,created_at.desc&limit=40`,
+      `${url}/rest/v1/school_meetings?select=id,school_id,title,description,audience_type,class_id,student_id,target_user_id,status,call_mode,scheduled_for,started_at,host_user_id,host_name,host_role,external_url,created_at&${schoolFilter}&order=scheduled_for.asc,created_at.desc&limit=40`,
       headers
     ),
     safeSelect(
       `${url}/rest/v1/student_guardians?select=id,guardian_name,relationship&${schoolFilter}&${studentFilter}&limit=10`,
+      headers
+    ),
+    safeSelect(
+      `${url}/rest/v1/school_meeting_invitations?select=meeting_id,status,has_joined,is_in_room,joined_at,left_at,student_code&${schoolFilter}&recipient_user_id=eq.${encodeURIComponent(
+        auth.userId
+      )}&status=eq.active&limit=100`,
       headers
     ),
   ]);
@@ -198,15 +211,55 @@ export async function handleStudentDashboardRequest(req, res) {
     .filter(isStudentAnnouncementVisible)
     .slice(0, 15);
 
-  const meetings = meetingsOut.rows
+  const inviteByMeetingId = new Map();
+  for (const inv of getFallbackInvitationsForUser(auth.schoolId, auth.userId)) {
+    if (inv?.meeting_id) inviteByMeetingId.set(inv.meeting_id, inv);
+  }
+  for (const inv of meetingInvitesOut?.rows || []) {
+    if (inv?.meeting_id && inv.status === "active") inviteByMeetingId.set(inv.meeting_id, inv);
+  }
+  const invitedMeetingIds = new Set(inviteByMeetingId.keys());
+
+  const mergedMeetingMap = new Map();
+  for (const m of meetingsOut.rows) {
+    if (m?.id) mergedMeetingMap.set(m.id, m);
+  }
+  for (const m of getFallbackMeetingsForSchool(auth.schoolId)) {
+    if (m?.id && !mergedMeetingMap.has(m.id)) mergedMeetingMap.set(m.id, m);
+  }
+
+  const meetings = [...mergedMeetingMap.values()]
     .filter((m) =>
       isStudentMeetingVisible(m, {
         schoolId: auth.schoolId,
         studentId: auth.studentId,
         classId: auth.classId,
+        userId: auth.userId,
+        invitedMeetingIds,
       })
     )
-    .slice(0, 10);
+    .map((m) => {
+      const inv = inviteByMeetingId.get(m.id) || null;
+      const hasJoined = Boolean(inv?.has_joined);
+      const isInRoom = Boolean(inv?.is_in_room && m.status === "live");
+      return {
+        ...m,
+        has_joined: hasJoined,
+        is_in_room: isInRoom,
+        can_rejoin: m.status === "live" && hasJoined && !isInRoom,
+        my_invitation: inv
+          ? {
+              status: inv.status,
+              has_joined: hasJoined,
+              is_in_room: isInRoom,
+              joined_at: inv.joined_at || null,
+              left_at: inv.left_at || null,
+              student_code: inv.student_code || null,
+            }
+          : null,
+      };
+    })
+    .slice(0, 15);
 
   const unavailableSections = [];
   if (!timetableOut.ok) unavailableSections.push("timetable");

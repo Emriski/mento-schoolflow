@@ -385,3 +385,273 @@ export function downloadFeePaymentReceiptPdf(
   doc.save(r.filename || "schoolflow-fee-receipt.pdf");
 }
 
+/**
+ * Generates an official landscape A4 PDF combining the Class-by-Class Fee Collection
+ * breakdown and the Outstanding Debtors & Defaulters Register.
+ */
+export function downloadClassCollectionAndDebtorsPdf({
+  filename = "schoolflow-class-collection-debtors.pdf",
+  schoolName = "SchoolFlow",
+  scopeLabel = "All years · All terms",
+  currencyCode = "NGN",
+  totals = {},
+  classBreakdown = [],
+  debtors = [],
+  logoDataUrl = "",
+  brandColor = "#0f172a",
+} = {}) {
+  const doc = new jsPDF({
+    orientation: "landscape",
+    unit: "pt",
+    format: "a4",
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = 36;
+  const headerRgb = parseHexColorRgb(brandColor, [15, 23, 42]);
+  const generatedOn = new Date().toLocaleString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  // Executive school header band
+  doc.setFillColor(headerRgb[0], headerRgb[1], headerRgb[2]);
+  doc.rect(0, 0, pageWidth, 68, "F");
+
+  let titleX = marginX;
+  const safeLogo = String(logoDataUrl || "").trim();
+  if (safeLogo.startsWith("data:image/png;base64,") || safeLogo.startsWith("data:image/jpeg;base64,")) {
+    try {
+      const imgType = safeLogo.startsWith("data:image/png") ? "PNG" : "JPEG";
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(marginX, 14, 40, 40, 5, 5, "F");
+      doc.addImage(safeLogo, imgType, marginX + 3, 17, 34, 34);
+      titleX = marginX + 50;
+    } catch {
+      titleX = marginX;
+    }
+  }
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(15.5);
+  doc.text(String(schoolName || "SchoolFlow").slice(0, 68), titleX, 28);
+
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(10);
+  doc.setTextColor(226, 232, 240);
+  doc.text("Class Fee Collection & Debtors Report", titleX, 47);
+
+  doc.setFontSize(9);
+  doc.text(`Generated: ${generatedOn}`, pageWidth - marginX, 28, { align: "right" });
+  doc.text(String(scopeLabel || "All terms").slice(0, 64), pageWidth - marginX, 47, { align: "right" });
+
+  // 4-column summary strip
+  const kpiY = 82;
+  const kpiGap = 10;
+  const kpiWidth = (pageWidth - marginX * 2 - kpiGap * 3) / 4;
+  const rateStr = `${Number(totals.collectionRate || 0).toFixed(1)}%`;
+  const kpis = [
+    { label: "EXPECTED FEES", value: formatCurrencyAscii(totals.expectedTotal || 0, currencyCode) },
+    { label: "COLLECTED TO DATE", value: formatCurrencyAscii(totals.collectedTotal || 0, currencyCode) },
+    { label: "OUTSTANDING ARREARS", value: formatCurrencyAscii(totals.outstandingTotal || 0, currencyCode) },
+    { label: "COLLECTION RATE & DEBTORS", value: `${rateStr} · ${Number(totals.debtorCount || debtors.length)} owing` },
+  ];
+
+  kpis.forEach((item, idx) => {
+    const x = marginX + idx * (kpiWidth + kpiGap);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(x, kpiY, kpiWidth, 44, 6, 6, "FD");
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(item.label, x + 10, kpiY + 15);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11);
+    doc.setTextColor(idx === 2 && Number(totals.outstandingTotal || 0) > 0 ? 185 : 15, idx === 2 && Number(totals.outstandingTotal || 0) > 0 ? 28 : 23, idx === 2 && Number(totals.outstandingTotal || 0) > 0 ? 28 : 42);
+    doc.text(String(item.value).slice(0, 34), x + 10, kpiY + 33);
+  });
+
+  let nextY = kpiY + 62;
+
+  // Section 1: Class-by-Class Collection Breakdown
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(11);
+  doc.setTextColor(15, 23, 42);
+  doc.text("1. Class-by-Class Fee Collection Breakdown", marginX, nextY);
+  nextY += 8;
+
+  const classRows = (Array.isArray(classBreakdown) ? classBreakdown : []).map((c) => [
+    c.className || "—",
+    String(c.billedCount ?? 0),
+    String(c.paidCount ?? 0),
+    String(c.partPaidCount ?? 0),
+    String(c.unpaidCount ?? 0),
+    formatCurrencyAscii(c.expectedTotal || 0, currencyCode),
+    formatCurrencyAscii(c.collectedTotal || 0, currencyCode),
+    formatCurrencyAscii(c.outstandingTotal || 0, currencyCode),
+    `${Number(c.collectionRate || 0).toFixed(1)}%`,
+  ]);
+
+  if (classRows.length) {
+    classRows.push([
+      "TOTAL",
+      String(totals.billedCount ?? 0),
+      String(totals.paidCount ?? 0),
+      String(totals.partPaidCount ?? 0),
+      String(totals.unpaidCount ?? 0),
+      formatCurrencyAscii(totals.expectedTotal || 0, currencyCode),
+      formatCurrencyAscii(totals.collectedTotal || 0, currencyCode),
+      formatCurrencyAscii(totals.outstandingTotal || 0, currencyCode),
+      rateStr,
+    ]);
+  }
+
+  autoTable(doc, {
+    startY: nextY,
+    margin: { left: marginX, right: marginX, bottom: 36 },
+    head: [[
+      "Class",
+      "Billed",
+      "Paid",
+      "Part",
+      "Unpaid",
+      "Expected",
+      "Collected",
+      "Outstanding",
+      "Rate",
+    ]],
+    body: classRows.length ? classRows : [["No billed classes in selected scope", "0", "0", "0", "0", "—", "—", "—", "0.0%"]],
+    styles: {
+      font: "helvetica",
+      fontSize: 8.5,
+      cellPadding: 5,
+      textColor: [30, 41, 59],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.4,
+    },
+    headStyles: {
+      fillColor: [30, 58, 138],
+      textColor: [255, 255, 255],
+      fontStyle: "bold",
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    columnStyles: {
+      1: { halign: "right", cellWidth: 48 },
+      2: { halign: "right", cellWidth: 44 },
+      3: { halign: "right", cellWidth: 44 },
+      4: { halign: "right", cellWidth: 50 },
+      5: { halign: "right", cellWidth: 108 },
+      6: { halign: "right", cellWidth: 108 },
+      7: { halign: "right", cellWidth: 108, fontStyle: "bold" },
+      8: { halign: "right", cellWidth: 56, fontStyle: "bold" },
+    },
+    didParseCell(data) {
+      if (data.section === "body" && classRows.length > 1 && data.row.index === classRows.length - 1) {
+        data.cell.styles.fillColor = [241, 245, 249];
+        data.cell.styles.fontStyle = "bold";
+        data.cell.styles.textColor = [15, 23, 42];
+      }
+    },
+  });
+
+  nextY = (doc.lastAutoTable?.finalY || nextY + 90) + 22;
+  if (nextY > doc.internal.pageSize.getHeight() - 120) {
+    doc.addPage();
+    nextY = 48;
+  }
+
+  // Section 2: Outstanding Debtors & Defaulters Register
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(11);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`2. Outstanding Debtors Register (${debtors.length})`, marginX, nextY);
+  nextY += 8;
+
+  const debtorRows = (Array.isArray(debtors) ? debtors : []).map((d) => [
+    d.studentCode ? `${d.studentName} (${d.studentCode})` : d.studentName || "Student",
+    d.className || "—",
+    [d.academicYear, d.term].filter(Boolean).join(" · ") || "—",
+    d.statusLabel || "Unpaid",
+    formatCurrencyAscii(d.due || 0, currencyCode),
+    formatCurrencyAscii(d.paid || 0, currencyCode),
+    formatCurrencyAscii(d.balance || 0, currencyCode),
+    [d.guardianName, d.guardianPhone].filter(Boolean).join(" · ") || "—",
+  ]);
+
+  autoTable(doc, {
+    startY: nextY,
+    margin: { left: marginX, right: marginX, bottom: 36 },
+    head: [[
+      "Student",
+      "Class",
+      "Session / Term",
+      "Status",
+      "Total Due",
+      "Paid",
+      "Balance Owed",
+      "Guardian Contact",
+    ]],
+    body: debtorRows.length
+      ? debtorRows
+      : [["All billed accounts in this scope are paid in full.", "", "", "", "", "", "", ""]],
+    styles: {
+      font: "helvetica",
+      fontSize: 8.5,
+      cellPadding: 5,
+      textColor: [30, 41, 59],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.4,
+      overflow: "linebreak",
+    },
+    headStyles: {
+      fillColor: [15, 23, 42],
+      textColor: [255, 255, 255],
+      fontStyle: "bold",
+    },
+    alternateRowStyles: {
+      fillColor: [248, 250, 252],
+    },
+    columnStyles: {
+      0: { cellWidth: 138 },
+      1: { cellWidth: 68 },
+      2: { cellWidth: 92 },
+      3: { cellWidth: 68 },
+      4: { cellWidth: 90, halign: "right" },
+      5: { cellWidth: 90, halign: "right" },
+      6: { cellWidth: 96, halign: "right", fontStyle: "bold" },
+      7: { cellWidth: "auto" },
+    },
+    didParseCell(data) {
+      if (data.section === "body" && debtorRows.length > 0 && data.column.index === 6) {
+        data.cell.styles.textColor = [185, 28, 28];
+      }
+    },
+    didDrawPage(data) {
+      const pageCount = doc.internal.getNumberOfPages();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      doc.setFontSize(8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        `${schoolName || "SchoolFlow"} · Bursar Class Collection & Debtors Report`,
+        marginX,
+        pageHeight - 16
+      );
+      doc.text(`Page ${data.pageNumber} of ${pageCount}`, pageWidth - marginX, pageHeight - 16, {
+        align: "right",
+      });
+    },
+  });
+
+  doc.save(filename);
+}
+
+

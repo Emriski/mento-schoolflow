@@ -64,6 +64,8 @@ export function formatMeetingAudience(audienceType) {
   const map = {
     staff_only: "Staff Only",
     direct_parent: "Parent Conference",
+    direct_student: "Student Session (Verified ID)",
+    custom_invitees: "Invited Participants",
     class_parents: "Virtual Classroom · Class Parents",
     school_community: "Whole School / PTA",
   };
@@ -152,8 +154,10 @@ export async function openMeetingRoom({
   meeting,
   participant,
   isHost = false,
+  isRejoin = false,
   schoolName = "",
   skipLobby = false,
+  onJoinedRoom,
   onLeave,
   onEndForAll,
 }) {
@@ -251,10 +255,10 @@ export async function openMeetingRoom({
           </div>
 
           <div class="sf-lobby-actions">
-            <button type="button" id="sfLobbyJoinBtn" class="sf-lobby-join-btn">Join Virtual Classroom</button>
+            <button type="button" id="sfLobbyJoinBtn" class="sf-lobby-join-btn">${isRejoin ? "Rejoin Virtual Classroom" : "Join Virtual Classroom"}</button>
             <button type="button" id="sfLobbyCancelBtn" class="sf-call-btn">Cancel</button>
           </div>
-          <p class="sf-lobby-footnote">Direct peer-to-peer WebRTC connection with live whiteboard, screen sharing, and classroom chat.</p>
+          <p class="sf-lobby-footnote">Direct peer-to-peer WebRTC connection with live whiteboard, screen sharing, and classroom chat. Leaving a call keeps the meeting live so you can rejoin anytime.</p>
         </div>
       </div>
     </div>
@@ -1885,6 +1889,11 @@ export async function openMeetingRoom({
     }, 4500);
 
     connectSignalingChannel();
+    if (typeof onJoinedRoom === "function") {
+      try {
+        onJoinedRoom(meeting);
+      } catch {}
+    }
   }
 
   function leave({ silent = false, endedByHost = false } = {}) {
@@ -1933,7 +1942,7 @@ export async function openMeetingRoom({
       activeRoomController = null;
     }
     if (!silent && typeof onLeave === "function") {
-      onLeave({ endedByHost });
+      onLeave({ endedByHost, joinedRoom });
     }
   }
 

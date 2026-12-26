@@ -4,6 +4,8 @@ import { createAudioRecorder, attachMicDictationButton, mountGeminiAssistant, se
 import { mountPwaInstallPrompt } from "./pwa-helper.js";
 import { showToast } from "./toast.js";
 import { openConfirmModal, openPromptModal, printHtmlDocument } from "./dialog-helpers.js";
+import { mountSchoolFlowRadio } from "./radio-ui.js";
+import { formatRadioRoleLabel, isRadioStaffRole } from "./radio-utils.js";
 import {
  DEFAULT_GATE_LATE_CUTOFF,
  normalizeGateCutoffTime,
@@ -51,9 +53,16 @@ import {
  normalizeFeePaymentExportRows,
 } from "./finance-export-utils.js";
 import {
+ downloadClassCollectionAndDebtorsPdf,
  downloadFeePaymentReceiptPdf,
  downloadFeePaymentsPdf,
 } from "./finance-pdf-export.js";
+import {
+ buildBursarCommandSummary,
+ buildClassCollectionCsv,
+ buildDebtorsListCsv,
+ computeQuickPayPreview,
+} from "./bursar-command-utils.js";
 import {
  buildSubscriptionInvoiceModel,
  downloadSubscriptionInvoicePdf,
@@ -339,7 +348,7 @@ function workspaceLoadFailed(error){lastWorkspaceError=error?.message||String(er
 $('retryWorkspaceBtn').addEventListener('click',async()=>{const b=$('retryWorkspaceBtn');b.disabled=true;b.textContent='Retrying…';try{let activeSession=null;const {data:{session},error}=await db.auth.getSession();if(error)throw error;if(!session)throw new Error('Your session has expired. Please sign in again.');activeSession=session;user=session.user;await loadProfile(activeSession);b.classList.add('hidden');b.textContent='Retry loading workspace';}catch(error){workspaceLoadFailed(error)}finally{b.disabled=false}});
 function clearMsg(){$('message').classList.add('hidden')}
 function busy(form,on){form.querySelectorAll('button').forEach(b=>b.disabled=on)}
-const TAB_LABELS={overview:'Dashboard',analytics:'Analytics Centre',attendance:'Attendance',admissions:'Admissions',intake:'My Class Intake',classes:'Classes & Students',results:'Results & Report Cards',academics:'Timetable & Homework',learn:'SchoolFlow Learn',fees:'Fees & Payments',staff:'Staff & Invitations',parents:'Parent Accounts',messages:'Messages',meetings:'Meetings',reports:'Reports',finance:'Finance Ledger',billing:'Subscription & Billing',settings:'Account & Settings'};
+const TAB_LABELS={overview:'Dashboard',analytics:'Analytics Centre',attendance:'Attendance',admissions:'Admissions',intake:'My Class Intake',classes:'Classes & Students',results:'Results & Report Cards',academics:'Timetable & Homework',learn:'SchoolFlow Learn',fees:'Fees & Payments',staff:'Staff & Invitations',parents:'Parent Accounts',messages:'Messages',meetings:'Meetings',radio:'SchoolFlow Radio',reports:'Reports',finance:'Finance Ledger',billing:'Subscription & Billing',settings:'Account & Settings'};
 let unmountStaffLearnLibrary=null,staffLearnMountedSchoolId='';
 function mountStaffLearnLibrary(){
  const root=$('learnLibraryRoot');
@@ -393,6 +402,7 @@ $('staffSidebar')?.addEventListener('click',e=>e.stopPropagation());
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('staffSidebar')?.classList.contains('mobile-open'))closeMobileSidebar()});
 mobileMq.addEventListener?.('change',e=>{if(!e.matches)closeMobileSidebar()});
 $('topMessagesBtn')?.addEventListener('click',()=>setTab('messages'));
+$('topRadioBtn')?.addEventListener('click',()=>setTab('radio'));
 
 function getTeacherAssignedClasses(){
  if(profile?.role!=='teacher')return classes;
@@ -627,6 +637,7 @@ function show(view){
  $('schoolBrandBtn')?.classList.toggle('hidden',!(inApp&&['admin','head_teacher'].includes(profile?.role)));
  $('sessionDebugBtn')?.classList.toggle('hidden',!(signedIn&&(Boolean(billingState?.isPlatformOwner)||hasDebugQueryFlag())));
  $('topNotificationsBtn')?.classList.toggle('hidden',!inApp);
+ $('topRadioBtn')?.classList.toggle('hidden',!inApp);
  $('topMessagesBtn')?.classList.toggle('hidden',!inApp);
  $('topUserProfile')?.classList.toggle('hidden',!signedIn);
  if(view==='setupView'&&user){
@@ -647,7 +658,7 @@ function show(view){
    applyStaffFeatureFlags().catch(()=>{});
 }
 function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>{const isCur=b.dataset.tab===tab;b.classList.toggle('active',isCur);if(isCur)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});['overview','analytics','attendance','admissions','intake','fees','results','academics','learn','classes','staff','parents','reports','messages','meetings','finance','billing','settings'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));if(typeof loadAbsentAlertState==='function')loadAbsentAlertState().catch(()=>{});}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='meetings'){prepareStaffMeetingForm();loadStaffMeetings().catch(e=>msg(e.message||'Unable to load meetings.','error'));}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'){applyStaffProfilePhotoUi();if(['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));}if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin')loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='learn')mountStaffLearnLibrary();if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'));if(tab==='settings'){applyStaffProfilePhotoUi();syncOfficialSchoolNameUi();if(profile?.role==='admin')loadAdmissionNumberConfig().catch(e=>admCfgStatusMsg(e.message||'Unable to load admission number configuration.','error'));}}
+function setTab(tab){if(billingState?.subscription?.isLocked&&tab!=='billing'){renderSubscriptionEnforcement();return}if(tab!=='classes'&&typeof stopRosterInlineScanner==='function')stopRosterInlineScanner();activeTab=tab;closeMobileSidebar();closeGlobalSearch();closeTopUserMenu();if(typeof staffAssistant!=='undefined'&&typeof staffAssistant.refreshPrompts==='function')staffAssistant.refreshPrompts();const crumb=$('activeSectionCrumb');if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=TAB_LABELS[tab]||'Workspace';crumb.classList.toggle('hidden',tab==='overview');}$('workspaceContextBar')?.classList.toggle('hidden',tab==='overview'||tab==='analytics');document.querySelectorAll('[data-tab]').forEach(b=>{const isCur=b.dataset.tab===tab;b.classList.toggle('active',isCur);if(isCur)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});['overview','analytics','attendance','admissions','intake','fees','results','academics','learn','classes','staff','parents','reports','messages','meetings','radio','finance','billing','settings'].forEach(t=>$('tab-'+t)?.classList.toggle('hidden',t!==tab));if(tab==='overview'){renderWorkspaceOverview();loadOverviewAnalytics().catch(()=>{});}if(tab==='analytics'){analyticsCentre.render().catch(()=>{});}if(tab==='attendance'){loadRegister().then(()=>renderRegister()).catch(e=>msg(e.message||'Unable to load attendance.','error'));if(typeof loadAbsentAlertState==='function')loadAbsentAlertState().catch(()=>{});}if(tab==='messages'){prepareStaffNewChat();loadStaffConversations().catch(e=>staffChatStatus(e.message));}if(tab==='meetings'){prepareStaffMeetingForm();loadStaffMeetings().catch(e=>msg(e.message||'Unable to load meetings.','error'));}if(tab==='radio'){if(typeof staffRadioController!=='undefined')staffRadioController.refresh().catch(()=>{});}if(tab==='parents'&&['admin','head_teacher'].includes(profile?.role))loadParentLinks().catch(e=>parentLinkMessage(e.message,'error'));if(tab==='staff'){applyStaffProfilePhotoUi();if(['admin','head_teacher'].includes(profile?.role))loadInvitations().catch(e=>msg(e.message||'Unable to load invitations.','error'));}if(tab==='reports')loadReports().catch(e=>msg(e.message||'Unable to load reports.','error'));if(tab==='admissions'){loadAdmissions().catch(e=>msg(e.message||'Unable to load admissions.','error'));initAdmissionsAutocomplete();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='classes'){initCatchmentMapPanel();renderClasses();renderStudentDirectory();if(['admin','head_teacher'].includes(profile?.role))loadAdmissionNumberConfig({silent:true}).catch(()=>{});}if(tab==='intake')renderIntake();if(tab==='fees'&&profile?.role==='admin'){loadFeeRecords().catch(e=>msg(e.message||'Unable to load school fees.','error'));if(typeof ensureFeeRealtimeChannel==='function')ensureFeeRealtimeChannel();}if(tab==='results')loadResults().catch(e=>msg(e.message||'Unable to load results.','error'));if(tab==='academics')loadAcademicsBoard().catch(e=>msg(e.message||'Unable to load timetable & homework.','error'));if(tab==='learn')mountStaffLearnLibrary();if(tab==='finance')loadFinanceSection(activeFinanceTab).catch(e=>financeMsg(e.message||'Unable to load finance data.','error'));if(tab==='billing')loadBillingStatus().catch(e=>billingMsg(e.message||'Unable to load subscription status.','error'));if(tab==='settings'){applyStaffProfilePhotoUi();syncOfficialSchoolNameUi();if(profile?.role==='admin')loadAdmissionNumberConfig().catch(e=>admCfgStatusMsg(e.message||'Unable to load admission number configuration.','error'));}}
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.tab)));document.querySelectorAll('[data-open-tab]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.openTab)));
 $('staffMobileMoreBtn')?.addEventListener('click',()=>{const menuBtn=$('menuBtn');if(menuBtn)menuBtn.click();});
 
@@ -708,9 +719,9 @@ async function prepareStaffNewChat(){
    if(!error&&Array.isArray(data))colleagues=data;
   }catch{}
   if(!colleagues.length&&Array.isArray(staff)){
-   colleagues=staff.filter(s=>s.id&&s.id!==user?.id&&['admin','head_teacher','teacher'].includes(s.role));
+   colleagues=staff.filter(s=>s.id&&s.id!==user?.id&&isRadioStaffRole(s.role));
   }
-  const roleLabel=r=>r==='admin'?'Admin':r==='head_teacher'?'Head Teacher':'Teacher';
+  const roleLabel=r=>formatRadioRoleLabel(r);
   colleagueSel.innerHTML='<option value="">Choose a colleague</option>'+colleagues.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.full_name||'Staff Member')+' · '+esc(roleLabel(c.role))+'</option>').join('');
   if(!colleagues.length){
    colleagueSel.innerHTML='<option value="">No other staff members in this school yet</option>';
@@ -874,6 +885,11 @@ function resetWorkspaceState(){
  feeRecords=[];
  feePayments=[];
  feePaymentsError='';
+ if(typeof teardownFeeRealtimeChannel==='function')teardownFeeRealtimeChannel();
+ if(typeof closeQuickPayModal==='function')closeQuickPayModal();
+ if(typeof latestBursarSummary!=='undefined')latestBursarSummary=null;
+ if(typeof bursarActiveView!=='undefined')bursarActiveView='classes';
+ if(typeof parentFeeProofs!=='undefined'){parentFeeProofs=[];parentFeeProofsLoadedOnce=false;}
  invitations=[];
  attendanceHistorySessions=[];
  attendanceHistoryCounts=new Map();
@@ -898,6 +914,7 @@ function resetWorkspaceState(){
  if(typeof staffReminderEngine!=='undefined')staffReminderEngine.stop();
  if(typeof staffAnnouncementTicker!=='undefined')staffAnnouncementTicker.clear();
  if(typeof staffNotificationCenter!=='undefined')staffNotificationCenter.stop();
+ if(typeof staffRadioController!=='undefined')staffRadioController.stop();
  if(typeof staffMeetings!=='undefined'){staffMeetings=[];staffMeetingsStorage='supabase';}
  $('staffBookedNotifyBanner')?.classList.add('hidden');
  if(typeof acadStorageMode!=='undefined')acadStorageMode='supabase';
@@ -2764,7 +2781,7 @@ async function loadProfile(authSession=null){
  if(contextError)throw new Error('Could not activate your school workspace: '+contextError.message);
  profile={...profile,school_id:selected.school_id,role:selected.school_role};
  renderWorkspaceSwitcher();
- if(!['admin','head_teacher','teacher'].includes(profile.role)){
+ if(!isRadioStaffRole(profile.role)){
   await db.auth.signOut();user=null;profile=null;show('authView');
   msg('This account does not have a staff role. Please use the portal assigned to your account.','error');return;
  }
@@ -2780,17 +2797,18 @@ async function loadWorkspace(){
  const initials=getProfileInitials(profile.full_name,'SF');
  if($('topUserAvatar'))$('topUserAvatar').innerHTML=renderAvatarInnerHtml({photoUrl:staffProfilePhotoUrl,name:profile.full_name||'Staff',fallbackInitials:initials});
  if($('topUserName'))$('topUserName').textContent=profile.full_name||'Staff';
- if($('topUserRole'))$('topUserRole').textContent=(profile.role||'staff').replace('_',' ');
+ if($('topUserRole'))$('topUserRole').textContent=formatRadioRoleLabel(profile.role||'staff');
  const {data:school,error:schoolError}=await workspaceStep('Loading school details',()=>db.from('schools').select('name,is_demo').eq('id',profile.school_id).maybeSingle());
  if(schoolError)throw new Error('School details failed: '+schoolError.message);
  schoolDisplayName=(school?.name||'').trim()||'SchoolFlow';
  profile={...profile,schools:{...(profile.schools||{}),name:schoolDisplayName}};
  workspaceMemberships=workspaceMemberships.map(m=>m.school_id===profile.school_id?{...m,school_name:schoolDisplayName}:m);
  renderWorkspaceSwitcher();
- $('welcomeSub').textContent=(school?.name||'School workspace')+' · '+profile.role.replace('_',' ');
- $('roleBadge').textContent=profile.role.replace('_',' ');
+ $('welcomeSub').textContent=(school?.name||'School workspace')+' · '+formatRadioRoleLabel(profile.role||'staff');
+ $('roleBadge').textContent=formatRadioRoleLabel(profile.role||'staff');
  $('demoWorkspaceBadge')?.classList.toggle('hidden',!Boolean(school?.is_demo));
  const canManageLeadership=['admin','head_teacher'].includes(profile.role);
+ const isTeachingOrLead=['admin','head_teacher','teacher'].includes(profile.role);
  $('schoolBrandBtn')?.classList.toggle('hidden',!canManageLeadership);
  $('schoolNameSettingsSection')?.classList.toggle('hidden',profile.role!=='admin');
  $('schoolBrandNameEditWrap')?.classList.toggle('hidden',profile.role!=='admin');
@@ -2798,11 +2816,15 @@ async function loadWorkspace(){
  loadAndApplySchoolBrandLogo().catch(()=>{});
  applyStaffProfilePhotoUi();
  loadMyStaffProfilePhoto().catch(()=>{});
- document.querySelector('[data-tab="admissions"]').classList.toggle('hidden',!canManageLeadership);
- document.querySelector('[data-tab="intake"]').classList.toggle('hidden',profile.role!=='teacher');
- document.querySelector('[data-tab="fees"]').classList.toggle('hidden',profile.role!=='admin');
- document.querySelector('[data-tab="parents"]').classList.toggle('hidden',!canManageLeadership);
- document.querySelector('[data-tab="settings"]')?.classList.toggle('hidden',!['admin','head_teacher','teacher'].includes(profile.role));
+ document.querySelector('[data-tab="admissions"]')?.classList.toggle('hidden',!canManageLeadership);
+ document.querySelector('[data-tab="intake"]')?.classList.toggle('hidden',profile.role!=='teacher');
+ document.querySelector('[data-tab="fees"]')?.classList.toggle('hidden',profile.role!=='admin');
+ document.querySelector('[data-tab="parents"]')?.classList.toggle('hidden',!canManageLeadership);
+ ['classes','attendance','results','academics','learn','reports'].forEach(t=>{
+  document.querySelector('[data-tab="'+t+'"]')?.classList.toggle('hidden',!isTeachingOrLead);
+ });
+ document.querySelector('[data-tab="radio"]')?.classList.toggle('hidden',!isRadioStaffRole(profile.role));
+ document.querySelector('[data-tab="settings"]')?.classList.toggle('hidden',!isRadioStaffRole(profile.role));
  $('admCfgSectionWrap')?.classList.toggle('hidden',profile.role!=='admin');
  $('openAdmissionNumberSettingsBtn')?.classList.toggle('hidden',profile.role!=='admin');
  $('admissionAutoCodeConfigureBtn')?.classList.toggle('hidden',profile.role!=='admin');
@@ -2822,15 +2844,18 @@ async function loadWorkspace(){
  $('admissionDate').value=today();
  staffAnnouncementTicker.refresh().catch(()=>{});
  if(typeof staffNotificationCenter!=='undefined')staffNotificationCenter.start();
- await workspaceStep('Loading staff',loadStaff);
- await workspaceStep('Loading classes',loadClasses);
- await workspaceStep('Loading students',loadStudents);
- if(canManageLeadership){
-  await workspaceStep('Loading guardians',loadGuardians);
-  renderStudentDirectory();
+ if(typeof staffRadioController!=='undefined'&&isRadioStaffRole(profile.role))staffRadioController.start().catch(()=>{});
+ await workspaceStep('Loading staff',loadStaff).catch(()=>{});
+ if(isTeachingOrLead){
+  await workspaceStep('Loading classes',loadClasses);
+  await workspaceStep('Loading students',loadStudents);
+  if(canManageLeadership){
+   await workspaceStep('Loading guardians',loadGuardians);
+   renderStudentDirectory();
+  }
+  await workspaceStep('Loading attendance',loadRegister);
+  await workspaceStep('Loading admissions',loadAdmissions);
  }
- await workspaceStep('Loading attendance',loadRegister);
- await workspaceStep('Loading admissions',loadAdmissions);
  renderRegister();renderClasses();renderStaff();renderIntake();
  if(canManageLeadership){
   renderParentLinks();
@@ -2941,6 +2966,7 @@ function syncAllClassDropdowns(){
  preserveSelect('attendanceHistoryClass',allOpts);
  preserveSelect('directoryClass',allOpts);
  preserveSelect('mapClassFilter',allOpts);
+ preserveSelect('feeFilterClass','<option value="all">All classes</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''),'all');
  preserveSelect('studentCsvDefaultClass','<option value="">Require class_name in CSV</option>'+classes.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''));
  if($('acadClassSelect')){
   const prevAcad=$('acadClassSelect').value;
@@ -3688,6 +3714,7 @@ function renderFees(){
  if(profile?.role!=='admin')return;
  const year=$('feeFilterYear')?.value||'all';
  const term=$('feeFilterTerm')?.value||'all';
+ const classFilter=$('feeFilterClass')?.value||'all';
  const statusFilter=$('feeFilterStatus')?.value||'all';
  const query=($('feeSearch')?.value||'').trim().toLowerCase();
  const studentById=new Map(students.map(s=>[s.id,s]));
@@ -3721,8 +3748,13 @@ function renderFees(){
   return String(a.student.full_name||'').localeCompare(String(b.student.full_name||''));
  });
 
- const filtered=rows.filter(x=>{
+ const scopedRows=classFilter==='all'
+  ?rows
+  :rows.filter(x=>(x.student.class_id||'__unassigned__')===classFilter);
+
+ const filtered=scopedRows.filter(x=>{
   if(statusFilter==='has_record'&&!x.hasRecord)return false;
+  if(statusFilter==='debtors'&&(!x.hasRecord||x.balance<=0))return false;
   if(['paid','part_payment','unpaid'].includes(statusFilter)&&x.status!==statusFilter)return false;
   if(query){
    const hay=[x.student.full_name,x.student.student_code,classById.get(x.student.class_id)?.name,x.record?.academic_year,x.record?.term,x.record?.note].filter(Boolean).join(' ').toLowerCase();
@@ -3731,11 +3763,12 @@ function renderFees(){
   return true;
  });
 
- $('feePaidCount').textContent=String(rows.filter(x=>x.status==='paid').length);
- $('feePartCount').textContent=String(rows.filter(x=>x.status==='part_payment').length);
- $('feeUnpaidCount').textContent=String(rows.filter(x=>x.status==='unpaid').length);
- $('feeCollected').textContent=money(matchingRecords.reduce((sum,r)=>sum+(Number(r.amount_paid)||0),0));
- const scopeLabel=(year==='all'?'All years':year)+' · '+(term==='all'?'All terms':term);
+ $('feePaidCount').textContent=String(scopedRows.filter(x=>x.status==='paid').length);
+ $('feePartCount').textContent=String(scopedRows.filter(x=>x.status==='part_payment').length);
+ $('feeUnpaidCount').textContent=String(scopedRows.filter(x=>x.status==='unpaid').length);
+ $('feeCollected').textContent=money(scopedRows.reduce((sum,x)=>sum+(x.hasRecord?x.paid:0),0));
+ const classScopeLabel=classFilter==='all'?'All classes':(classById.get(classFilter)?.name||'Selected class');
+ const scopeLabel=(year==='all'?'All years':year)+' · '+(term==='all'?'All terms':term)+(classFilter==='all'?'':(' · '+classScopeLabel));
  $('feeRecordCount').textContent=matchingRecords.length+' fee '+(matchingRecords.length===1?'record':'records')+' · '+scopeLabel;
 
  const notice=$('feeAutoFilterNotice');
@@ -3747,7 +3780,7 @@ function renderFees(){
    notice.classList.remove('hidden');
   }else if(feeRecords.length>0){
    notice.className='message';
-   notice.textContent='Showing '+matchingRecords.length+' saved fee '+(matchingRecords.length===1?'record':'records')+' across '+scopeLabel+' (out of '+feeRecords.length+' total in your school). Records with saved fees appear first.';
+   notice.textContent='Showing '+scopedRows.filter(x=>x.hasRecord).length+' saved fee '+(scopedRows.filter(x=>x.hasRecord).length===1?'record':'records')+' across '+scopeLabel+' (out of '+feeRecords.length+' total in your school). Records with saved fees appear first.';
    notice.classList.remove('hidden');
   }else{
    notice.classList.add('hidden');
@@ -3773,8 +3806,9 @@ function renderFees(){
   const waHref=(x.record&&x.balance>0&&typeof buildFeeReminderWhatsappUrl==='function')
    ?buildFeeReminderWhatsappUrl({student:x.student,className:clsName,guardian:g,year:editYear,term:editTerm,due:x.due,paid:x.paid,balance:x.balance})
    :'';
-  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(x.student.full_name)+'</strong> <small class="muted">· '+esc(periodTag)+'</small><br><small>'+esc(x.student.student_code||'No student ID')+' · '+esc(clsName)+'</small><br><small>Due: '+(x.record?esc(money(x.due)):'Not set')+' · Paid: '+esc(money(x.paid))+' · Balance: '+(x.record?esc(money(x.balance)):'Not set')+'</small><br><span class="status">'+esc(statusLabel)+'</span>'+(x.record?.note?'<br><small>Note: '+esc(x.record.note)+'</small>':'')+'</div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(waHref?'<a class="sf-wa-link" href="'+esc(waHref)+'" target="_blank" rel="noopener noreferrer">WhatsApp reminder</a>':'')+(x.record?'<button type="button" class="secondary btn-sm" data-print-statement="'+esc(x.record.id)+'">Statement</button>':'')+'<button type="button" class="secondary" data-fee-edit="'+esc(x.student.id)+'" data-fee-year="'+esc(editYear)+'" data-fee-term="'+esc(editTerm)+'" data-fee-due="'+(x.record?esc(String(x.due)):'')+'" data-fee-paid="'+esc(String(x.paid))+'" data-fee-note="'+esc(x.record?.note||'')+'">Record / update</button></div></div>';
+  return '<div class="item"><div style="flex:1;min-width:0"><strong>'+esc(x.student.full_name)+'</strong> <small class="muted">· '+esc(periodTag)+'</small><br><small>'+esc(x.student.student_code||'No student ID')+' · '+esc(clsName)+'</small><br><small>Due: '+(x.record?esc(money(x.due)):'Not set')+' · Paid: '+esc(money(x.paid))+' · Balance: '+(x.record?esc(money(x.balance)):'Not set')+'</small><br><span class="status">'+esc(statusLabel)+'</span>'+(x.record?.note?'<br><small>Note: '+esc(x.record.note)+'</small>':'')+'</div><div class="row-tight" style="flex-wrap:wrap;justify-content:flex-end">'+(waHref?'<a class="sf-wa-link" href="'+esc(waHref)+'" target="_blank" rel="noopener noreferrer">WhatsApp reminder</a>':'')+(x.record?'<button type="button" class="secondary btn-sm" data-print-statement="'+esc(x.record.id)+'">Statement</button>':'')+'<button type="button" class="btn-sm" data-quick-pay="'+esc(x.student.id)+'" data-qp-year="'+esc(editYear)+'" data-qp-term="'+esc(editTerm)+'">Quick pay</button><button type="button" class="secondary btn-sm" data-fee-edit="'+esc(x.student.id)+'" data-fee-year="'+esc(editYear)+'" data-fee-term="'+esc(editTerm)+'" data-fee-due="'+(x.record?esc(String(x.due)):'')+'" data-fee-paid="'+esc(String(x.paid))+'" data-fee-note="'+esc(x.record?.note||'')+'">Edit</button></div></div>';
  }).join('')||'<p class="muted">No students or fee records match this filter.</p>';
+ if(typeof renderBursarCommandCentre==='function')renderBursarCommandCentre();
  if(typeof renderFeeReminderBar==='function')renderFeeReminderBar(filtered,classById,guardianByStudent);
  if(typeof updateBulkFeePreview==='function')updateBulkFeePreview();
  if(typeof updateArrearsPreview==='function')updateArrearsPreview();
@@ -3786,11 +3820,12 @@ $('feeAutoFilterNotice')?.addEventListener('click',e=>{
  if(!e.target.closest('[data-fee-show-all]'))return;
  if($('feeFilterYear'))$('feeFilterYear').value='all';
  if($('feeFilterTerm'))$('feeFilterTerm').value='all';
+ if($('feeFilterClass'))$('feeFilterClass').value='all';
  if($('feeFilterStatus'))$('feeFilterStatus').value='all';
  renderFees();
 });
 $('feeFilterYear')?.addEventListener('change',renderFees);
-['feeFilterTerm','feeFilterStatus'].forEach(id=>$(id)?.addEventListener('change',renderFees));
+['feeFilterTerm','feeFilterClass','feeFilterStatus'].forEach(id=>$(id)?.addEventListener('change',renderFees));
 $('feeSearch')?.addEventListener('input',renderFees);
 $('feePaymentHistory')?.addEventListener('click',e=>{
  const pdfBtn=e.target.closest('button[data-download-payment-pdf]');
@@ -3804,6 +3839,15 @@ $('feePaymentHistory')?.addEventListener('click',e=>{
  if(pBtn&&typeof openFeeReceiptModal==='function')openFeeReceiptModal({paymentId:pBtn.dataset.printPayment});
 });
 $('feeList')?.addEventListener('click',e=>{
+ const qpBtn=e.target.closest('button[data-quick-pay]');
+ if(qpBtn&&typeof openQuickPayModal==='function'){
+  openQuickPayModal({
+   studentId:qpBtn.dataset.quickPay,
+   year:qpBtn.dataset.qpYear||'',
+   term:qpBtn.dataset.qpTerm||'',
+  });
+  return;
+ }
  const stBtn=e.target.closest('button[data-print-statement]');
  if(stBtn&&typeof openFeeReceiptModal==='function'){openFeeReceiptModal({feeRecordId:stBtn.dataset.printStatement});return}
  const b=e.target.closest('button[data-fee-edit]');if(!b)return;
@@ -3885,6 +3929,7 @@ function renderParentFeeProofs(){
  if(!panel||!list)return;
  if(!parentFeeProofs.length){
   panel.classList.add('hidden');
+  if(typeof renderBursarCommandCentre==='function')renderBursarCommandCentre();
   return;
  }
  panel.classList.remove('hidden');
@@ -3907,6 +3952,7 @@ function renderParentFeeProofs(){
    +(p.review_note?'<br><small>Admin note: '+esc(p.review_note)+'</small>':'')
    +'</div>'+actions+'</div>';
  }).join('');
+ if(typeof renderBursarCommandCentre==='function')renderBursarCommandCentre();
 }
 $('refreshParentProofsBtn')?.addEventListener('click',()=>loadParentFeeProofs());
 $('parentFeeProofsList')?.addEventListener('click',async e=>{
@@ -5321,12 +5367,12 @@ $('printReportCard').addEventListener('click',()=>{
 });
 
 function renderStaff(){
- const activeStaff=staff.filter(p=>['admin','head_teacher','teacher'].includes(p.role));
+ const activeStaff=staff.filter(p=>isRadioStaffRole(p.role));
  $('staffList').innerHTML=activeStaff.map(p=>{
   const isSelf=Boolean(user?.id&&p.id===user.id);
   const photoUrl=isSelf?staffProfilePhotoUrl:'';
   const avatarInner=renderAvatarInnerHtml({photoUrl,name:p.full_name||'Staff',fallbackInitials:getProfileInitials(p.full_name,'SF')});
-  const roleLabel=String(p.role||'staff').replace('_',' ');
+  const roleLabel=formatRadioRoleLabel(p.role||'staff');
   return '<div class="item"><div class="sf-staff-row-identity"><div class="sf-staff-avatar'+(photoUrl?' has-photo':'')+'" aria-hidden="true">'+avatarInner+'</div><div style="flex:1;min-width:0"><strong>'+esc(p.full_name)+(isSelf?' <span class="status" style="margin-left:6px">You</span>':'')+'</strong><br><small>'+esc(roleLabel)+'</small></div></div><div class="row-tight" style="gap:8px;flex-wrap:wrap">'+(isSelf?'<button type="button" class="secondary btn-sm" data-edit-own-staff-photo="1">Edit Profile Photo</button>':'')+(profile?.role==='admin'&&p.role==='teacher'?'<button type="button" class="danger btn-sm" data-remove-teacher="'+esc(p.id)+'">Remove from school</button>':'')+'</div></div>';
  }).join('')||'<p class="muted">No staff profiles found.</p>';
  analyticsCentre.renderModuleStrips('staff');
@@ -7175,7 +7221,7 @@ $('signInForm').addEventListener('submit',async e=>{e.preventDefault();const f=e
 $('signUpForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);clearMsg();try{const {data,error}=await db.auth.signUp({email:$('newEmail').value.trim().toLowerCase(),password:$('newPassword').value,options:{data:{full_name:$('newName').value.trim()},emailRedirectTo:staffPortalRedirectUrl()}});if(error)throw error;if(!data.session){msg('Account created. Check your email to confirm it, then sign in. After sign-in, use the first-administrator setup option only if you are creating a new school.','success')}else{user=data.user;if($('firstAdmin').checked){show('setupView');$('setupFullName').value=$('newName').value.trim()}else{const {error:inviteError}=await db.rpc('schoolflow_accept_invite',{p_full_name:$('newName').value.trim()});if(inviteError){show('authView');msg('Account was created, but the invitation could not be accepted: '+inviteError.message+'. Confirm that the invitation exists for this exact email, then sign in again.','error')}else{await loadProfile(data.session)}}}}catch(e){msg(e.message,'error')}finally{busy(f,false)}});
 $('setupForm').addEventListener('submit',async e=>{e.preventDefault();const f=e.currentTarget;busy(f,true);try{const {data,error}=await db.rpc('schoolflow_setup_school',{p_school_name:$('schoolName').value.trim(),p_full_name:$('setupFullName').value.trim()});if(error)throw error;await loadProfile();msg('School workspace created.','success')}catch(e){msg(e.message,'error')}finally{busy(f,false)}});
 $('acceptInviteBtn').addEventListener('click',async()=>{const b=$('acceptInviteBtn');b.disabled=true;try{const fullName=$('setupFullName').value.trim();if(!fullName)throw new Error('Enter your full name first.');const {error}=await db.rpc('schoolflow_accept_invite',{p_full_name:fullName});if(error)throw error;await loadProfile();msg('Staff invitation accepted.','success')}catch(e){msg(e.message,'error')}finally{b.disabled=false}});
-$('signOutBtn').addEventListener('click',async()=>{closeTopUserMenu();if(typeof closeStaffPhotoModal==='function')closeStaffPhotoModal();if(typeof closeSessionDebugModal==='function')closeSessionDebugModal();if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();if(typeof closeExpenseReceiptModal==='function')closeExpenseReceiptModal();if(typeof closeSchoolBrandModal==='function')closeSchoolBrandModal();if(typeof closeEditClassModal==='function')closeEditClassModal();if(typeof closeDeleteClassModal==='function')closeDeleteClassModal();if(typeof closeQrScannerModal==='function')closeQrScannerModal();if(typeof closeQrBadgesModal==='function')closeQrBadgesModal();if(typeof closeStudentIdCardModal==='function')closeStudentIdCardModal();if(typeof closeIdCardCustomizeModal==='function')closeIdCardCustomizeModal();if(typeof closeIdCardVerifyModal==='function')closeIdCardVerifyModal();if(typeof stopRosterInlineScanner==='function')stopRosterInlineScanner({hideDeck:true});teardownAllAttendanceRealtime();resetMapsAvailabilityCache();await db.auth.signOut();user=null;profile=null;staffProfilePhotoPath='';staffProfilePhotoUrl='';staffPhotoSignedRefreshTried=false;lastWorkspaceError=null;currentRegisterSession=null;marks={};markRecordIds.clear();resetWorkspaceState();applySchoolBrandLogo({logoDataUrl:'',defaultName:'SchoolFlow',updateBrandName:true});show('authView');msg('Signed out.','success')});
+$('signOutBtn').addEventListener('click',async()=>{closeTopUserMenu();if(typeof closeStaffPhotoModal==='function')closeStaffPhotoModal();if(typeof closeSessionDebugModal==='function')closeSessionDebugModal();if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();if(typeof closeQuickPayModal==='function')closeQuickPayModal();if(typeof closeExpenseReceiptModal==='function')closeExpenseReceiptModal();if(typeof closeSchoolBrandModal==='function')closeSchoolBrandModal();if(typeof closeEditClassModal==='function')closeEditClassModal();if(typeof closeDeleteClassModal==='function')closeDeleteClassModal();if(typeof closeQrScannerModal==='function')closeQrScannerModal();if(typeof closeQrBadgesModal==='function')closeQrBadgesModal();if(typeof closeStudentIdCardModal==='function')closeStudentIdCardModal();if(typeof closeIdCardCustomizeModal==='function')closeIdCardCustomizeModal();if(typeof closeIdCardVerifyModal==='function')closeIdCardVerifyModal();if(typeof stopRosterInlineScanner==='function')stopRosterInlineScanner({hideDeck:true});teardownAllAttendanceRealtime();if(typeof teardownFeeRealtimeChannel==='function')teardownFeeRealtimeChannel();resetMapsAvailabilityCache();await db.auth.signOut();user=null;profile=null;staffProfilePhotoPath='';staffProfilePhotoUrl='';staffPhotoSignedRefreshTried=false;lastWorkspaceError=null;currentRegisterSession=null;marks={};markRecordIds.clear();resetWorkspaceState();applySchoolBrandLogo({logoDataUrl:'',defaultName:'SchoolFlow',updateBrandName:true});show('authView');msg('Signed out.','success')});
 const analyticsCentre=createAnalyticsCentre(()=>({
  db,
  user,
@@ -7194,7 +7240,7 @@ const analyticsCentre=createAnalyticsCentre(()=>({
  openStudentProfile
 }));
 async function start(){if(recoveryMode)return;applyStaffFeatureFlags().catch(()=>{});try{const {data:{session},error}=await db.auth.getSession();if(error)throw error;if(recoveryMode)return;if(!session){show('authView');return}user=session.user;logAuthSessionMetadata('session_restore',{session,authUser:session.user,profileRecord:null});await loadProfile(session)}catch(e){if(user){workspaceLoadFailed(e)}else{show('authView');msg('Unable to check your sign-in session: '+(e.message||'Please refresh and try again.'),'error')}}}
-db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('authView').classList.add('hidden');$('setupView').classList.add('hidden');$('appView').classList.add('hidden');$('recoveryView').classList.remove('hidden');msg('Choose a new password to finish recovering your account.','');return}if(event==='SIGNED_OUT'){recoveryMode=false;if(typeof closeSessionDebugModal==='function')closeSessionDebugModal();if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();teardownAllAttendanceRealtime();resetMapsAvailabilityCache();user=null;profile=null;lastWorkspaceError=null;currentRegisterSession=null;marks={};markRecordIds.clear();classes=[];students=[];staff=[];guardians=[];resetWorkspaceState();show('authView')}});
+db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('authView').classList.add('hidden');$('setupView').classList.add('hidden');$('appView').classList.add('hidden');$('recoveryView').classList.remove('hidden');msg('Choose a new password to finish recovering your account.','');return}if(event==='SIGNED_OUT'){recoveryMode=false;if(typeof closeSessionDebugModal==='function')closeSessionDebugModal();if(typeof closeFeeReceiptModal==='function')closeFeeReceiptModal();if(typeof closeQuickPayModal==='function')closeQuickPayModal();teardownAllAttendanceRealtime();if(typeof teardownFeeRealtimeChannel==='function')teardownFeeRealtimeChannel();resetMapsAvailabilityCache();user=null;profile=null;lastWorkspaceError=null;currentRegisterSession=null;marks={};markRecordIds.clear();classes=[];students=[];staff=[];guardians=[];resetWorkspaceState();show('authView')}});
 /* Gemini dictation add-ons for Teacher remarks and Staff messages */
 attachMicDictationButton($('dictateRemarkBtn'),$('resultRemarks'),{context:'remarks',statusEl:$('dictateRemarkStatus'),append:true});
 attachMicDictationButton($('dictateStaffChatBtn'),$('staffChatBody'),{context:'general',statusEl:$('staffChatStatus'),append:true});
@@ -8570,6 +8616,733 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();
   closeFeeReceiptModal();
  }
+ if(e.key==='Escape'&&!$('quickPayBackdrop')?.classList.contains('hidden')){
+  e.preventDefault();
+  closeQuickPayModal();
+ }
+});
+
+/* =========================================================================
+ * Bursar Command Centre: Class Collection, Debtors Desk, PDF/CSV Exports,
+ * One-Tap Quick Pay Modal with Instant Receipt Preview & Real-Time Sync
+ * ========================================================================= */
+let bursarActiveView='classes';
+let latestBursarSummary=null;
+let feeRealtimeChannel=null;
+let feeRealtimeDebounceTimer=null;
+let activeQuickPayReceipt=null;
+
+function teardownFeeRealtimeChannel(){
+ if(feeRealtimeDebounceTimer){
+  clearTimeout(feeRealtimeDebounceTimer);
+  feeRealtimeDebounceTimer=null;
+ }
+ if(feeRealtimeChannel){
+  try{db.removeChannel(feeRealtimeChannel);}catch(_e){}
+  feeRealtimeChannel=null;
+ }
+}
+
+function scheduleFeeRealtimeRefresh(){
+ if(profile?.role!=='admin')return;
+ if(feeRealtimeDebounceTimer)clearTimeout(feeRealtimeDebounceTimer);
+ feeRealtimeDebounceTimer=setTimeout(()=>{
+  feeRealtimeDebounceTimer=null;
+  if(profile?.role!=='admin'||!profile?.school_id)return;
+  analyticsCentre.invalidate(['fees','finance']);
+  loadFeeRecords().catch(()=>{});
+  if(typeof loadParentFeeProofs==='function')loadParentFeeProofs().catch(()=>{});
+  if(activeTab==='finance'&&typeof loadFinanceFees==='function')loadFinanceFees().catch(()=>{});
+ },350);
+}
+
+function ensureFeeRealtimeChannel(){
+ if(profile?.role!=='admin'||!profile?.school_id)return;
+ if(feeRealtimeChannel)return;
+ try{
+  const filter='school_id=eq.'+profile.school_id;
+  feeRealtimeChannel=db
+   .channel('schoolflow-fees-'+profile.school_id)
+   .on('postgres_changes',{event:'*',schema:'public',table:'school_fee_records',filter},scheduleFeeRealtimeRefresh)
+   .on('postgres_changes',{event:'*',schema:'public',table:'school_fee_payments',filter},scheduleFeeRealtimeRefresh)
+   .on('postgres_changes',{event:'*',schema:'public',table:'school_fee_proofs',filter},scheduleFeeRealtimeRefresh)
+   .subscribe();
+ }catch(_e){
+  feeRealtimeChannel=null;
+ }
+}
+
+function downloadRawCsvFile(filename,csvContent){
+ const blob=new Blob([csvContent],{type:'text/csv;charset=utf-8;'});
+ const url=URL.createObjectURL(blob);
+ const a=document.createElement('a');
+ a.href=url;
+ a.download=filename;
+ document.body.appendChild(a);
+ a.click();
+ a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
+function setBursarView(view){
+ bursarActiveView=view==='debtors'?'debtors':'classes';
+ const clsTab=$('bursarTabClasses'),debTab=$('bursarTabDebtors');
+ const clsPanel=$('bursarClassView'),debPanel=$('bursarDebtorsView');
+ if(clsTab){
+  const isCls=bursarActiveView==='classes';
+  clsTab.classList.toggle('is-active',isCls);
+  clsTab.setAttribute('aria-selected',isCls?'true':'false');
+ }
+ if(debTab){
+  const isDeb=bursarActiveView==='debtors';
+  debTab.classList.toggle('is-active',isDeb);
+  debTab.setAttribute('aria-selected',isDeb?'true':'false');
+ }
+ clsPanel?.classList.toggle('hidden',bursarActiveView!=='classes');
+ debPanel?.classList.toggle('hidden',bursarActiveView!=='debtors');
+}
+
+function getBursarScopeLabel(){
+ const year=$('feeFilterYear')?.value||'all';
+ const term=$('feeFilterTerm')?.value||'all';
+ const classFilter=$('feeFilterClass')?.value||'all';
+ const clsObj=classFilter!=='all'?classes.find(c=>c.id===classFilter):null;
+ const yearTxt=year==='all'?'All years':year;
+ const termTxt=term==='all'?'All terms':term;
+ const clsTxt=classFilter==='all'?'All classes':(clsObj?.name||'Selected class');
+ return yearTxt+' · '+termTxt+' · '+clsTxt;
+}
+
+function renderBursarCommandCentre(){
+ const section=$('bursarCommandSection');
+ if(!section||profile?.role!=='admin')return;
+ const yearFilter=$('feeFilterYear')?.value||'all';
+ const termFilter=$('feeFilterTerm')?.value||'all';
+ const classFilter=$('feeFilterClass')?.value||'all';
+ const searchQuery=($('feeSearch')?.value||'').trim();
+
+ const summary=buildBursarCommandSummary({
+  feeRecords,
+  feePayments,
+  students,
+  classes,
+  guardians,
+  parentProofs:typeof parentFeeProofs!=='undefined'?parentFeeProofs:[],
+  yearFilter,
+  termFilter,
+  classFilter,
+  searchQuery,
+ });
+ latestBursarSummary=summary;
+
+ const scopeLabel=getBursarScopeLabel();
+ if($('bursarScopeMeta'))$('bursarScopeMeta').textContent=scopeLabel;
+ if($('bursarDebtorTabCount'))$('bursarDebtorTabCount').textContent=String(summary.debtors.length);
+
+ const activeBanner=$('bursarActiveClassBanner');
+ if(activeBanner){
+  if(classFilter!=='all'){
+   const clsName=classes.find(c=>c.id===classFilter)?.name||'Selected class';
+   if($('bursarActiveClassLabel'))$('bursarActiveClassLabel').textContent='Focused on '+clsName;
+   activeBanner.classList.remove('hidden');
+  }else{
+   activeBanner.classList.add('hidden');
+  }
+ }
+
+ const {totals,classBreakdown,debtors,pendingProofsCount,pendingProofsAmount,todayCashUp}=summary;
+ const ratePct=Number(totals.collectionRate||0);
+ const rateTone=ratePct>=80?'is-healthy':ratePct>=45?'is-warn':'';
+
+ const summaryStrip=$('bursarSummaryStrip');
+ if(summaryStrip){
+  summaryStrip.innerHTML=''
+   +'<div class="sf-bursar-stat">'
+   +'<span class="sf-bursar-stat-label">Expected fees</span>'
+   +'<strong class="sf-bursar-stat-value sf-num">'+esc(money(totals.expectedTotal))+'</strong>'
+   +'<span class="sf-bursar-stat-sub sf-num">'+totals.billedCount+' billed · '+totals.unbilledCount+' unbilled</span>'
+   +'</div>'
+   +'<div class="sf-bursar-stat">'
+   +'<span class="sf-bursar-stat-label">Collected</span>'
+   +'<strong class="sf-bursar-stat-value is-positive sf-num">'+esc(money(totals.collectedTotal))+'</strong>'
+   +'<span class="sf-bursar-stat-sub sf-num">'+totals.paidCount+' paid · '+totals.partPaidCount+' part-paid</span>'
+   +'</div>'
+   +'<div class="sf-bursar-stat">'
+   +'<span class="sf-bursar-stat-label">Outstanding arrears</span>'
+   +'<strong class="sf-bursar-stat-value '+(totals.outstandingTotal>0?'is-negative':'is-positive')+' sf-num">'+esc(money(totals.outstandingTotal))+'</strong>'
+   +'<span class="sf-bursar-stat-sub sf-num">'+totals.debtorCount+' '+(totals.debtorCount===1?'student':'students')+' owing</span>'
+   +'</div>'
+   +'<div class="sf-bursar-stat">'
+   +'<span class="sf-bursar-stat-label">Collection rate</span>'
+   +'<strong class="sf-bursar-stat-value sf-num">'+ratePct.toFixed(1)+'%</strong>'
+   +'<div class="sf-bursar-rate-track" aria-hidden="true"><div class="sf-bursar-rate-fill '+rateTone+'" style="width:'+Math.max(0,Math.min(100,ratePct))+'%"></div></div>'
+   +'</div>';
+ }
+
+ const cashUpEl=$('bursarTodayCashUp');
+ if(cashUpEl){
+  const methodsHtml=todayCashUp.byMethod.length
+   ?todayCashUp.byMethod.map(m=>esc(m.methodLabel)+' '+esc(money(m.amount))).join(' · ')
+   :'No receipts recorded today yet';
+  let alertHtml='';
+  if(pendingProofsCount>0){
+   alertHtml='<button type="button" class="sf-bursar-cashup-alert" data-bursar-jump="proofs">'
+    +esc(pendingProofsCount+(pendingProofsCount===1?' pending bank transfer proof':' pending bank transfer proofs'))
+    +(pendingProofsAmount>0?' ('+esc(money(pendingProofsAmount))+')':'')
+    +' — Review →</button>';
+  }else if(totals.unbilledCount>0){
+   alertHtml='<button type="button" class="sf-bursar-cashup-alert" data-bursar-jump="bulk">'
+    +esc(totals.unbilledCount+(totals.unbilledCount===1?' active student':' active students'))
+    +' not yet billed — Bulk assign →</button>';
+  }
+  cashUpEl.innerHTML=''
+   +'<div class="sf-bursar-cashup-left">'
+   +'<span>Today’s cash-up: <strong class="sf-num">'+esc(money(todayCashUp.totalCollected))+'</strong>'
+   +(todayCashUp.receiptCount?' <span class="sf-bursar-cashup-methods sf-num">('+todayCashUp.receiptCount+(todayCashUp.receiptCount===1?' receipt':' receipts')+')</span>':'')
+   +'</span>'
+   +'<span class="sf-bursar-cashup-methods sf-num">'+methodsHtml+'</span>'
+   +'</div>'
+   +alertHtml;
+ }
+
+ const classView=$('bursarClassView');
+ if(classView){
+  if(!classBreakdown.length){
+   classView.innerHTML='<div class="sf-bursar-empty"><strong>No classes or fee records yet</strong><p>Create classes and assign term fees to track collection rates class by class.</p></div>';
+  }else{
+   classView.innerHTML='<div class="table-wrap"><table class="sf-bursar-table"><thead><tr>'
+    +'<th>Class</th>'
+    +'<th class="sf-num">Billed</th>'
+    +'<th class="sf-num">Expected</th>'
+    +'<th class="sf-num">Collected</th>'
+    +'<th class="sf-num">Outstanding</th>'
+    +'<th>Rate</th>'
+    +'<th class="sf-num">Action</th>'
+    +'</tr></thead><tbody>'
+    +classBreakdown.map(c=>{
+     const isFocused=classFilter!=='all'&&classFilter===c.classId;
+     const fillCls=c.collectionRate>=80?'is-healthy':c.collectionRate>=45?'is-warn':'is-low';
+     const subMeta=c.unbilledCount>0
+      ?(c.paidCount+' paid · '+c.debtorCount+' owing · '+c.unbilledCount+' unbilled')
+      :(c.paidCount+' paid · '+c.debtorCount+' owing');
+     const canFocus=c.classId&&c.classId!=='__unassigned__';
+     return '<tr class="'+(isFocused?'is-focused-class':'')+'">'
+      +'<td><span class="sf-bursar-class-name">'+esc(c.className)+'</span><span class="sf-bursar-class-sub">'+esc(subMeta)+'</span></td>'
+      +'<td class="sf-num">'+c.billedCount+' / '+Math.max(c.activeStudentCount,c.billedCount)+'</td>'
+      +'<td class="sf-num">'+esc(money(c.expectedTotal))+'</td>'
+      +'<td class="sf-num sf-bursar-paid-amt">'+esc(money(c.collectedTotal))+'</td>'
+      +'<td class="sf-num '+(c.outstandingTotal>0?'sf-bursar-owe-amt':'sf-bursar-paid-amt')+'">'+esc(money(c.outstandingTotal))+'</td>'
+      +'<td><div class="sf-bursar-inline-bar"><div class="sf-bursar-mini-track" aria-hidden="true"><div class="sf-bursar-mini-fill '+fillCls+'" style="width:'+Math.max(0,Math.min(100,c.collectionRate))+'%"></div></div><span class="sf-num">'+Number(c.collectionRate||0).toFixed(0)+'%</span></div></td>'
+      +'<td class="sf-num">'+(canFocus?'<button type="button" class="secondary btn-sm" data-bursar-focus-class="'+esc(c.classId)+'">'+(c.debtorCount>0?'Debtors ('+c.debtorCount+')':'View class')+'</button>':'<span class="muted">—</span>')+'</td>'
+      +'</tr>';
+    }).join('')
+    +'</tbody></table></div>';
+  }
+ }
+
+ const debtorsView=$('bursarDebtorsView');
+ if(debtorsView){
+  if(!debtors.length){
+   debtorsView.innerHTML='<div class="sf-bursar-empty"><strong>No outstanding balances in this view</strong>'
+    +'<p>'+(classFilter!=='all'||searchQuery?'All billed students matching your current filters are settled.':'All billed student fee accounts for this period are paid in full.')+'</p>'
+    +(classFilter!=='all'?'<button type="button" class="secondary btn-sm" data-bursar-clear-class>Show all classes</button>':'')
+    +'</div>';
+  }else{
+   debtorsView.innerHTML='<div class="sf-bursar-debtor-list">'+debtors.map(d=>{
+    const guardianLine=[d.guardianName,d.guardianPhone].filter(Boolean).join(' · ');
+    const waHref=(d.guardianPhone&&typeof buildFeeReminderWhatsappUrl==='function')
+     ?buildFeeReminderWhatsappUrl({
+      student:{id:d.studentId,full_name:d.studentName},
+      className:d.className,
+      guardian:{guardian_name:d.guardianName,guardian_phone:d.guardianPhone},
+      year:d.academicYear,
+      term:d.term,
+      due:d.due,
+      paid:d.paid,
+      balance:d.balance,
+     })
+     :'';
+    return '<div class="sf-bursar-debtor-row">'
+     +'<div class="sf-bursar-debtor-main">'
+     +'<span class="sf-bursar-debtor-name">'+esc(d.studentName)+'</span>'
+     +'<span class="sf-bursar-debtor-sub">'
+     +esc([d.studentCode||'No ID',d.className,d.academicYear,d.term,d.statusLabel].filter(Boolean).join(' · '))
+     +'</span>'
+     +(guardianLine?'<span class="sf-bursar-debtor-sub">Guardian: '+esc(guardianLine)+'</span>':'')
+     +'</div>'
+     +'<div class="sf-bursar-debtor-amounts">'
+     +'<span class="sf-bursar-debtor-bal sf-num">'+esc(money(d.balance))+'</span>'
+     +'<span class="sf-bursar-debtor-due sf-num">Paid '+esc(money(d.paid))+' of '+esc(money(d.due))+'</span>'
+     +'</div>'
+     +'<div class="sf-bursar-debtor-actions">'
+     +'<button type="button" class="btn-sm" data-quick-pay="'+esc(d.studentId)+'" data-qp-year="'+esc(d.academicYear)+'" data-qp-term="'+esc(d.term)+'">Quick pay</button>'
+     +(waHref?'<a class="sf-wa-link" href="'+esc(waHref)+'" target="_blank" rel="noopener noreferrer">WhatsApp</a>':'')
+     +'<button type="button" class="secondary btn-sm" data-print-statement="'+esc(d.feeRecordId)+'">Statement</button>'
+     +'</div>'
+     +'</div>';
+   }).join('')+'</div>';
+  }
+ }
+}
+
+document.querySelectorAll('[data-bursar-view]').forEach(btn=>{
+ btn.addEventListener('click',()=>setBursarView(btn.dataset.bursarView||'classes'));
+});
+
+$('bursarClearClassFilterBtn')?.addEventListener('click',()=>{
+ if($('feeFilterClass'))$('feeFilterClass').value='all';
+ renderFees();
+});
+
+$('bursarCommandSection')?.addEventListener('click',e=>{
+ const focusBtn=e.target.closest('[data-bursar-focus-class]');
+ if(focusBtn){
+  const cid=focusBtn.dataset.bursarFocusClass||'all';
+  if($('feeFilterClass'))$('feeFilterClass').value=cid;
+  setBursarView('debtors');
+  renderFees();
+  return;
+ }
+ if(e.target.closest('[data-bursar-clear-class]')){
+  if($('feeFilterClass'))$('feeFilterClass').value='all';
+  renderFees();
+  return;
+ }
+ const jumpBtn=e.target.closest('[data-bursar-jump]');
+ if(jumpBtn){
+  const target=jumpBtn.dataset.bursarJump;
+  if(target==='proofs'&&$('parentFeeProofsPanel')){
+   $('parentFeeProofsPanel').scrollIntoView({behavior:'smooth',block:'start'});
+  }else if(target==='bulk'&&$('bulkFeeDetails')){
+   $('bulkFeeDetails').open=true;
+   $('bulkFeeDetails').scrollIntoView({behavior:'smooth',block:'start'});
+  }
+  return;
+ }
+ const qpBtn=e.target.closest('button[data-quick-pay]');
+ if(qpBtn){
+  openQuickPayModal({
+   studentId:qpBtn.dataset.quickPay,
+   year:qpBtn.dataset.qpYear||'',
+   term:qpBtn.dataset.qpTerm||'',
+  });
+  return;
+ }
+ const stBtn=e.target.closest('button[data-print-statement]');
+ if(stBtn&&typeof openFeeReceiptModal==='function'){
+  openFeeReceiptModal({feeRecordId:stBtn.dataset.printStatement});
+ }
+});
+
+$('bursarExportPdfBtn')?.addEventListener('click',()=>{
+ if(profile?.role!=='admin'){msg('Only a School Administrator can export bursar reports.','error');return}
+ if(!latestBursarSummary)renderBursarCommandCentre();
+ const summary=latestBursarSummary;
+ if(!summary||(!summary.scopedClasses.length&&!summary.debtors.length)){
+  msg('No class fee records are available in this view to export.','error');
+  return;
+ }
+ const tpl=typeof loadReportTemplate==='function'?loadReportTemplate():{primaryColor:'#0f172a',logoDataUrl:''};
+ const scopeLabel=getBursarScopeLabel();
+ const stamp=today();
+ downloadClassCollectionAndDebtorsPdf({
+  filename:'schoolflow-class-collection-debtors-'+stamp+'.pdf',
+  schoolName:getExportSchoolName(),
+  scopeLabel,
+  currencyCode:financeCurrency||'NGN',
+  totals:summary.totals,
+  classBreakdown:summary.scopedClasses,
+  debtors:summary.debtors,
+  logoDataUrl:tpl?.logoDataUrl||'',
+  brandColor:tpl?.primaryColor||'#0f172a',
+ });
+ msg('Class Collection & Debtors PDF downloaded.','success');
+});
+
+$('bursarExportClassCsvBtn')?.addEventListener('click',()=>{
+ if(profile?.role!=='admin'){msg('Only a School Administrator can export bursar reports.','error');return}
+ if(!latestBursarSummary)renderBursarCommandCentre();
+ const summary=latestBursarSummary;
+ if(!summary||!summary.scopedClasses.length){
+  msg('No class collection data is available to export.','error');
+  return;
+ }
+ const csv=buildClassCollectionCsv({
+  classBreakdown:summary.scopedClasses,
+  totals:summary.totals,
+  currencyCode:financeCurrency||'NGN',
+ });
+ downloadRawCsvFile('schoolflow-class-collection-'+today()+'.csv',csv);
+ msg('Class Collection CSV exported.','success');
+});
+
+$('bursarExportDebtorsCsvBtn')?.addEventListener('click',()=>{
+ if(profile?.role!=='admin'){msg('Only a School Administrator can export bursar reports.','error');return}
+ if(!latestBursarSummary)renderBursarCommandCentre();
+ const summary=latestBursarSummary;
+ if(!summary||!summary.debtors.length){
+  msg('No outstanding debtors in the current filter to export.','error');
+  return;
+ }
+ const csv=buildDebtorsListCsv({
+  debtors:summary.debtors,
+  currencyCode:financeCurrency||'NGN',
+ });
+ downloadRawCsvFile('schoolflow-debtors-desk-'+today()+'.csv',csv);
+ msg('Debtors Desk CSV exported ('+summary.debtors.length+' accounts).','success');
+});
+
+/* --- One-Tap Quick Record Payment Modal with Instant Receipt Preview --- */
+function showQuickPayError(text=''){
+ const el=$('quickPayError');
+ if(!el)return;
+ if(!text){
+  el.textContent='';
+  el.classList.add('hidden');
+  return;
+ }
+ el.textContent=text;
+ el.classList.remove('hidden');
+}
+
+function setQuickPayMethod(methodKey='bank_transfer'){
+ const safe=String(methodKey||'bank_transfer').trim().toLowerCase();
+ if($('quickPayMethod'))$('quickPayMethod').value=safe;
+ document.querySelectorAll('[data-qp-method]').forEach(btn=>{
+  const active=btn.dataset.qpMethod===safe;
+  btn.classList.toggle('is-active',active);
+  btn.setAttribute('aria-pressed',active?'true':'false');
+ });
+}
+
+function getQuickPayMatchedRecord(){
+ const studentId=$('quickPayStudent')?.value||'';
+ const year=($('quickPayYear')?.value||'').trim();
+ const term=$('quickPayTerm')?.value||'First Term';
+ if(!studentId||!year||!term)return null;
+ return feeRecords.find(r=>
+  r.student_id===studentId
+  &&String(r.academic_year||'').trim().toLowerCase()===year.toLowerCase()
+  &&String(r.term||'').trim().toLowerCase()===term.toLowerCase()
+ )||null;
+}
+
+function updateQuickPayLivePreview(){
+ const previewEl=$('quickPayLivePreview');
+ const rec=getQuickPayMatchedRecord();
+ const due=Number($('quickPayAmountDue')?.value||0);
+ const alreadyPaid=Number(rec?.amount_paid||0);
+ const payingNow=Number($('quickPayAmountNow')?.value||0);
+ const calc=computeQuickPayPreview({due,alreadyPaid,payingNow});
+
+ if($('quickPayAlreadyPaid'))$('quickPayAlreadyPaid').textContent=money(calc.alreadyPaid);
+ if($('quickPayCurrentBalance'))$('quickPayCurrentBalance').textContent=money(calc.currentBalance);
+
+ if(!previewEl)return;
+ if(!due||due<=0){
+  previewEl.className='sf-qp-preview is-pending';
+  previewEl.innerHTML='<span>Enter the student’s total term fee due and payment amount to preview the new balance.</span>';
+  return;
+ }
+ if(!payingNow||payingNow<=0){
+  previewEl.className='sf-qp-preview is-pending';
+  previewEl.innerHTML='<span>Current balance: <strong class="sf-num">'+esc(money(calc.currentBalance))+'</strong></span><span>Enter amount received now</span>';
+  return;
+ }
+ if(calc.overpaymentAmount>0){
+  previewEl.className='sf-qp-preview is-overpay';
+  previewEl.innerHTML='<span>Payment exceeds remaining balance by <strong class="sf-num">'+esc(money(calc.overpaymentAmount))+'</strong>. Confirm total fee due if intentional.</span><span><strong>Paid in full</strong></span>';
+  return;
+ }
+ previewEl.className='sf-qp-preview';
+ previewEl.innerHTML='<span>After payment: <strong class="sf-num">'+esc(money(calc.projectedBalance))+'</strong> remaining (total paid <strong class="sf-num">'+esc(money(calc.projectedTotalPaid))+'</strong>)</span><span><strong>'+esc(calc.projectedStatus)+'</strong></span>';
+}
+
+function syncQuickPayAccountContext({prefillBalance=true}={}){
+ const rec=getQuickPayMatchedRecord();
+ const dueInput=$('quickPayAmountDue');
+ const nowInput=$('quickPayAmountNow');
+ const noteInput=$('quickPayNote');
+ if(rec){
+  const due=Number(rec.amount_due||0);
+  const paid=Number(rec.amount_paid||0);
+  const bal=Math.max(0,Math.round((due-paid)*100)/100);
+  if(dueInput)dueInput.value=due>0?String(due):'';
+  if(prefillBalance&&nowInput)nowInput.value=bal>0?String(bal):'';
+  if(noteInput&&!noteInput.value&&rec.note)noteInput.value=rec.note;
+ }else{
+  if(dueInput&&prefillBalance)dueInput.value='';
+  if(nowInput&&prefillBalance)nowInput.value='';
+ }
+ updateQuickPayLivePreview();
+}
+
+function populateQuickPayStudentSelect(selectedStudentId=''){
+ const sel=$('quickPayStudent');
+ if(!sel)return;
+ const feeStudentIds=new Set(feeRecords.map(r=>r.student_id));
+ const eligible=students
+  .filter(s=>(s.active!==false&&(s.admission_status||'admitted')==='admitted')||feeStudentIds.has(s.id))
+  .slice()
+  .sort((a,b)=>String(a.full_name||'').localeCompare(String(b.full_name||'')));
+ const classMap=new Map(classes.map(c=>[c.id,c.name]));
+ sel.innerHTML='<option value="">Choose a student</option>'+eligible.map(s=>'<option value="'+esc(s.id)+'">'+esc(s.full_name)+' · '+esc(classMap.get(s.class_id)||'Class unavailable')+'</option>').join('');
+ if(selectedStudentId&&eligible.some(s=>s.id===selectedStudentId))sel.value=selectedStudentId;
+}
+
+function closeQuickPayModal(){
+ const backdrop=$('quickPayBackdrop');
+ if(!backdrop)return;
+ backdrop.classList.add('hidden');
+ backdrop.setAttribute('aria-hidden','true');
+ document.body.classList.remove('modal-open');
+ activeQuickPayReceipt=null;
+ showQuickPayError('');
+}
+
+function openQuickPayModal({studentId='',year='',term=''}={}){
+ if(profile?.role!=='admin'){msg('Only a School Administrator can record school fee payments.','error');return}
+ const backdrop=$('quickPayBackdrop');
+ if(!backdrop)return;
+ activeQuickPayReceipt=null;
+ showQuickPayError('');
+ $('quickPayForm')?.classList.remove('hidden');
+ $('quickPayReceiptView')?.classList.add('hidden');
+ if($('quickPayTitle'))$('quickPayTitle').textContent='Record fee payment';
+ if($('quickPaySub'))$('quickPaySub').textContent='Save payment and generate an official receipt immediately.';
+
+ populateQuickPayStudentSelect(studentId);
+ const filterYear=$('feeFilterYear')?.value||'all';
+ const filterTerm=$('feeFilterTerm')?.value||'all';
+ const resolvedYear=year||(filterYear!=='all'?filterYear:(feeRecords[0]?.academic_year||currentAcademicYear()));
+ const resolvedTerm=['First Term','Second Term','Third Term'].includes(term)
+  ?term
+  :(['First Term','Second Term','Third Term'].includes(filterTerm)?filterTerm:'First Term');
+
+ if($('quickPayYear'))$('quickPayYear').value=resolvedYear;
+ if($('quickPayTerm'))$('quickPayTerm').value=resolvedTerm;
+ if($('quickPayReference'))$('quickPayReference').value='';
+ if($('quickPayNote'))$('quickPayNote').value='';
+ setQuickPayMethod('bank_transfer');
+ syncQuickPayAccountContext({prefillBalance:true});
+
+ backdrop.classList.remove('hidden');
+ backdrop.setAttribute('aria-hidden','false');
+ document.body.classList.add('modal-open');
+ if(studentId){
+  setTimeout(()=>{
+   const target=$('quickPayAmountDue')?.value?$('quickPayAmountNow'):$('quickPayAmountDue');
+   target?.focus();
+   target?.select?.();
+  },40);
+ }else{
+  setTimeout(()=>$('quickPayStudent')?.focus(),40);
+ }
+}
+
+function buildQuickPayReceiptHtml({payment,feeRecord,student,cls}){
+ const tpl=typeof loadReportTemplate==='function'?loadReportTemplate():{primaryColor:'#1e3a8a',logoDataUrl:'',address:''};
+ const brandColor=tpl.primaryColor||'#1e3a8a';
+ const due=Number(feeRecord?.amount_due||0);
+ const paid=Number(feeRecord?.amount_paid||0);
+ const balance=Math.max(0,due-paid);
+ const receiptNo=payment?.id?('RCP-'+String(payment.id).slice(0,8).toUpperCase()):('RCP-'+today().replaceAll('-',''));
+ const issuedDate=new Date().toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});
+ const logoHtml=tpl.logoDataUrl?'<img src="'+esc(tpl.logoDataUrl)+'" alt="School logo" style="height:52px;width:52px;object-fit:contain;border-radius:6px">':'';
+ return '<div class="sf-receipt-sheet" style="border:1.5px solid '+esc(brandColor)+';border-radius:10px;padding:20px;background:#fff;color:#111827">'
+  +'<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:2px solid '+esc(brandColor)+';padding-bottom:12px;margin-bottom:14px">'
+  +'<div style="display:flex;align-items:center;gap:10px">'+logoHtml+'<div><h2 style="margin:0;color:'+esc(brandColor)+';font-size:18px">'+esc(schoolDisplayName)+'</h2>'+(tpl.address?'<div style="font-size:11.5px;color:#4b5563;margin-top:2px">'+esc(tpl.address)+'</div>':'')+'<div style="font-size:11.5px;font-weight:700;letter-spacing:.06em;margin-top:4px;color:#374151">OFFICIAL FEE PAYMENT RECEIPT</div></div></div>'
+  +'<div style="text-align:right;font-size:11.5px;color:#4b5563"><div><strong>Ref:</strong> '+esc(receiptNo)+'</div><div><strong>Issued:</strong> '+esc(issuedDate)+'</div></div>'
+  +'</div>'
+  +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;font-size:12.5px;margin-bottom:14px;background:#f8fafc;padding:10px 12px;border-radius:8px">'
+  +'<div><strong>Student:</strong> '+esc(student?.full_name||'Student record')+'</div>'
+  +'<div><strong>Student ID:</strong> '+esc(student?.student_code||'Not assigned')+'</div>'
+  +'<div><strong>Class:</strong> '+esc(cls?.name||'Unassigned')+'</div>'
+  +'<div><strong>Session &amp; Term:</strong> '+esc((feeRecord?.academic_year||'—')+' · '+(feeRecord?.term||'—'))+'</div>'
+  +'</div>'
+  +'<div style="border:1px solid #d1d5db;border-radius:8px;padding:12px 14px;margin-bottom:14px">'
+  +'<div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px"><span style="font-size:12.5px;color:#4b5563">Amount Received</span><strong style="font-size:21px;color:'+esc(brandColor)+'">'+esc(money(payment?.amount||0))+'</strong></div>'
+  +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;color:#374151">'
+  +'<div><strong>Date Paid:</strong> '+esc(payment?.paid_at?new Date(payment.paid_at).toLocaleString('en-GB'):new Date().toLocaleString('en-GB'))+'</div>'
+  +'<div><strong>Method:</strong> '+esc(String(payment?.payment_method||'other').replaceAll('_',' '))+'</div>'
+  +'<div><strong>Payment Ref:</strong> '+esc(payment?.reference||'—')+'</div>'
+  +'<div><strong>Status:</strong> Posted</div>'
+  +(payment?.note?'<div style="grid-column:1/-1"><strong>Note:</strong> '+esc(payment.note)+'</div>':'')
+  +'</div></div>'
+  +'<table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:14px"><thead><tr style="background:#f3f4f6"><th style="border:1px solid #d1d5db;padding:7px 8px;text-align:left">Term Account Summary</th><th style="border:1px solid #d1d5db;padding:7px 8px;text-align:right">Amount</th></tr></thead><tbody>'
+  +'<tr><td style="border:1px solid #d1d5db;padding:7px 8px">Total Term Fee Due</td><td style="border:1px solid #d1d5db;padding:7px 8px;text-align:right">'+esc(money(due))+'</td></tr>'
+  +'<tr><td style="border:1px solid #d1d5db;padding:7px 8px">Total Paid to Date</td><td style="border:1px solid #d1d5db;padding:7px 8px;text-align:right;color:#15803d;font-weight:600">'+esc(money(paid))+'</td></tr>'
+  +'<tr><td style="border:1px solid #d1d5db;padding:7px 8px;font-weight:700">Outstanding Balance</td><td style="border:1px solid #d1d5db;padding:7px 8px;text-align:right;font-weight:700;color:'+(balance>0?'#b91c1c':'#15803d')+'">'+esc(money(balance))+'</td></tr>'
+  +'</tbody></table>'
+  +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:22px;font-size:11.5px;color:#4b5563"><div style="border-top:1px solid #9ca3af;padding-top:5px">Bursar / Accounts Officer</div><div style="border-top:1px solid #9ca3af;padding-top:5px">School Stamp &amp; Date</div></div>'
+  +'</div>';
+}
+
+$('openQuickPayBtn')?.addEventListener('click',()=>openQuickPayModal());
+$('closeQuickPayBtn')?.addEventListener('click',closeQuickPayModal);
+document.querySelectorAll('[data-quickpay-close]').forEach(btn=>btn.addEventListener('click',closeQuickPayModal));
+$('quickPayBackdrop')?.addEventListener('click',e=>{
+ if(e.target===$('quickPayBackdrop'))closeQuickPayModal();
+});
+
+$('quickPayStudent')?.addEventListener('change',()=>syncQuickPayAccountContext({prefillBalance:true}));
+$('quickPayYear')?.addEventListener('change',()=>syncQuickPayAccountContext({prefillBalance:true}));
+$('quickPayTerm')?.addEventListener('change',()=>syncQuickPayAccountContext({prefillBalance:true}));
+$('quickPayAmountDue')?.addEventListener('input',updateQuickPayLivePreview);
+$('quickPayAmountNow')?.addEventListener('input',updateQuickPayLivePreview);
+
+document.querySelectorAll('[data-qp-preset]').forEach(btn=>{
+ btn.addEventListener('click',()=>{
+  const rec=getQuickPayMatchedRecord();
+  const due=Number($('quickPayAmountDue')?.value||0);
+  const alreadyPaid=Number(rec?.amount_paid||0);
+  const calc=computeQuickPayPreview({due,alreadyPaid,payingNow:0});
+  const presetKey=btn.dataset.qpPreset||'full';
+  const presetAmt=calc.presets[presetKey]||0;
+  if($('quickPayAmountNow')&&presetAmt>0){
+   $('quickPayAmountNow').value=String(presetAmt);
+   updateQuickPayLivePreview();
+  }
+ });
+});
+
+document.querySelectorAll('[data-qp-method]').forEach(btn=>{
+ btn.addEventListener('click',()=>setQuickPayMethod(btn.dataset.qpMethod||'bank_transfer'));
+});
+
+$('quickPayForm')?.addEventListener('submit',async e=>{
+ e.preventDefault();
+ if(profile?.role!=='admin'){showQuickPayError('Only a School Administrator can record school fee payments.');return}
+ showQuickPayError('');
+ const form=e.currentTarget;
+ const submitBtn=$('quickPaySubmitBtn');
+ const origLabel=submitBtn?.textContent||'Save payment & preview receipt';
+ if(submitBtn){submitBtn.disabled=true;submitBtn.textContent='Saving payment…';}
+ busy(form,true);
+ try{
+  const studentId=$('quickPayStudent')?.value||'';
+  const year=($('quickPayYear')?.value||'').trim();
+  const term=$('quickPayTerm')?.value||'First Term';
+  const due=Number($('quickPayAmountDue')?.value||0);
+  const amountNow=Number($('quickPayAmountNow')?.value||0);
+  const method=$('quickPayMethod')?.value||'bank_transfer';
+  const reference=($('quickPayReference')?.value||'').trim()||null;
+  const note=($('quickPayNote')?.value||'').trim()||null;
+
+  if(!studentId)throw new Error('Select a student to record a payment.');
+  if(!year)throw new Error('Enter the academic year (e.g. 2026/2027).');
+  if(!Number.isFinite(due)||due<=0)throw new Error('Enter a valid total fee due above 0.');
+  if(!Number.isFinite(amountNow)||amountNow<=0)throw new Error('Enter a valid payment amount received now.');
+
+  const {error}=await db.rpc('schoolflow_save_fee_record',{
+   p_student_id:studentId,
+   p_academic_year:year,
+   p_term:term,
+   p_amount_due:due,
+   p_amount_paid_now:amountNow,
+   p_payment_method:method,
+   p_reference:reference,
+   p_note:note,
+  });
+  if(error){
+   if(error.code==='42883'||error.code==='PGRST202'||/schoolflow_save_fee_record/i.test(error.message||'')){
+    throw new Error('The atomic fee-record database function (schoolflow_save_fee_record) is not yet deployed on this Supabase project.');
+   }
+   throw error;
+  }
+
+  analyticsCentre.invalidate(['fees','finance']);
+  await loadFeeRecords();
+  if(typeof loadFinanceFees==='function')loadFinanceFees().catch(()=>{});
+  loadOverviewAnalytics().catch(()=>{});
+
+  const savedFee=feeRecords.find(r=>
+   r.student_id===studentId
+   &&String(r.academic_year||'').trim().toLowerCase()===year.toLowerCase()
+   &&String(r.term||'').trim().toLowerCase()===term.toLowerCase()
+  )||{id:'',student_id:studentId,academic_year:year,term,amount_due:due,amount_paid:amountNow};
+
+  const savedPayment=feePayments.find(p=>p.fee_record_id===savedFee.id&&!isPaymentReversed(p))||{
+   id:'REC-'+Date.now().toString(36).toUpperCase(),
+   fee_record_id:savedFee.id,
+   student_id:studentId,
+   amount:amountNow,
+   paid_at:new Date().toISOString(),
+   payment_method:method,
+   reference:reference||'',
+   note:note||'',
+   status:'posted',
+  };
+
+  const student=students.find(s=>s.id===studentId)||{id:studentId,full_name:'Student',student_code:'',class_id:null};
+  const cls=student.class_id?classes.find(c=>c.id===student.class_id):null;
+  const guardian=guardians.find(g=>g.student_id===studentId&&g.guardian_phone)||guardians.find(g=>g.student_id===studentId)||null;
+  const receiptHtml=buildQuickPayReceiptHtml({payment:savedPayment,feeRecord:savedFee,student,cls});
+  const remainingBal=Math.max(0,Number(savedFee.amount_due||0)-Number(savedFee.amount_paid||0));
+
+  activeQuickPayReceipt={
+   payment:savedPayment,
+   feeRecord:savedFee,
+   student,
+   html:receiptHtml,
+   title:(student.full_name||'Student')+' — Official Fee Receipt',
+  };
+
+  if($('quickPayTitle'))$('quickPayTitle').textContent='Official payment receipt';
+  if($('quickPaySub'))$('quickPaySub').textContent=(student.full_name||'Student')+' · '+(cls?.name||'Class')+' · '+year+' · '+term;
+  if($('quickPaySuccessBanner')){
+   $('quickPaySuccessBanner').textContent='Recorded '+money(amountNow)+' for '+(student.full_name||'student')+'. Remaining balance: '+money(remainingBal)+'.';
+  }
+  if($('quickPayReceiptPreview'))$('quickPayReceiptPreview').innerHTML=receiptHtml;
+
+  const waBtn=$('quickPayWhatsappBtn');
+  if(waBtn){
+   if(guardian?.guardian_phone&&typeof buildWhatsappUrl==='function'){
+    const greet=guardian.guardian_name?('Dear '+guardian.guardian_name+',\n'):'Hello,\n';
+    const waText=greet+'Official fee payment receipt from '+schoolDisplayName+' for '+student.full_name+(cls?' ('+cls.name+')':'')+' — '+year+' · '+term+'.\n'
+     +'Amount Received: '+money(amountNow)+'\n'
+     +'Total Paid to Date: '+money(savedFee.amount_paid)+'\n'
+     +'Remaining Balance: '+money(remainingBal)+'\n'
+     +(reference?'Reference: '+reference+'\n':'')
+     +'Thank you.\n— '+schoolDisplayName;
+    waBtn.href=buildWhatsappUrl(guardian.guardian_phone,waText);
+    waBtn.classList.remove('hidden');
+   }else{
+    waBtn.classList.add('hidden');
+   }
+  }
+
+  $('quickPayForm')?.classList.add('hidden');
+  $('quickPayReceiptView')?.classList.remove('hidden');
+  msg('Payment of '+money(amountNow)+' recorded for '+(student.full_name||'student')+'.','success');
+ }catch(err){
+  showQuickPayError(err.message||'Could not record payment.');
+ }finally{
+  busy(form,false);
+  if(submitBtn){submitBtn.disabled=false;submitBtn.textContent=origLabel;}
+ }
+});
+
+$('quickPayDownloadPdfBtn')?.addEventListener('click',()=>{
+ if(!activeQuickPayReceipt?.payment)return;
+ triggerSinglePaymentReceiptPdf({
+  payment:activeQuickPayReceipt.payment,
+  feeRecord:activeQuickPayReceipt.feeRecord,
+  notify:msg,
+ });
+});
+
+$('quickPayPrintReceiptBtn')?.addEventListener('click',()=>{
+ if(!activeQuickPayReceipt?.html)return;
+ printHtmlViaHiddenFrame(activeQuickPayReceipt.title||'Official Fee Receipt',activeQuickPayReceipt.html,'');
+});
+
+$('quickPayAnotherBtn')?.addEventListener('click',()=>{
+ openQuickPayModal({
+  studentId:'',
+  year:$('quickPayYear')?.value||'',
+  term:$('quickPayTerm')?.value||'',
+ });
 });
 
 /* =========================================================================
@@ -13081,6 +13854,10 @@ document.addEventListener('visibilitychange',()=>{
  if(document.hidden&&qrScannerOpen&&qrScannerController?.isRunning()){
   qrScannerController.stop();
  }
+ if(!document.hidden&&activeTab==='fees'&&profile?.role==='admin'){
+  loadFeeRecords().catch(()=>{});
+  if(typeof loadParentFeeProofs==='function')loadParentFeeProofs().catch(()=>{});
+ }
 });
 
 // ============================================================================
@@ -13109,10 +13886,37 @@ async function meetingsApiFetch(url,{method='GET',body}={}){
  return json;
 }
 
+let staffVerifiedInvitedStudents=[];
+let staffInvitedColleagues=[];
+
+function renderStaffInvitedChips(){
+ const stWrap=$('meetingVerifiedStudentsList');
+ if(stWrap){
+  stWrap.innerHTML=staffVerifiedInvitedStudents.map(s=>{
+   const sub=[s.studentCode,s.className,s.hasPortalAccount?'Portal Active':'No Student Login Yet'].filter(Boolean).join(' · ');
+   return '<span class="sf-invite-chip'+(s.hasPortalAccount?' is-verified':' is-warn')+'">'
+    +'<span><strong>'+esc(s.fullName)+'</strong> <small>'+esc(sub)+'</small></span>'
+    +'<button type="button" class="sf-invite-chip-rm" data-rm-invited-student="'+esc(s.id)+'" aria-label="Remove '+esc(s.fullName)+'">&times;</button>'
+    +'</span>';
+  }).join('');
+ }
+ const colWrap=$('meetingInvitedStaffList');
+ if(colWrap){
+  colWrap.innerHTML=staffInvitedColleagues.map(c=>{
+   return '<span class="sf-invite-chip is-verified">'
+    +'<span><strong>'+esc(c.fullName)+'</strong> <small>'+esc(c.roleLabel)+'</small></span>'
+    +'<button type="button" class="sf-invite-chip-rm" data-rm-invited-staff="'+esc(c.id)+'" aria-label="Remove '+esc(c.fullName)+'">&times;</button>'
+    +'</span>';
+  }).join('');
+ }
+}
+
 function syncMeetingAudienceFields(){
  const audience=$('meetingAudience')?.value||'staff_only';
  $('meetingClassWrap')?.classList.toggle('hidden',audience!=='class_parents');
- $('meetingDirectParentWrap')?.classList.toggle('hidden',audience!=='direct_parent');
+ $('meetingDirectParentWrap')?.classList.toggle('hidden',audience!=='direct_parent'&&audience!=='custom_invitees');
+ $('meetingColleagueWrap')?.classList.toggle('hidden',audience!=='staff_only'&&audience!=='custom_invitees');
+ $('meetingStudentInviteWrap')?.classList.toggle('hidden',audience!=='direct_student'&&audience!=='custom_invitees');
 }
 
 function renderStaffTimeSlots(){
@@ -13209,12 +14013,25 @@ function prepareStaffMeetingForm(){
  if($('meetingParentUserId')){
   $('meetingParentUserId').innerHTML='<option value="">All linked guardians of this student</option>';
  }
+ if($('meetingColleagueSelect')){
+  const colSel=$('meetingColleagueSelect');
+  const populateCols=(list)=>{
+   const rl=r=>formatRadioRoleLabel(r);
+   const filtered=(Array.isArray(list)?list:[]).filter(c=>c&&c.id&&c.id!==user?.id&&isRadioStaffRole(c.role));
+   colSel.innerHTML='<option value="">All school staff &amp; teachers</option>'+filtered.map(c=>'<option value="'+esc(c.id)+'" data-role-label="'+esc(rl(c.role))+'" data-full-name="'+esc(c.full_name||'School Staff')+'">'+esc(c.full_name||'School Staff')+' · '+esc(rl(c.role))+'</option>').join('');
+  };
+  if(Array.isArray(staff)&&staff.length)populateCols(staff);
+  db.rpc('schoolflow_staff_message_recipients').then(({data,error})=>{
+   if(!error&&Array.isArray(data)&&data.length)populateCols(data);
+  }).catch(()=>{});
+ }
  if($('meetingDate')&&!$('meetingDate').value){
   $('meetingDate').value=toLocalDateKey(new Date());
  }
  if($('meetingCustomTime')&&!$('meetingCustomTime').value){
   $('meetingCustomTime').value=staffSchedSelectedTime;
  }
+ renderStaffInvitedChips();
  renderStaffMeetingTemplates();
  syncMeetingAudienceFields();
  renderStaffTimeSlots();
@@ -13292,6 +14109,76 @@ $('meetingStudentId')?.addEventListener('change',async()=>{
  }
 });
 
+async function verifyAndAddStudentInvite(){
+ const input=$('meetingStudentCodeInput');
+ const statusEl=$('meetingStudentVerifyStatus');
+ const btn=$('meetingVerifyStudentBtn');
+ const rawCode=(input?.value||'').trim();
+ if(!rawCode){
+  if(statusEl)statusEl.textContent='Enter a student ID or admission number first.';
+  input?.focus();
+  return;
+ }
+ if(btn)btn.disabled=true;
+ if(statusEl)statusEl.textContent='Verifying student in your school…';
+ try{
+  const json=await meetingsApiFetch('/api/meetings',{method:'POST',body:{action:'verify_student',studentCode:rawCode}});
+  const st=json?.student;
+  if(!st?.id)throw new Error('Student could not be verified.');
+  if(!staffVerifiedInvitedStudents.some(x=>x.id===st.id)){
+   staffVerifiedInvitedStudents.push(st);
+  }
+  renderStaffInvitedChips();
+  if(input)input.value='';
+  if(statusEl){
+   statusEl.textContent=st.hasPortalAccount
+    ?('Verified: '+st.fullName+' ('+(st.studentCode||rawCode)+') — invitation will be sent to their student account.')
+    :('Verified: '+st.fullName+' ('+(st.studentCode||rawCode)+') is active in your school, but has no linked Student Portal login yet.');
+  }
+ }catch(err){
+  const m=err?.message||'Student ID could not be verified in your school.';
+  if(statusEl)statusEl.textContent=m;
+  showToast(m,{type:'error',title:'Student Verification Failed'});
+ }finally{
+  if(btn)btn.disabled=false;
+ }
+}
+
+$('meetingVerifyStudentBtn')?.addEventListener('click',()=>{verifyAndAddStudentInvite();});
+$('meetingStudentCodeInput')?.addEventListener('keydown',e=>{
+ if(e.key==='Enter'){
+  e.preventDefault();
+  verifyAndAddStudentInvite();
+ }
+});
+$('meetingVerifiedStudentsList')?.addEventListener('click',e=>{
+ const btn=e.target.closest('button[data-rm-invited-student]');
+ if(!btn)return;
+ const id=btn.dataset.rmInvitedStudent;
+ staffVerifiedInvitedStudents=staffVerifiedInvitedStudents.filter(s=>s.id!==id);
+ renderStaffInvitedChips();
+});
+$('meetingAddColleagueBtn')?.addEventListener('click',()=>{
+ const sel=$('meetingColleagueSelect');
+ const id=sel?.value||'';
+ if(!id)return;
+ const opt=sel.selectedOptions?.[0];
+ const fullName=opt?.dataset?.fullName||opt?.textContent||'School Staff';
+ const roleLabel=opt?.dataset?.roleLabel||'Staff';
+ if(!staffInvitedColleagues.some(c=>c.id===id)){
+  staffInvitedColleagues.push({id,fullName,roleLabel});
+  renderStaffInvitedChips();
+ }
+ sel.value='';
+});
+$('meetingInvitedStaffList')?.addEventListener('click',e=>{
+ const btn=e.target.closest('button[data-rm-invited-staff]');
+ if(!btn)return;
+ const id=btn.dataset.rmInvitedStaff;
+ staffInvitedColleagues=staffInvitedColleagues.filter(c=>c.id!==id);
+ renderStaffInvitedChips();
+});
+
 let staffLastBookedMeeting=null;
 const staffReminderEngine=createMeetingReminderEngine({
  portalKey:'staff',
@@ -13356,6 +14243,9 @@ async function loadStaffMeetings(){
  const json=await meetingsApiFetch('/api/meetings');
  staffMeetings=Array.isArray(json.meetings)?json.meetings:[];
  staffMeetingsStorage=json.storage||'supabase';
+ if(typeof staffNotificationCenter!=='undefined'){
+  staffNotificationCenter.setLiveMeetings(staffMeetings);
+ }
  syncStaffAlertsBtn();
  renderStaffMeetings();
  renderStaffTimeSlots();
@@ -13426,7 +14316,7 @@ function renderStaffMeetings(){
    if(m.external_url){
     actions.push('<a class="btn btn-sm" href="'+esc(m.external_url)+'" target="_blank" rel="noopener noreferrer">Open External Room</a>');
    }else{
-    actions.push('<button type="button" class="btn-sm" data-meeting-action="join" data-meeting-id="'+esc(m.id)+'">Join Live Call</button>');
+    actions.push('<button type="button" class="btn-sm" data-meeting-action="join" data-meeting-id="'+esc(m.id)+'">'+(m.can_rejoin?'Rejoin Meeting':'Join Meeting')+'</button>');
    }
    if(canManage)actions.push('<button type="button" class="secondary btn-sm" data-meeting-action="end" data-meeting-id="'+esc(m.id)+'">End Meeting</button>');
   }else if(m.status==='scheduled'){
@@ -13437,12 +14327,16 @@ function renderStaffMeetings(){
    actions.push('<a class="btn secondary btn-sm" href="'+esc(gcalUrl)+'" target="_blank" rel="noopener noreferrer">Google Cal</a>');
    if(canManage)actions.push('<button type="button" class="secondary btn-sm" data-meeting-action="cancel" data-meeting-id="'+esc(m.id)+'">Cancel</button>');
   }
+  const inviteeBadge=Array.isArray(m.invitees)&&m.invitees.length
+   ?('<span>· '+esc(m.invitees.length)+' invited</span>')
+   :'';
   return '<article class="sf-meeting-card is-'+esc(m.status)+'">'
    +'<div class="sf-meeting-card-top">'
    +'<div><h4>'+esc(m.title)+'</h4>'
    +'<div class="sf-meeting-meta"><span>'+esc(formatMeetingAudience(m.audience_type))+'</span>'
    +(clsName?'<span>· '+esc(clsName)+'</span>':'')
    +(stName?'<span>· '+esc(stName)+'</span>':'')
+   +inviteeBadge
    +'<span>· '+esc(modeLabel)+'</span>'
    +'<span>· '+esc(durationMinutes)+' min</span></div></div>'
    +'<div class="sf-meeting-badges"><span class="sf-meeting-status is-'+esc(m.status)+'">'+esc(statusLabel)+'</span>'
@@ -13500,6 +14394,9 @@ $('staffSchedulerCalendar')?.addEventListener('click',e=>{
 function upsertStaffMeetingLocal(meeting){
  if(!meeting?.id)return;
  staffMeetings=[meeting,...staffMeetings.filter(m=>m.id!==meeting.id)];
+ if(typeof staffNotificationCenter!=='undefined'){
+  staffNotificationCenter.setLiveMeetings(staffMeetings);
+ }
  renderStaffMeetings();
  renderStaffTimeSlots();
 }
@@ -13512,13 +14409,31 @@ async function joinStaffMeetingRoom(meeting){
   meeting,
   participant:{userId:user?.id||'',name:profile?.full_name||user?.email||'Staff',role:profile?.role||'teacher'},
   isHost,
+  isRejoin:Boolean(meeting.can_rejoin),
   schoolName:schoolDisplayName||'SchoolFlow',
+  onJoinedRoom:()=>{
+   if(typeof staffNotificationCenter!=='undefined')staffNotificationCenter.setActiveRoomMeetingId(meeting.id);
+   meetingsApiFetch('/api/meetings',{method:'POST',body:{action:'join',id:meeting.id}}).catch(()=>{});
+  },
   onEndForAll:async(id)=>{
    await meetingsApiFetch('/api/meetings',{method:'POST',body:{action:'end',id}});
+   if(typeof staffNotificationCenter!=='undefined')staffNotificationCenter.setActiveRoomMeetingId('');
    await loadStaffMeetings().catch(()=>{});
    showToast('Virtual classroom ended for all participants.',{type:'info',title:'Classroom ended'});
   },
-  onLeave:()=>{loadStaffMeetings().catch(()=>{});}
+  onLeave:({endedByHost,joinedRoom}={})=>{
+   if(typeof staffNotificationCenter!=='undefined'){
+    staffNotificationCenter.setActiveRoomMeetingId('');
+    if(!endedByHost&&joinedRoom)staffNotificationCenter.markLeftLiveMeeting(meeting.id);
+   }
+   if(!endedByHost&&joinedRoom){
+    meetingsApiFetch('/api/meetings',{method:'POST',body:{action:'leave',id:meeting.id}})
+     .catch(()=>{})
+     .finally(()=>loadStaffMeetings().catch(()=>{}));
+   }else{
+    loadStaffMeetings().catch(()=>{});
+   }
+  }
  });
 }
 
@@ -13531,6 +14446,9 @@ async function submitStaffMeeting({startNow}){
  const classId=$('meetingClassId')?.value||'';
  const studentId=$('meetingStudentId')?.value||'';
  const targetUserId=$('meetingParentUserId')?.value||'';
+ const invitedStudents=staffVerifiedInvitedStudents.map(s=>s.studentCode||s.id);
+ const invitedStaffUserIds=staffInvitedColleagues.map(c=>c.id);
+ const invitedParentUserIds=audienceType==='custom_invitees'&&targetUserId?[targetUserId]:[];
  const dateKey=$('meetingDate')?.value||toLocalDateKey(new Date());
  const timeVal=$('meetingCustomTime')?.value||staffSchedSelectedTime||'10:00';
  const durationMinutes=Number($('meetingDuration')?.value||30);
@@ -13553,17 +14471,32 @@ async function submitStaffMeeting({startNow}){
   $('meetingStudentId')?.focus();
   return;
  }
+ if(audienceType==='direct_student'&&!invitedStudents.length){
+  const m='Enter a student ID / admission number and click "Verify & Add" first.';
+  setFormStatus(m);
+  showToast(m,{type:'error',title:'Verify Student ID First'});
+  $('meetingStudentCodeInput')?.focus();
+  return;
+ }
+ if(audienceType==='custom_invitees'&&!invitedStudents.length&&!invitedStaffUserIds.length&&!invitedParentUserIds.length){
+  const m='Add at least one teacher, parent, or verified student to invite.';
+  setFormStatus(m);
+  showToast(m,{type:'error',title:'Add Invitees'});
+  return;
+ }
  if(title.length<2){
   if(startNow){
    const clsName=classId?(classes.find(c=>c.id===classId)?.name||''):'';
-   const stName=studentId?(students.find(s=>s.id===studentId)?.full_name||''):'';
+   const stName=studentId?(students.find(s=>s.id===studentId)?.full_name||''):(staffVerifiedInvitedStudents[0]?.fullName||'');
    title=audienceType==='class_parents'
     ? ('Live Class Call'+(clsName?' · '+clsName:''))
     : audienceType==='direct_parent'
      ? ('Live Parent Conference'+(stName?' · '+stName:''))
-     : audienceType==='school_community'
-      ? 'Live School / PTA Call'
-      : 'Live Staff Call';
+     : audienceType==='direct_student'
+      ? ('Live Student Session'+(stName?' · '+stName:''))
+      : audienceType==='school_community'
+       ? 'Live School / PTA Call'
+       : 'Live Staff Call';
   }else{
    const m='Enter a meeting title first.';
    setFormStatus(m);
@@ -13587,16 +14520,20 @@ async function submitStaffMeeting({startNow}){
   const autoIcs=Boolean($('meetingAutoIcs')?.checked);
   const payload=isReschedule
    ?{action:'reschedule',id:staffReschedulingMeetingId,title,callMode,scheduledFor,description}
-   :{action:'create',title,callMode,audienceType,classId,studentId,targetUserId,scheduledFor,externalUrl,description,startNow};
+   :{action:'create',title,callMode,audienceType,classId,studentId,targetUserId:audienceType==='staff_only'&&invitedStaffUserIds.length===1?invitedStaffUserIds[0]:targetUserId,invitedStudents,invitedStaffUserIds,invitedParentUserIds,scheduledFor,externalUrl,description,startNow};
   const json=await meetingsApiFetch('/api/meetings',{method:'POST',body:payload});
   $('staffMeetingForm')?.reset();
+  staffVerifiedInvitedStudents=[];
+  staffInvitedColleagues=[];
+  renderStaffInvitedChips();
+  if($('meetingStudentVerifyStatus'))$('meetingStudentVerifyStatus').textContent='Student IDs are verified against active students in your school before sending invitations.';
   if($('meetingDate'))$('meetingDate').value=dateKey;
   if($('meetingCustomTime'))$('meetingCustomTime').value=timeVal;
   if($('meetingDuration'))$('meetingDuration').value='30';
   if($('meetingAutoIcs'))$('meetingAutoIcs').checked=autoIcs;
   exitStaffRescheduleMode();
   syncMeetingAudienceFields();
-  setFormStatus(isReschedule?'Meeting rescheduled & calendar alert updated.':(startNow?'Call is live — opening virtual classroom…':'Meeting scheduled & calendar notification generated.'));
+  setFormStatus(isReschedule?'Meeting rescheduled & calendar alert updated.':(startNow?'Call is live — opening virtual classroom…':'Meeting scheduled & invitations saved.'));
   if(json?.meeting)upsertStaffMeetingLocal(json.meeting);
   loadStaffMeetings().catch(()=>{});
   if(!startNow&&json?.meeting){
@@ -13605,7 +14542,7 @@ async function submitStaffMeeting({startNow}){
     downloadMeetingIcs(json.meeting,{schoolName:schoolDisplayName||'SchoolFlow',portalUrl:window.location.origin+'/portal.html'});
    }
   }
-  showToast(isReschedule?'Meeting rescheduled with updated calendar alert.':(startNow?'Live call started — invitees can now join.':'Meeting scheduled & calendar notification (.ics) generated.'),{type:'success',title:'Meeting Scheduler'});
+  showToast(isReschedule?'Meeting rescheduled with updated calendar alert.':(startNow?'Live call started — invited participants have been notified.':'Meeting scheduled & invitations saved to recipients.'),{type:'success',title:'Meeting Scheduler'});
   if(startNow&&json?.meeting&&!json.meeting.external_url){
    await joinStaffMeetingRoom(json.meeting);
   }
@@ -13781,6 +14718,18 @@ const staffNotificationCenter=mountNotificationCenter({
    msg(err?.message||'Could not join live meeting.','error');
   }
  }
+});
+
+const staffRadioController=mountSchoolFlowRadio({
+ containerEl:$('schoolflowRadioMount'),
+ topNavBtnEl:$('topRadioBtn'),
+ emergencyHostEl:$('staffRadioEmergencyHost'),
+ db,
+ getSchoolId:()=>profile?.school_id||'',
+ getUserId:()=>user?.id||'',
+ getAccessToken:async()=>{const {data:{session}}=await db.auth.getSession();return session?.access_token||'';},
+ onNavigateToRadio:()=>setTab('radio'),
+ onToast:(text,opts)=>showToast(text,opts)
 });
 
 /* =========================================================================

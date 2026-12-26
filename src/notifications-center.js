@@ -309,13 +309,83 @@ function buildMeetingObjectFromNotification(notification) {
     host_role: String(meta.hostRole || "admin"),
     host_user_id: String(meta.hostUserId || ""),
     call_mode: String(meta.callMode || "video"),
-    audience: String(meta.audience || "school_community"),
+    audience_type: String(meta.audienceType || meta.audience || "school_community"),
     class_name: String(meta.className || ""),
     external_url: sanitizeMeetingExternalUrl(meta.externalUrl || ""),
     status: "live",
     started_at: meta.startedAt || notification?.created_at || null,
     scheduled_for: meta.scheduledFor || null,
   };
+}
+
+/**
+ * Pure helper: computes the list of persistent floating live-meeting notifications
+ * to display across all portal pages.
+ * - Driven by live meetings (status === 'live') and active meeting_started notifications.
+ * - Immediately excludes ended/cancelled meetings and the meeting the user is actively inside.
+ * - Respects UI-only floating dismissals without declining/cancelling the invitation.
+ * - Flags `canRejoin: true` when the participant previously joined & left while still live.
+ */
+export function computeFloatingLiveMeetings({
+  meetings = [],
+  notifications = [],
+  dismissedMeetingIds = new Set(),
+  activeRoomMeetingId = "",
+  leftMeetingIds = new Set(),
+  currentUserId = "",
+} = {}) {
+  const knownStatusById = new Map();
+  const byId = new Map();
+
+  for (const m of Array.isArray(meetings) ? meetings : []) {
+    if (!m || !m.id) continue;
+    const st = String(m.status || "").toLowerCase();
+    knownStatusById.set(m.id, st);
+    if (st !== "live") continue;
+    // Skip showing a floating alert to the host who literally just started it unless they left & can rejoin
+    const isHost = Boolean(currentUserId && m.host_user_id && m.host_user_id === currentUserId);
+    const hasLeft = Boolean(m.can_rejoin || (m.has_joined && !m.is_in_room) || leftMeetingIds.has(m.id));
+    if (isHost && !hasLeft) continue;
+    byId.set(m.id, {
+      meeting: m,
+      notificationId: "",
+      canRejoin: hasLeft,
+    });
+  }
+
+  for (const item of Array.isArray(notifications) ? notifications : []) {
+    if (!item || item.event_type !== "meeting_started" || item.dismissed_at) continue;
+    const mid = String(item.metadata?.meetingId || item.entity_id || "");
+    if (!mid) continue;
+    const knownStatus = knownStatusById.get(mid);
+    if (knownStatus && knownStatus !== "live") continue;
+    if (byId.has(mid)) {
+      const existing = byId.get(mid);
+      if (!existing.notificationId) existing.notificationId = item.id;
+      continue;
+    }
+    // Only synthesize from notification if we haven't seen an authoritative non-live status
+    // and notification is still unread (or user left it)
+    if (!item.is_read || leftMeetingIds.has(mid)) {
+      byId.set(mid, {
+        meeting: buildMeetingObjectFromNotification(item),
+        notificationId: item.id,
+        canRejoin: leftMeetingIds.has(mid),
+      });
+    }
+  }
+
+  const out = [];
+  for (const [mid, entry] of byId.entries()) {
+    if (activeRoomMeetingId && mid === activeRoomMeetingId) continue;
+    if (dismissedMeetingIds && dismissedMeetingIds.has(mid)) continue;
+    out.push(entry);
+  }
+  return out.sort(
+    (a, b) =>
+      (Date.parse(b.meeting.started_at || b.meeting.created_at || 0) || 0) -
+      (Date.parse(a.meeting.started_at || a.meeting.created_at || 0) || 0)
+  );
 }
 
 /**
@@ -350,6 +420,10 @@ export function mountNotificationCenter({
   let degradedSyncTimer = null;
   let realtimeEverConnected = false;
   const activeBannerIds = new Set();
+  const knownMeetingsById = new Map();
+  const dismissedFloatingMeetingIds = new Set();
+  const leftLiveMeetingIds = new Set();
+  let activeRoomMeetingId = "";
 
   function ensureBannerHost() {
     if (bannerHostEl) return bannerHostEl;
@@ -412,37 +486,50 @@ export function mountNotificationCenter({
   function renderLiveBanners() {
     const host = ensureBannerHost();
     if (!host) return;
-    const alerts = store.getActiveLiveMeetingAlerts(activeBannerIds).slice(0, 2);
-    if (!alerts.length) {
+    const floatingEntries = computeFloatingLiveMeetings({
+      meetings: [...knownMeetingsById.values()],
+      notifications: store.getItems(),
+      dismissedMeetingIds: dismissedFloatingMeetingIds,
+      activeRoomMeetingId,
+      leftMeetingIds,
+      currentUserId: activeUserId,
+    }).slice(0, 2);
+
+    if (!floatingEntries.length) {
       host.innerHTML = "";
       host.classList.add("hidden");
       return;
     }
     host.classList.remove("hidden");
-    host.innerHTML = alerts
-      .map((item) => {
-        const meta = item.metadata || {};
-        const title = String(meta.meetingTitle || item.title || "Meeting started");
-        const hostName = String(meta.hostName || "School Host");
-        const callMode = String(meta.callMode || "video") === "audio" ? "Audio call" : "Video call";
-        const classTag = meta.className ? ` · ${meta.className}` : "";
-        const startedTime = formatClockTime(meta.startedAt || item.created_at);
+    host.innerHTML = floatingEntries
+      .map(({ meeting, notificationId, canRejoin }) => {
+        const title = String(meeting.title || "Live School Meeting");
+        const hostName = String(meeting.host_name || "School Staff");
+        const callMode = String(meeting.call_mode || "video") === "audio" ? "Audio call" : "Video call";
+        const startedTime = formatClockTime(meeting.started_at || meeting.created_at);
+        const ctaLabel = canRejoin ? "Rejoin Meeting" : "Join Meeting";
+        const statusPill = canRejoin ? "LIVE · REJOIN AVAILABLE" : "LIVE MEETING";
         return `
-          <div class="sf-live-alert-card" role="alert" data-notif-banner-id="${escapeHtml(item.id)}">
+          <div class="sf-live-alert-card${canRejoin ? " is-rejoin" : ""}" role="alert" data-floating-meeting-id="${escapeHtml(meeting.id)}" data-notif-banner-id="${escapeHtml(notificationId || meeting.id)}">
             <div class="sf-live-alert-top">
-              <span class="sf-live-alert-pill"><span class="sf-live-alert-dot" aria-hidden="true"></span>LIVE MEETING</span>
-              <button type="button" class="sf-live-alert-close" data-banner-dismiss="${escapeHtml(item.id)}" aria-label="Dismiss alert">&times;</button>
+              <span class="sf-live-alert-pill"><span class="sf-live-alert-dot" aria-hidden="true"></span>${escapeHtml(statusPill)}</span>
+              <button type="button" class="sf-live-alert-close" data-banner-dismiss-meeting="${escapeHtml(meeting.id)}" data-banner-dismiss="${escapeHtml(notificationId)}" title="Hide banner without declining your invitation" aria-label="Hide live meeting banner">&times;</button>
             </div>
             <div class="sf-live-alert-title">${escapeHtml(title)}</div>
             <div class="sf-live-alert-meta">
-              Started by <strong>${escapeHtml(hostName)}</strong> · ${escapeHtml(callMode)}${escapeHtml(classTag)}${startedTime ? ` · ${escapeHtml(startedTime)}` : ""}
+              Hosted by <strong>${escapeHtml(hostName)}</strong> · ${escapeHtml(callMode)}${startedTime ? ` · ${escapeHtml(startedTime)}` : ""}
             </div>
+            ${
+              canRejoin
+                ? `<div class="sf-live-alert-sub">This meeting is still live. Rejoin anytime while it remains active.</div>`
+                : ""
+            }
             <div class="sf-live-alert-actions">
-              <button type="button" class="sf-live-alert-join" data-banner-join="${escapeHtml(item.id)}">
-                Join Meeting
+              <button type="button" class="sf-live-alert-join" data-banner-join-meeting="${escapeHtml(meeting.id)}" data-banner-join="${escapeHtml(notificationId)}">
+                ${escapeHtml(ctaLabel)}
               </button>
-              <button type="button" class="sf-live-alert-later" data-banner-dismiss="${escapeHtml(item.id)}">
-                Later
+              <button type="button" class="sf-live-alert-later" data-banner-dismiss-meeting="${escapeHtml(meeting.id)}" data-banner-dismiss="${escapeHtml(notificationId)}">
+                Dismiss
               </button>
             </div>
           </div>
@@ -457,11 +544,57 @@ export function mountNotificationCenter({
     const unreadCount = store.getUnreadCount();
     const extraHtml = typeof renderExtraItemsHtml === "function" ? String(renderExtraItemsHtml() || "") : "";
 
+    // Build live invited meetings section for meetings currently live that aren't represented in items
+    const itemMeetingIds = new Set(
+      items
+        .filter((it) => it.event_type === "meeting_started")
+        .map((it) => String(it.metadata?.meetingId || it.entity_id || ""))
+        .filter(Boolean)
+    );
+    const liveOnlyMeetings = [...knownMeetingsById.values()].filter(
+      (m) => m && m.status === "live" && !itemMeetingIds.has(m.id)
+    );
+
+    const liveMeetingsHtml = liveOnlyMeetings.length
+      ? liveOnlyMeetings
+          .map((m) => {
+            const canRejoin = Boolean(m.can_rejoin || (m.has_joined && !m.is_in_room) || leftLiveMeetingIds.has(m.id));
+            const modeLabel = String(m.call_mode || "video") === "audio" ? "Audio call" : "Video call";
+            return `
+              <article class="sf-notif-item is-unread" data-notif-live-meeting="${escapeHtml(m.id)}">
+                <div class="sf-notif-item-head">
+                  <div class="sf-notif-item-title-wrap">
+                    <span class="sf-notif-live-tag">LIVE</span>
+                    <strong class="sf-notif-item-title">${escapeHtml(m.title || "Live Meeting")}</strong>
+                  </div>
+                  <span class="sf-notif-time">${escapeHtml(formatRelativeTime(m.started_at || m.created_at))}</span>
+                </div>
+                <div class="sf-notif-item-meta">Hosted by ${escapeHtml(m.host_name || "School Staff")} · ${escapeHtml(modeLabel)}</div>
+                <div class="sf-notif-item-actions">
+                  <button type="button" class="sf-notif-btn-primary" data-notif-join-meeting="${escapeHtml(m.id)}">${canRejoin ? "Rejoin Meeting" : "Join Meeting"}</button>
+                </div>
+              </article>
+            `;
+          })
+          .join("")
+      : "";
+
     const itemsHtml = items.length
       ? items
           .map((item) => {
             const isMeeting = item.event_type === "meeting_started";
             const meta = item.metadata || {};
+            const meetingId = String(meta.meetingId || item.entity_id || "");
+            const knownMeeting = meetingId ? knownMeetingsById.get(meetingId) : null;
+            const knownStatus = knownMeeting ? String(knownMeeting.status || "").toLowerCase() : "live";
+            const isStillLive = isMeeting && knownStatus === "live";
+            const canRejoin =
+              isStillLive &&
+              Boolean(
+                knownMeeting?.can_rejoin ||
+                  (knownMeeting?.has_joined && !knownMeeting?.is_in_room) ||
+                  leftLiveMeetingIds.has(meetingId)
+              );
             const hostName = meta.hostName ? `Organizer: ${meta.hostName}` : "";
             const callLabel =
               isMeeting && meta.callMode
@@ -471,12 +604,18 @@ export function mountNotificationCenter({
                 : "";
             const timeText = formatRelativeTime(item.created_at);
 
+            const statusBadgeHtml = isMeeting
+              ? isStillLive
+                ? '<span class="sf-notif-live-tag">LIVE</span>'
+                : `<span class="sf-notif-ended-tag">${knownStatus === "cancelled" ? "CANCELLED" : "ENDED"}</span>`
+              : "";
+
             return `
               <article class="sf-notif-item${item.is_read ? "" : " is-unread"}" data-notif-id="${escapeHtml(item.id)}">
                 <div class="sf-notif-item-head">
                   <div class="sf-notif-item-title-wrap">
                     ${item.is_read ? "" : '<span class="sf-notif-unread-dot" aria-hidden="true"></span>'}
-                    ${isMeeting ? '<span class="sf-notif-live-tag">LIVE</span>' : ""}
+                    ${statusBadgeHtml}
                     <strong class="sf-notif-item-title">${escapeHtml(item.title)}</strong>
                   </div>
                   <span class="sf-notif-time">${escapeHtml(timeText)}</span>
@@ -493,8 +632,8 @@ export function mountNotificationCenter({
                 }
                 <div class="sf-notif-item-actions">
                   ${
-                    isMeeting
-                      ? `<button type="button" class="sf-notif-btn-primary" data-notif-join="${escapeHtml(item.id)}">Join Meeting</button>`
+                    isStillLive
+                      ? `<button type="button" class="sf-notif-btn-primary" data-notif-join="${escapeHtml(item.id)}" data-notif-join-meeting="${escapeHtml(meetingId)}">${canRejoin ? "Rejoin Meeting" : "Join Meeting"}</button>`
                       : ""
                   }
                   ${
@@ -508,10 +647,12 @@ export function mountNotificationCenter({
             `;
           })
           .join("")
-      : `<div class="sf-notif-empty">
-           <strong>You're all caught up</strong>
-           <span>Live meetings and school alerts will appear here immediately.</span>
-         </div>`;
+      : !liveMeetingsHtml
+        ? `<div class="sf-notif-empty">
+             <strong>You're all caught up</strong>
+             <span>Live meetings and school alerts will appear here immediately.</span>
+           </div>`
+        : "";
 
     dropdownEl.innerHTML = `
       <div class="sf-notif-header">
@@ -533,7 +674,7 @@ export function mountNotificationCenter({
         </div>
       </div>
       ${extraHtml ? `<div class="sf-notif-extra">${extraHtml}</div>` : ""}
-      <div class="sf-notif-list">${itemsHtml}</div>
+      <div class="sf-notif-list">${liveMeetingsHtml}${itemsHtml}</div>
     `;
   }
 
@@ -581,15 +722,26 @@ export function mountNotificationCenter({
     await postNotificationAction({ action: "dismiss", notificationId });
   }
 
-  async function handleJoinFromNotification(notificationId) {
-    const item = store.getById(notificationId);
-    if (!item) return;
-    store.markAlertPopped(item);
-    activeBannerIds.delete(notificationId);
+  async function handleJoinFromNotification(notificationId, meetingIdOverride = "") {
+    const item = notificationId ? store.getById(notificationId) : null;
+    if (item) {
+      store.markAlertPopped(item);
+      activeBannerIds.delete(notificationId);
+    }
     closeDropdown();
-    await handleMarkRead(notificationId);
+    if (item && !item.is_read) {
+      await handleMarkRead(notificationId);
+    }
 
-    const meetingPayload = buildMeetingObjectFromNotification(item);
+    const meetingId = String(meetingIdOverride || item?.metadata?.meetingId || item?.entity_id || "");
+    const knownMeeting = meetingId ? knownMeetingsById.get(meetingId) : null;
+    const meetingPayload = knownMeeting || (item ? buildMeetingObjectFromNotification(item) : null);
+    if (!meetingPayload || !meetingPayload.id) return;
+    if (knownMeeting && knownMeeting.status !== "live") {
+      renderAll();
+      return;
+    }
+
     if (typeof onJoinMeeting === "function") {
       await onJoinMeeting(meetingPayload, item);
       return;
@@ -600,12 +752,32 @@ export function mountNotificationCenter({
     }
   }
 
+  function ingestMeetingsSnapshot(meetingsList) {
+    if (!Array.isArray(meetingsList)) return;
+    const seenIds = new Set();
+    for (const m of meetingsList) {
+      if (!m || !m.id) continue;
+      seenIds.add(m.id);
+      knownMeetingsById.set(m.id, m);
+      if (m.status !== "live") {
+        leftLiveMeetingIds.delete(m.id);
+        dismissedFloatingMeetingIds.delete(m.id);
+      } else if (m.can_rejoin || (m.has_joined && !m.is_in_room)) {
+        leftLiveMeetingIds.add(m.id);
+      }
+    }
+    for (const [mid, existing] of [...knownMeetingsById.entries()]) {
+      if (!seenIds.has(mid) && existing?.status === "live") {
+        knownMeetingsById.set(mid, { ...existing, status: "ended" });
+        leftLiveMeetingIds.delete(mid);
+      }
+    }
+  }
+
   function considerPoppingAlert(item, { allowRecentOnInitialLoad = false } = {}) {
     if (!item || item.event_type !== "meeting_started") return;
     if (item.is_read || item.dismissed_at) return;
     if (allowRecentOnInitialLoad) {
-      // On initial portal load after a meeting has started, pop the banner if it started
-      // within the last 4 hours and hasn't already been popped in this browser session.
       const ts = Date.parse(item.metadata?.startedAt || item.created_at || "");
       if (Number.isFinite(ts) && Date.now() - ts > 4 * 60 * 60 * 1000) {
         return;
@@ -624,28 +796,36 @@ export function mountNotificationCenter({
       try {
         const headers = await buildAuthHeaders();
         if (!headers) return;
-        const res = await fetch("/api/notifications?limit=40", {
-          method: "GET",
-          headers,
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) return;
+        const [notifRes, meetingsRes] = await Promise.all([
+          fetch("/api/notifications?limit=40", { method: "GET", headers }),
+          fetch("/api/meetings", { method: "GET", headers }).catch(() => null),
+        ]);
 
-        const rows = Array.isArray(data.notifications) ? data.notifications : [];
-        const { newlyDiscovered } = store.setItems(rows);
+        if (meetingsRes && meetingsRes.ok) {
+          const mData = await meetingsRes.json().catch(() => ({}));
+          if (Array.isArray(mData.meetings)) {
+            ingestMeetingsSnapshot(mData.meetings);
+          }
+        }
 
-        const candidates = initial ? store.getItems() : newlyDiscovered;
-        let sawLiveMeeting = false;
-        for (const item of candidates) {
-          if (item.event_type === "meeting_started" && !item.is_read) {
-            sawLiveMeeting = true;
-            considerPoppingAlert(item, { allowRecentOnInitialLoad: initial });
+        const data = notifRes.ok ? await notifRes.json().catch(() => ({})) : {};
+        if (notifRes.ok) {
+          const rows = Array.isArray(data.notifications) ? data.notifications : [];
+          const { newlyDiscovered } = store.setItems(rows);
+
+          const candidates = initial ? store.getItems() : newlyDiscovered;
+          let sawLiveMeeting = false;
+          for (const item of candidates) {
+            if (item.event_type === "meeting_started" && !item.is_read) {
+              sawLiveMeeting = true;
+              considerPoppingAlert(item, { allowRecentOnInitialLoad: initial });
+            }
+          }
+          if (!initial && sawLiveMeeting && typeof onMeetingsChanged === "function") {
+            onMeetingsChanged();
           }
         }
         renderAll();
-        if (!initial && sawLiveMeeting && typeof onMeetingsChanged === "function") {
-          onMeetingsChanged();
-        }
       } catch {
         // Silent network retry on reconnect/visibility
       } finally {
@@ -744,13 +924,33 @@ export function mountNotificationCenter({
         },
         (payload) => {
           const nextRow = payload?.new;
-          if (!nextRow) return;
-          if (String(nextRow.status || "").toLowerCase() === "live") {
-            scheduleDebouncedSync(250);
+          if (!nextRow || !nextRow.id) return;
+          const nextStatus = String(nextRow.status || "").toLowerCase();
+          if (nextStatus === "ended" || nextStatus === "cancelled") {
+            knownMeetingsById.set(nextRow.id, nextRow);
+            leftLiveMeetingIds.delete(nextRow.id);
+            dismissedFloatingMeetingIds.delete(nextRow.id);
+            renderAll();
             if (typeof onMeetingsChanged === "function") onMeetingsChanged();
-          } else if (payload?.old?.status === "live" && nextRow.status !== "live") {
+          } else if (nextStatus === "live") {
+            scheduleDebouncedSync(200);
             if (typeof onMeetingsChanged === "function") onMeetingsChanged();
           }
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "school_meeting_invitations",
+          filter: `recipient_user_id=eq.${activeUserId}`,
+        },
+        (payload) => {
+          const row = payload?.new;
+          if (row && String(row.school_id || "") !== activeSchoolId) return;
+          scheduleDebouncedSync(200);
+          if (typeof onMeetingsChanged === "function") onMeetingsChanged();
         }
       )
       .subscribe((status) => {
@@ -792,10 +992,13 @@ export function mountNotificationCenter({
   }
 
   function onDropdownClick(event) {
-    const joinBtn = event.target.closest("[data-notif-join]");
+    const joinBtn = event.target.closest("[data-notif-join], [data-notif-join-meeting]");
     if (joinBtn) {
       event.preventDefault();
-      handleJoinFromNotification(joinBtn.dataset.notifJoin).catch(() => {});
+      handleJoinFromNotification(
+        joinBtn.dataset.notifJoin || "",
+        joinBtn.dataset.notifJoinMeeting || ""
+      ).catch(() => {});
       return;
     }
     const readBtn = event.target.closest("[data-notif-read]");
@@ -830,18 +1033,26 @@ export function mountNotificationCenter({
   }
 
   function onBannerHostClick(event) {
-    const joinBtn = event.target.closest("[data-banner-join]");
+    const joinBtn = event.target.closest("[data-banner-join-meeting], [data-banner-join]");
     if (joinBtn) {
       event.preventDefault();
-      handleJoinFromNotification(joinBtn.dataset.bannerJoin).catch(() => {});
+      handleJoinFromNotification(
+        joinBtn.dataset.bannerJoin || "",
+        joinBtn.dataset.bannerJoinMeeting || ""
+      ).catch(() => {});
       return;
     }
-    const dismissBtn = event.target.closest("[data-banner-dismiss]");
+    const dismissBtn = event.target.closest("[data-banner-dismiss-meeting], [data-banner-dismiss]");
     if (dismissBtn) {
       event.preventDefault();
-      const id = dismissBtn.dataset.bannerDismiss;
-      store.dismissAlertBanner(id);
-      activeBannerIds.delete(id);
+      // UI-only floating dismissal: NEVER declines invitation or deletes notification from Notification Centre
+      const meetingId = dismissBtn.dataset.bannerDismissMeeting || "";
+      const notifId = dismissBtn.dataset.bannerDismiss || "";
+      if (meetingId) dismissedFloatingMeetingIds.add(meetingId);
+      if (notifId) {
+        store.dismissAlertBanner(notifId);
+        activeBannerIds.delete(notifId);
+      }
       renderLiveBanners();
     }
   }
@@ -889,6 +1100,10 @@ export function mountNotificationCenter({
         storageKey: `sf_notif_alerted:${activeSchoolId}:${activeUserId}`,
       });
       activeBannerIds.clear();
+      knownMeetingsById.clear();
+      dismissedFloatingMeetingIds.clear();
+      leftLiveMeetingIds.clear();
+      activeRoomMeetingId = "";
       renderAll();
       subscribeRealtime();
       syncNow({ initial: true }).catch(() => {});
@@ -905,7 +1120,42 @@ export function mountNotificationCenter({
     teardownChannel();
     closeDropdown();
     activeBannerIds.clear();
+    knownMeetingsById.clear();
+    dismissedFloatingMeetingIds.clear();
+    leftLiveMeetingIds.clear();
+    activeRoomMeetingId = "";
     store.reset();
+    renderAll();
+  }
+
+  function setLiveMeetings(meetingsList) {
+    ingestMeetingsSnapshot(meetingsList);
+    renderAll();
+  }
+
+  function setActiveRoomMeetingId(meetingId) {
+    activeRoomMeetingId = String(meetingId || "");
+    renderLiveBanners();
+  }
+
+  function markLeftLiveMeeting(meetingId) {
+    const mid = String(meetingId || "");
+    if (!mid) return;
+    if (activeRoomMeetingId === mid) activeRoomMeetingId = "";
+    const known = knownMeetingsById.get(mid);
+    if (!known || known.status === "live") {
+      leftLiveMeetingIds.add(mid);
+      // Re-surface the floating rejoin banner unless the user dismisses it again
+      dismissedFloatingMeetingIds.delete(mid);
+      if (known) {
+        knownMeetingsById.set(mid, {
+          ...known,
+          has_joined: true,
+          is_in_room: false,
+          can_rejoin: true,
+        });
+      }
+    }
     renderAll();
   }
 
@@ -913,6 +1163,9 @@ export function mountNotificationCenter({
     start,
     stop,
     syncNow,
+    setLiveMeetings,
+    setActiveRoomMeetingId,
+    markLeftLiveMeeting,
     refreshBadge: () => {
       updateBadge();
       if (isOpen) renderDropdown();

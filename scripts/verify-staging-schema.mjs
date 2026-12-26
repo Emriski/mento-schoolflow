@@ -30,6 +30,12 @@ const CHECKS = [
   { label: "school_grading_scales", path: "/rest/v1/school_grading_scales?select=id&limit=0", migration: "20261210140000" },
   { label: "school_fee_payments.is_reversed", path: "/rest/v1/school_fee_payments?select=id,is_reversed&limit=0", migration: "20261210140000" },
   { label: "students.photo_url", path: "/rest/v1/students?select=id,photo_url&limit=0", migration: "20261210150000" },
+  { label: "school_radio_settings", path: "/rest/v1/school_radio_settings?select=school_id,voice_retention_days&limit=0", migration: "20261227100000" },
+  { label: "radio_channels", path: "/rest/v1/radio_channels?select=id,channel_type&limit=0", migration: "20261227100000" },
+  { label: "radio_channel_members", path: "/rest/v1/radio_channel_members?select=id,channel_id&limit=0", migration: "20261227100000" },
+  { label: "radio_channel_locks", path: "/rest/v1/radio_channel_locks?select=channel_id,floor_epoch&limit=0", migration: "20261227100000" },
+  { label: "staff_radio_presence", path: "/rest/v1/staff_radio_presence?select=school_id,availability&limit=0", migration: "20261227100000" },
+  { label: "radio_voice_messages", path: "/rest/v1/radio_voice_messages?select=id,storage_path&limit=0", migration: "20261227100500" },
 ];
 
 async function run() {

@@ -58,8 +58,15 @@ export function scopeMeetingsToChild(meetings, selectedChildId, children = []) {
   return meetings.filter((m) => {
     if (!m) return false;
     if (m.student_id) return m.student_id === selectedChildId;
+    if (m.my_invitation && m.my_invitation.status === "active") return true;
     if (m.class_id && childClassId) return m.class_id === childClassId;
-    return m.audience_type === "school_wide" || m.audience_type === "all_parents" || !m.class_id;
+    return (
+      m.audience_type === "school_community" ||
+      m.audience_type === "school_wide" ||
+      m.audience_type === "all_parents" ||
+      m.audience_type === "custom_invitees" ||
+      !m.class_id
+    );
   });
 }
 

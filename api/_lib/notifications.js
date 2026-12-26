@@ -105,11 +105,16 @@ export function resolveEligibleMeetingRecipientIds({
   classTeacherIds = [], // [user_id]
   guardians = [], // [{ guardian_user_id, student_id, class_id, school_id, active }]
   studentUsers = [], // [{ user_id, student_id, class_id, school_id, active }]
+  explicitRecipientIds = [], // [user_id] from school_meeting_invitations
 } = {}) {
   if (!meeting || !meeting.school_id || meeting.status !== "live") return [];
   const schoolId = meeting.school_id;
   const audience = String(meeting.audience_type || "").trim().toLowerCase();
   const recipients = new Set();
+
+  for (const uid of Array.isArray(explicitRecipientIds) ? explicitRecipientIds : []) {
+    if (uid && typeof uid === "string") recipients.add(uid);
+  }
 
   const schoolStaff = (Array.isArray(staffUsers) ? staffUsers : []).filter(
     (s) =>
@@ -182,6 +187,32 @@ export function resolveEligibleMeetingRecipientIds({
           recipients.add(g.guardian_user_id);
         }
       }
+    }
+    if (meeting.host_user_id) {
+      recipients.add(meeting.host_user_id);
+    }
+  } else if (audience === "direct_student") {
+    if (meeting.target_user_id) {
+      if (
+        !schoolStudents.length ||
+        schoolStudents.some((st) => st.user_id === meeting.target_user_id)
+      ) {
+        recipients.add(meeting.target_user_id);
+      }
+    }
+    if (meeting.student_id) {
+      for (const st of schoolStudents) {
+        if (st.student_id === meeting.student_id) {
+          recipients.add(st.user_id);
+        }
+      }
+    }
+    if (meeting.host_user_id) {
+      recipients.add(meeting.host_user_id);
+    }
+  } else if (audience === "custom_invitees") {
+    if (meeting.target_user_id) {
+      recipients.add(meeting.target_user_id);
     }
     if (meeting.host_user_id) {
       recipients.add(meeting.host_user_id);
@@ -276,9 +307,11 @@ async function fetchSchoolRecipientUniverse(req, meeting) {
     audience === "class_parents" ||
     audience === "direct_parent";
   const needsStudents =
-    audience === "school_community" || (audience === "class_parents" && Boolean(meeting.class_id));
+    audience === "school_community" ||
+    audience === "direct_student" ||
+    (audience === "class_parents" && Boolean(meeting.class_id));
 
-  const [memOut, profOut, clsOut, csaOut, studentsOut, guardOut, linksOut] = await Promise.all([
+  const [memOut, profOut, clsOut, csaOut, studentsOut, guardOut, linksOut, invOut] = await Promise.all([
     needsStaff
       ? safeSelectRows(
           `${url}/rest/v1/school_memberships?select=user_id,role_key,school_id,status&${schoolFilter}&status=eq.active`,
@@ -331,7 +364,19 @@ async function fetchSchoolRecipientUniverse(req, meeting) {
       : Promise.resolve({ ok: true, rows: [] }),
     needsStudents
       ? safeSelectRows(
-          `${url}/rest/v1/student_user_links?select=user_id,student_id,school_id,status&${schoolFilter}&status=eq.active&limit=1000`,
+          `${url}/rest/v1/student_user_links?select=user_id,student_id,school_id,status&${schoolFilter}&status=eq.active${
+            audience === "direct_student" && meeting.student_id
+              ? `&student_id=eq.${encodeURIComponent(meeting.student_id)}`
+              : ""
+          }&limit=1000`,
+          headers
+        )
+      : Promise.resolve({ ok: true, rows: [] }),
+    meeting.id
+      ? safeSelectRows(
+          `${url}/rest/v1/school_meeting_invitations?select=recipient_user_id,status&${schoolFilter}&meeting_id=eq.${encodeURIComponent(
+            meeting.id
+          )}&status=eq.active&limit=1000`,
           headers
         )
       : Promise.resolve({ ok: true, rows: [] }),
@@ -387,7 +432,11 @@ async function fetchSchoolRecipientUniverse(req, meeting) {
     })
     .filter(Boolean);
 
-  return { staffUsers, classTeacherIds, guardians, studentUsers };
+  const explicitRecipientIds = (invOut?.rows || [])
+    .filter((r) => r?.recipient_user_id && r.status !== "cancelled")
+    .map((r) => r.recipient_user_id);
+
+  return { staffUsers, classTeacherIds, guardians, studentUsers, explicitRecipientIds };
 }
 
 /**
@@ -404,15 +453,19 @@ export async function dispatchMeetingStartedNotifications({
   auth,
   meeting,
   storage = "supabase",
+  explicitRecipientIds = [],
 } = {}) {
   if (!meeting || !meeting.id || !meeting.school_id || meeting.status !== "live") {
     return { recipientsNotified: 0, storage: "skipped" };
   }
 
   const { url, headers, usingServiceRole } = buildHeaders(req, { useServiceRole: true });
+  const passedExplicitIds = Array.isArray(explicitRecipientIds)
+    ? explicitRecipientIds.filter((uid) => typeof uid === "string" && uid && uid !== auth?.userId)
+    : [];
 
   // Path 1: Atomic DB RPC (preferred when meeting is persisted in Supabase)
-  if (storage === "supabase") {
+  if (storage === "supabase" && !passedExplicitIds.length) {
     try {
       const rpcRes = await fetch(
         `${url}/rest/v1/rpc/schoolflow_dispatch_meeting_started_notifications`,
@@ -440,10 +493,17 @@ export async function dispatchMeetingStartedNotifications({
 
   // Path 2: Server-side recipient resolution + idempotent upsert / fallback store
   const universe = await fetchSchoolRecipientUniverse(req, meeting);
+  const mergedExplicitIds = [
+    ...new Set([
+      ...(Array.isArray(universe.explicitRecipientIds) ? universe.explicitRecipientIds : []),
+      ...passedExplicitIds,
+    ]),
+  ];
   const recipientIds = resolveEligibleMeetingRecipientIds({
     meeting,
     actorUserId: auth?.userId || "",
     ...universe,
+    explicitRecipientIds: mergedExplicitIds,
   });
 
   if (!recipientIds.length) {

@@ -408,96 +408,26 @@
       <div class="sf-meetings-grid">
         <div class="card">
           <div class="sf-sched-form-head">
-            <h3>Book an appointment</h3>
-            <span class="sf-sched-cost-tag">$0 Built-In</span>
+            <h3>Your Meeting Invitations</h3>
+            <span class="sf-sched-cost-tag">Invited Access</span>
           </div>
-          <p id="parentBookRuleNote" class="muted" style="font-size:12px;margin:0 0 12px">Book a 1-on-1 call with teachers assigned to your child's class or your school administrator.</p>
-
-          <form id="parentBookMeetingForm">
-            <div class="field">
-              <label for="parentBookStudent">Child</label>
-              <select id="parentBookStudent" required></select>
+          <p class="muted" style="font-size:13px;line-height:1.55;margin:0 0 14px">
+            School meetings are scheduled and hosted by your child's teachers and school administrators. When you are invited to a live meeting, a floating alert appears across your portal and in your Notification Centre.
+          </p>
+          <div class="sf-meeting-rules-list">
+            <div class="sf-meeting-rule-item">
+              <strong>Live Alerts Everywhere</strong>
+              <p class="muted" style="margin:4px 0 0;font-size:12px">Dismissing a floating banner never declines your invitation — you can still join from Notifications or this Meetings page.</p>
             </div>
-
-            <div class="grid" style="grid-template-columns:1fr 1fr;gap:10px">
-              <div class="field">
-                <label for="parentBookRole">Meet with</label>
-                <select id="parentBookRole">
-                  <option value="teacher">Child's Class Teacher</option>
-                  <option value="admin">School Administrator</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="parentBookCallMode">Call mode</label>
-                <select id="parentBookCallMode">
-                  <option value="video">Video &amp; Audio</option>
-                  <option value="audio">Audio-Only (Low Data)</option>
-                </select>
-              </div>
+            <div class="sf-meeting-rule-item" style="margin-top:10px">
+              <strong>Leave &amp; Rejoin Anytime</strong>
+              <p class="muted" style="margin:4px 0 0;font-size:12px">If you leave a call while it is still live, your invitation stays active so you can click <strong>Rejoin Meeting</strong> whenever you are ready.</p>
             </div>
-
-            <div class="field">
-              <label for="parentBookHost">Teacher / Administrator</label>
-              <select id="parentBookHost" required>
-                <option value="">Choose a recipient</option>
-              </select>
+            <div class="sf-meeting-rule-item" style="margin-top:10px">
+              <strong>Need to Request a Conversation?</strong>
+              <p class="muted" style="margin:4px 0 0;font-size:12px">Use the <strong>Messages</strong> tab to message your child's class teacher or school office, and they can schedule a meeting for you.</p>
             </div>
-
-            <div class="field">
-              <label for="parentBookTitle">Appointment topic</label>
-              <input id="parentBookTitle" maxlength="160" required placeholder="e.g., Mid-Term Progress Check-In">
-            </div>
-
-            <div class="sf-sched-picker-box">
-              <div class="grid" style="grid-template-columns:1.2fr 0.8fr;gap:10px">
-                <div class="field" style="margin-bottom:8px">
-                  <label for="parentBookDate">Date</label>
-                  <input id="parentBookDate" type="date" required>
-                </div>
-                <div class="field" style="margin-bottom:8px">
-                  <label for="parentBookDuration">Duration</label>
-                  <select id="parentBookDuration">
-                    <option value="15">15 min</option>
-                    <option value="30" selected>30 min</option>
-                    <option value="45">45 min</option>
-                    <option value="60">60 min</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="sf-quick-days">
-                <button type="button" class="sf-quick-day-btn" data-parent-quick-day="today">Today</button>
-                <button type="button" class="sf-quick-day-btn" data-parent-quick-day="tomorrow">Tomorrow</button>
-                <button type="button" class="sf-quick-day-btn" data-parent-quick-day="next-monday">Next Monday</button>
-              </div>
-
-              <div class="field" style="margin-top:10px;margin-bottom:8px">
-                <div class="sf-slot-header">
-                  <label for="parentBookCustomTime" style="margin:0">Time slot</label>
-                  <input id="parentBookCustomTime" type="time" value="10:00" aria-label="Custom appointment time" class="sf-custom-time-input">
-                </div>
-                <div id="parentBookTimeSlots" class="sf-slot-grid" role="group" aria-label="Available appointment time slots"></div>
-              </div>
-
-              <div id="parentBookConflictWarn" class="sf-conflict-warn hidden" role="status"></div>
-            </div>
-
-            <div class="field">
-              <label for="parentBookNotes">Notes / questions (optional)</label>
-              <textarea id="parentBookNotes" rows="2" maxlength="500" placeholder="Share what you would like to discuss…"></textarea>
-            </div>
-
-            <label class="sf-auto-ics-check">
-              <input id="parentBookAutoIcs" type="checkbox" checked>
-              <span>Auto-generate calendar notification (.ics with 15m &amp; 5m alerts)</span>
-            </label>
-
-            <div class="row" style="gap:10px;margin-top:12px">
-              <button id="parentBookSubmitBtn" type="submit" class="btn-sm" style="flex:1">Book Appointment &amp; Generate Alert</button>
-            </div>
-            <p id="parentBookStatus" class="status-meta" role="status" style="margin:10px 0 0"></p>
-            <div id="parentBookedNotifyBanner" class="sf-booked-banner hidden" role="status"></div>
-          </form>
+          </div>
         </div>
 
         <div class="sf-sched-right-col">

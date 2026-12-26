@@ -71,6 +71,11 @@
         <div id="staffNotificationPanel" class="sf-notif-panel hidden" role="dialog" aria-label="Staff notifications"></div>
       </div>
       <div id="staffLiveMeetingBannerHost" class="sf-live-alert-host hidden" aria-live="assertive"></div>
+      <div id="staffRadioEmergencyHost" class="sf-radio-emergency-host hidden" aria-live="assertive"></div>
+      <button id="topRadioBtn" class="icon-btn sf-radio-top-btn hidden" type="button" aria-label="Open SchoolFlow Radio" title="SchoolFlow Radio (Staff Intercom)">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
+        <span class="icon-badge sf-radio-top-badge hidden">0</span>
+      </button>
       <button id="topMessagesBtn" class="icon-btn hidden" type="button" aria-label="Open school messages" title="School messages">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
       </button>
@@ -388,6 +393,10 @@
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
             <span class="nav-label">Meetings</span>
             <span id="staffMeetingsLiveDot" class="sf-nav-live-dot hidden" aria-label="Live meeting active"></span>
+          </button>
+          <button data-tab="radio" type="button" title="SchoolFlow Radio — Staff Walkie-Talkie">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
+            <span class="nav-label">SchoolFlow Radio</span>
           </button>
           <button data-tab="billing" type="button" title="Subscription &amp; Billing">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
@@ -805,6 +814,10 @@
       </div>
     </section>
 
+    <section id="tab-radio" class="panel hidden" aria-label="SchoolFlow Radio">
+      <div id="schoolflowRadioMount"></div>
+    </section>
+
     <section id="tab-meetings" class="panel hidden">
       <div class="section-bar">
         <div>
@@ -867,7 +880,9 @@
                 <select id="meetingAudience">
                   <option value="staff_only">Staff &amp; Teachers Only</option>
                   <option value="direct_parent">Direct Parent Conference</option>
+                  <option value="direct_student">Direct Student (by Student ID)</option>
                   <option value="class_parents">Class Parents</option>
+                  <option value="custom_invitees">Specific Invitees (Staff, Parents &amp; Students)</option>
                   <option value="school_community">Whole School / PTA (Admins)</option>
                 </select>
               </div>
@@ -887,6 +902,25 @@
                 <label for="meetingParentUserId">Linked parent (optional)</label>
                 <select id="meetingParentUserId"><option value="">All linked guardians of this student</option></select>
               </div>
+            </div>
+
+            <div id="meetingColleagueWrap" class="field hidden">
+              <label for="meetingColleagueSelect">Invite specific teacher / staff member (optional)</label>
+              <div class="row" style="gap:8px;align-items:center">
+                <select id="meetingColleagueSelect" style="flex:1"><option value="">All school staff &amp; teachers</option></select>
+                <button id="meetingAddColleagueBtn" type="button" class="secondary btn-sm">Add Staff</button>
+              </div>
+              <div id="meetingInvitedStaffList" class="sf-invite-chips" style="margin-top:8px"></div>
+            </div>
+
+            <div id="meetingStudentInviteWrap" class="field hidden">
+              <label for="meetingStudentCodeInput">Invite student by Student ID / Admission Number</label>
+              <div class="row" style="gap:8px;align-items:center">
+                <input id="meetingStudentCodeInput" maxlength="64" placeholder="e.g., STU-2026-001" style="flex:1" autocomplete="off">
+                <button id="meetingVerifyStudentBtn" type="button" class="secondary btn-sm">Verify &amp; Add</button>
+              </div>
+              <small id="meetingStudentVerifyStatus" class="muted" role="status" style="display:block;margin-top:4px">Student IDs are verified against active students in your school before sending invitations.</small>
+              <div id="meetingVerifiedStudentsList" class="sf-invite-chips" style="margin-top:8px"></div>
             </div>
 
             <div class="sf-sched-picker-box">
@@ -1095,22 +1129,56 @@
     </section>
 
     <section id="tab-fees" class="panel hidden">
-      <div class="section-bar">
+      <div class="section-bar sf-fees-head-bar">
         <div>
-          <h2>School fees</h2>
-          <p class="muted">Admin-only fee tracking. Set the total fee due and record each new payment as a separate receipt. Existing balances are preserved.</p>
+          <h2>School fees &amp; Bursar Command Centre</h2>
+          <p class="muted">Track class-by-class collections, manage debtors, record one-tap payments with instant receipts, and export official bursar reports.</p>
         </div>
-        <span id="feeRecordCount" class="status">0 records</span>
+        <div class="sf-fees-head-actions">
+          <span id="feeRecordCount" class="sf-bursar-scope-text">0 records</span>
+          <button id="openQuickPayBtn" type="button" class="btn-sm">Record payment</button>
+        </div>
       </div>
 
       <div id="feesMiniAnalytics"></div>
 
       <div class="report-kpis fee-kpis">
-        <div class="report-kpi">Paid<strong id="feePaidCount">0</strong></div>
-        <div class="report-kpi">Part payments<strong id="feePartCount">0</strong></div>
-        <div class="report-kpi">Unpaid<strong id="feeUnpaidCount">0</strong></div>
-        <div class="report-kpi">Amount collected<strong id="feeCollected">₦0</strong></div>
+        <div class="report-kpi">Paid<strong id="feePaidCount" class="sf-num">0</strong></div>
+        <div class="report-kpi">Part payments<strong id="feePartCount" class="sf-num">0</strong></div>
+        <div class="report-kpi">Unpaid<strong id="feeUnpaidCount" class="sf-num">0</strong></div>
+        <div class="report-kpi">Amount collected<strong id="feeCollected" class="sf-num">₦0</strong></div>
       </div>
+
+      <section id="bursarCommandSection" class="sf-bursar-desk sub-section" aria-label="Bursar Command Centre">
+        <div class="sf-bursar-top">
+          <div>
+            <h3 class="sf-bursar-title">Bursar Command Centre</h3>
+            <p id="bursarScopeMeta" class="sf-bursar-meta">All years · All terms · All classes</p>
+          </div>
+          <div class="sf-bursar-exports" role="group" aria-label="Bursar report exports">
+            <button id="bursarExportPdfBtn" type="button" class="btn-sm">Class &amp; Debtors PDF</button>
+            <button id="bursarExportClassCsvBtn" type="button" class="secondary btn-sm">Class CSV</button>
+            <button id="bursarExportDebtorsCsvBtn" type="button" class="secondary btn-sm">Debtors CSV</button>
+          </div>
+        </div>
+
+        <div id="bursarSummaryStrip" class="sf-bursar-metrics"></div>
+        <div id="bursarTodayCashUp" class="sf-bursar-cashup"></div>
+
+        <div class="sf-bursar-toolbar">
+          <div class="sf-bursar-tabs" role="tablist" aria-label="Bursar command views">
+            <button id="bursarTabClasses" type="button" role="tab" aria-selected="true" class="sf-bursar-tab is-active" data-bursar-view="classes">Class collection</button>
+            <button id="bursarTabDebtors" type="button" role="tab" aria-selected="false" class="sf-bursar-tab" data-bursar-view="debtors">Debtors desk (<span id="bursarDebtorTabCount" class="sf-num">0</span>)</button>
+          </div>
+          <div id="bursarActiveClassBanner" class="sf-bursar-filter-indicator hidden">
+            <span id="bursarActiveClassLabel">Filtered to class</span>
+            <button id="bursarClearClassFilterBtn" type="button" class="secondary btn-sm">Show all classes</button>
+          </div>
+        </div>
+
+        <div id="bursarClassView" class="sf-bursar-panel" role="tabpanel" aria-labelledby="bursarTabClasses"></div>
+        <div id="bursarDebtorsView" class="sf-bursar-panel hidden" role="tabpanel" aria-labelledby="bursarTabDebtors"></div>
+      </section>
 
       <section id="parentFeeProofsPanel" class="sub-section sf-fee-proofs-panel hidden">
         <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
@@ -1207,11 +1275,12 @@
       <div class="sub-section">
         <h3>Student fee ledger</h3>
         <div id="feeAutoFilterNotice" class="message hidden" role="status" style="margin-bottom:12px"></div>
-        <div class="grid">
-          <div class="field"><label for="feeSearch">Search student</label><input id="feeSearch" placeholder="Student name or ID"></div>
+        <div class="grid sf-fee-ledger-filters">
+          <div class="field"><label for="feeSearch">Search student</label><input id="feeSearch" placeholder="Student name, ID, or class"></div>
+          <div class="field"><label for="feeFilterClass">Class</label><select id="feeFilterClass"><option value="all">All classes</option></select></div>
           <div class="field"><label for="feeFilterYear">Academic year</label><select id="feeFilterYear"><option value="all">All years</option></select></div>
           <div class="field"><label for="feeFilterTerm">Term</label><select id="feeFilterTerm"><option value="all">All terms</option><option value="First Term">First Term</option><option value="Second Term">Second Term</option><option value="Third Term">Third Term</option></select></div>
-          <div class="field"><label for="feeFilterStatus">Payment status</label><select id="feeFilterStatus"><option value="all">All students</option><option value="has_record">With fee records</option><option value="paid">Paid</option><option value="part_payment">Part payment</option><option value="unpaid">Unpaid</option></select></div>
+          <div class="field"><label for="feeFilterStatus">Payment status</label><select id="feeFilterStatus"><option value="all">All students</option><option value="debtors">Debtors (unpaid &amp; part-paid)</option><option value="has_record">With fee records</option><option value="paid">Paid</option><option value="part_payment">Part payment</option><option value="unpaid">Unpaid</option></select></div>
         </div>
         <div id="feeReminderBar" class="sf-auto-bar hidden" aria-live="polite"></div>
         <div id="feeList" class="list"></div>
@@ -3362,6 +3431,113 @@
       <div class="sf-modal-foot sf-debug-foot">
         <button id="printFeeReceiptBtn" type="button">Print / Save PDF</button>
         <button type="button" class="secondary" data-receipt-close>Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- One-Tap Quick Record Payment & Instant Receipt Preview Modal -->
+  <div id="quickPayBackdrop" class="sf-modal-backdrop hidden" aria-hidden="true">
+    <div id="quickPayModal" class="sf-modal sf-quickpay-modal" role="dialog" aria-modal="true" aria-labelledby="quickPayTitle">
+      <div class="sf-modal-head">
+        <div>
+          <h2 id="quickPayTitle">Record fee payment</h2>
+          <p class="muted" id="quickPaySub">Save payment and generate an official receipt immediately.</p>
+        </div>
+        <button id="closeQuickPayBtn" class="icon-btn sf-modal-close" type="button" aria-label="Close payment modal">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <form id="quickPayForm" class="sf-quickpay-body">
+        <div id="quickPayError" class="message error hidden" role="alert"></div>
+
+        <div class="sf-quickpay-grid">
+          <div class="field sf-quickpay-span-2">
+            <label for="quickPayStudent">Student</label>
+            <select id="quickPayStudent" required><option value="">Choose a student</option></select>
+          </div>
+          <div class="field">
+            <label for="quickPayYear">Academic year</label>
+            <input id="quickPayYear" required maxlength="20" placeholder="2026/2027">
+          </div>
+          <div class="field">
+            <label for="quickPayTerm">Term</label>
+            <select id="quickPayTerm" required>
+              <option>First Term</option>
+              <option>Second Term</option>
+              <option>Third Term</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="sf-quickpay-account-bar">
+          <div>
+            <span class="sf-qp-label">Total fee due</span>
+            <input id="quickPayAmountDue" class="sf-qp-due-input sf-num" type="number" min="1" step="0.01" required aria-label="Total school fee due">
+          </div>
+          <div>
+            <span class="sf-qp-label">Already paid</span>
+            <strong id="quickPayAlreadyPaid" class="sf-qp-val sf-num">₦0</strong>
+          </div>
+          <div>
+            <span class="sf-qp-label">Current balance</span>
+            <strong id="quickPayCurrentBalance" class="sf-qp-val is-balance sf-num">₦0</strong>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="sf-qp-amount-head">
+            <label for="quickPayAmountNow">Payment received now</label>
+            <div class="sf-qp-presets" role="group" aria-label="Quick payment amounts">
+              <button type="button" class="sf-qp-preset" data-qp-preset="full">Full balance</button>
+              <button type="button" class="sf-qp-preset" data-qp-preset="half">50%</button>
+              <button type="button" class="sf-qp-preset" data-qp-preset="quarter">25%</button>
+            </div>
+          </div>
+          <input id="quickPayAmountNow" class="sf-qp-amount-input sf-num" type="number" min="0.01" step="0.01" required placeholder="Enter amount received">
+        </div>
+
+        <div class="field">
+          <label for="quickPayMethod">Payment method</label>
+          <div class="sf-qp-methods" role="group" aria-label="Payment method">
+            <button type="button" class="sf-qp-method is-active" data-qp-method="bank_transfer" aria-pressed="true">Bank transfer</button>
+            <button type="button" class="sf-qp-method" data-qp-method="cash" aria-pressed="false">Cash</button>
+            <button type="button" class="sf-qp-method" data-qp-method="pos" aria-pressed="false">POS</button>
+            <button type="button" class="sf-qp-method" data-qp-method="online" aria-pressed="false">Online</button>
+            <button type="button" class="sf-qp-method" data-qp-method="cheque" aria-pressed="false">Cheque</button>
+          </div>
+          <input id="quickPayMethod" type="hidden" value="bank_transfer">
+        </div>
+
+        <div class="sf-quickpay-grid">
+          <div class="field">
+            <label for="quickPayReference">Reference (optional)</label>
+            <input id="quickPayReference" maxlength="120" placeholder="Bank alert or POS ref">
+          </div>
+          <div class="field">
+            <label for="quickPayNote">Note (optional)</label>
+            <input id="quickPayNote" maxlength="240" placeholder="e.g. Part payment by mother">
+          </div>
+        </div>
+
+        <div id="quickPayLivePreview" class="sf-qp-preview" aria-live="polite"></div>
+
+        <div class="sf-modal-foot">
+          <button id="quickPaySubmitBtn" type="submit">Save payment &amp; preview receipt</button>
+          <button type="button" class="secondary" data-quickpay-close>Cancel</button>
+        </div>
+      </form>
+
+      <div id="quickPayReceiptView" class="sf-quickpay-receipt hidden">
+        <div id="quickPaySuccessBanner" class="message success" role="status">Payment recorded. Official receipt ready below.</div>
+        <div id="quickPayReceiptPreview" class="sf-receipt-preview"></div>
+        <div class="sf-modal-foot sf-qp-receipt-actions">
+          <button id="quickPayDownloadPdfBtn" type="button">Download PDF</button>
+          <button id="quickPayPrintReceiptBtn" type="button" class="secondary">Print receipt</button>
+          <a id="quickPayWhatsappBtn" class="sf-wa-link hidden" href="#" target="_blank" rel="noopener noreferrer">Share on WhatsApp</a>
+          <button id="quickPayAnotherBtn" type="button" class="secondary">Record another</button>
+          <button id="quickPayDoneBtn" type="button" class="secondary" data-quickpay-close>Done</button>
+        </div>
       </div>
     </div>
   </div>

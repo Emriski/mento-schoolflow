@@ -99,8 +99,9 @@ function saveBookmarks(userId, value) {
   }
 }
 
-export function LearnScriptureReader({ userId = "" }) {
+export function LearnScriptureReader({ userId = "", schoolId = "", db = null }) {
   const [position] = useState(() => loadReadingPosition(userId));
+  const [cloudReady, setCloudReady] = useState(false);
   const [mode, setMode] = useState(position.mode === "quran" ? "quran" : "bible");
   const [bookId, setBookId] = useState(position.bookId || "GEN");
   const [bibleChapter, setBibleChapter] = useState(Number(position.bibleChapter) || 1);
@@ -115,6 +116,29 @@ export function LearnScriptureReader({ userId = "" }) {
   const [bookmarks, setBookmarks] = useState(() => loadBookmarks(userId));
   const [activeVerse, setActiveVerse] = useState(Number(position.activeVerse) || 1);
 
+  useEffect(() => {
+    let active = true;
+    const loadCloudState = async () => {
+      if (!db || !userId || !schoolId) { if (active) setCloudReady(true); return; }
+      try {
+        const { data, error } = await db.from("learn_scripture_state").select("reading_position,bookmarks").eq("school_id", schoolId).eq("user_id", userId).eq("corpus_key", "default").maybeSingle();
+        if (error) throw error;
+        if (active && data) {
+          const saved = data.reading_position && typeof data.reading_position === "object" ? data.reading_position : {};
+          setMode(saved.mode === "quran" ? "quran" : "bible");
+          if (saved.bookId) setBookId(String(saved.bookId));
+          if (Number.isFinite(Number(saved.bibleChapter))) setBibleChapter(Math.max(1, Number(saved.bibleChapter)));
+          if (Number.isFinite(Number(saved.surahNumber))) setSurahNumber(Math.max(1, Math.min(114, Number(saved.surahNumber))));
+          if (Number.isFinite(Number(saved.ayahJump))) setAyahJump(Math.max(1, Number(saved.ayahJump)));
+          if (Number.isFinite(Number(saved.activeVerse))) setActiveVerse(Math.max(1, Number(saved.activeVerse)));
+          if (Array.isArray(data.bookmarks)) setBookmarks(data.bookmarks.slice(0, 100));
+        }
+      } catch (err) { console.warn("SchoolFlow scripture cloud sync unavailable; retaining local state.", err?.message || err); }
+      finally { if (active) setCloudReady(true); }
+    };
+    loadCloudState();
+    return () => { active = false; };
+  }, [db, userId, schoolId]);
   const selectedBook = useMemo(
     () => BIBLE_BOOKS.find((book) => book.id === bookId) || BIBLE_BOOKS[0],
     [bookId]
@@ -173,8 +197,15 @@ export function LearnScriptureReader({ userId = "" }) {
   }, [mode, bookId, bibleChapter, surahNumber]);
 
   useEffect(() => {
-    saveReadingPosition(userId, { mode, bookId, bibleChapter, surahNumber, ayahJump, activeVerse });
-  }, [userId, mode, bookId, bibleChapter, surahNumber, ayahJump, activeVerse]);
+    const nextPosition = { mode, bookId, bibleChapter, surahNumber, ayahJump, activeVerse };
+    saveReadingPosition(userId, nextPosition);
+    if (!cloudReady || !db || !userId || !schoolId) return;
+    db.from("learn_scripture_state").upsert({ school_id: schoolId, user_id: userId, corpus_key: "default", reading_position: nextPosition, bookmarks, updated_at: new Date().toISOString() }, { onConflict: "school_id,user_id,corpus_key" }).then(({ error }) => {
+      if (error) console.warn("Could not sync scripture reading state.", error.message);
+    });
+  }, [userId, schoolId, db, cloudReady, mode, bookId, bibleChapter, surahNumber, ayahJump, activeVerse, bookmarks]);
+
+  useEffect(() => { saveBookmarks(userId, bookmarks); }, [userId, bookmarks]);
 
   const visibleVerses = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
@@ -256,7 +287,7 @@ export function LearnScriptureReader({ userId = "" }) {
       <div className="sf-learn-scripture-heading" style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
         <div>
           <h2 style={{ margin: 0 }}>Scripture Library</h2>
-          <p className="muted" style={{ margin: "4px 0 0" }}>Read by book, chapter, surah and ayah. Your last reading position and bookmarks are saved on this device.</p>
+          <p className="muted" style={{ margin: "4px 0 0" }}>Read by book, chapter, surah and ayah. Your reading position and bookmarks sync to your school account when online.</p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           <button type="button" className={mode === "bible" ? "sf-learn-btn-primary" : "sf-learn-btn-secondary"} onClick={() => changeMode("bible")}>Bible</button>

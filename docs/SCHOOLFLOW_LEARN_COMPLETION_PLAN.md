@@ -49,8 +49,11 @@
 - Bible: structured 66-book and chapter navigation using the public-domain World English Bible (WEB). It requests only the chapter selected by the reader from the free bible-api.com endpoint; it does not bulk-download the Bible. The service is rate-limited to 15 requests per 30 seconds and offers no availability guarantee, so previously opened chapters are cached locally.
 - Qur'an: 114-surah and ayah navigation using the Arabic Uthmani text from Tanzil, served through AlQuran Cloud. The verse text is rendered without trimming or rewriting and is separately attributed to Tanzil. The source permits use/storage/display but requires the text remain unchanged and source credit be retained.
 - English Qur'an translations are not bundled yet because the translator-specific redistribution terms have not been verified. The initial reader therefore presents the Arabic Uthmani text.
-- Added within-chapter search, previous/next navigation, text-size controls, bookmarks, and per-signed-in-user reading position/bookmarks saved on that user's device.
+- Added within-chapter search, previous/next navigation, text-size controls, bookmarks, and per-signed-in-user reading position/bookmarks. Local storage provides an offline fallback; a Staging cloud-state table now synchronizes the signed-in user's position and bookmarks across devices within the active school.
 - Chapter cache is bounded to the latest 20 chapter responses to avoid bulk downloading and to reduce repeat API calls. Uncached chapters require internet access.
+- Added `learn_scripture_state` with per-school/per-user uniqueness, bounded JSON payloads, authenticated-only grants, and RLS enforcing the current user's school membership and Learn entitlement. The reader loads cloud state and upserts subsequent position/bookmark changes; local state remains available if cloud sync is unavailable.
+- Applied and verified the Staging migration. RLS is enabled and exactly three own-row policies are present. No scripture text, student data, or sample records were inserted.
+- Authenticated cross-device acceptance remains pending because Staging has no authorized school/user test identities. The code path and database policy are in place, but successful live synchronization between two sessions has not yet been demonstrated.
 - Enabled the Scripture Library collection for existing and newly provisioned schools through a Staging migration and the default collection seed. No sample school data or scripture resource records were inserted.
 - The latest GitHub Actions run passed all 86 automated tests, JavaScript syntax checks, and the SchoolFlow build, including the per-user persistence changes. Authenticated portal acceptance remains pending.
 
@@ -79,7 +82,7 @@ Sources:
 - Admission-number password-reset guidance directs students to their school administrator; email-mode password reset remains available through Supabase email recovery.
 - Parent and staff authentication flows were not changed.
 - Updated classroom access to include subject-assigned teachers as well as homeroom teachers, matching the class list already supplied by the Learn bootstrap API.
-- The latest GitHub Actions run passed all 87 automated tests, JavaScript syntax checks, and the SchoolFlow build, including subject-teacher access and immutable discussion timestamps.
+- The latest pre-cloud-sync GitHub Actions run passed all 87 automated tests, JavaScript syntax checks, and the SchoolFlow build, including subject-teacher access and immutable discussion timestamps. The cloud-sync changes are awaiting their new CI run.
 - No test identities, schools, classes, or students were created. Authenticated portal acceptance still needs an authorized Staging school and test accounts.
 
 ## Delivery phases

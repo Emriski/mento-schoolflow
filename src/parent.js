@@ -835,6 +835,36 @@ $('parentBookMeetingForm')?.addEventListener('submit',async e=>{
  }
 });
 
+let parentMeetingPollTimer=null;
+let parentMeetingPollInFlight=false;
+async function refreshParentMeetingsFromServer(){
+ if(!user||!schoolId||document.visibilityState==='hidden'||parentMeetingPollInFlight)return;
+ parentMeetingPollInFlight=true;
+ try{
+  const token=await getSessionAccessToken();
+  if(!token)return;
+  const res=await fetch('/api/meetings',{headers:{Authorization:'Bearer '+token,'x-schoolflow-school-id':schoolId||''}});
+  if(!res.ok)return;
+  const json=await res.json().catch(()=>({}));
+  if(!Array.isArray(json.meetings))return;
+  parentMeetings=json.meetings;
+  parentMeetingsStorage=json.storage||'supabase';
+  renderParentMeetings();
+  renderParentBookTimeSlots();
+  parentReminderEngine.checkNow();
+ }catch(error){
+  console.warn('[SchoolFlow Meetings] Live meeting refresh failed:',error?.message||error);
+ }finally{
+  parentMeetingPollInFlight=false;
+ }
+}
+function startParentMeetingPolling(){
+ if(parentMeetingPollTimer)clearInterval(parentMeetingPollTimer);
+ parentMeetingPollTimer=setInterval(refreshParentMeetingsFromServer,10000);
+}
+document.addEventListener('visibilitychange',()=>{
+ if(document.visibilityState==='visible')refreshParentMeetingsFromServer();
+});
 async function loadParentMeetings(){
  const token=await getSessionAccessToken();
  if(!token||!schoolId){parentMeetings=[];parentMeetingsStorage='supabase';renderParentMeetings();return;}
@@ -851,6 +881,7 @@ async function loadParentMeetings(){
  renderParentMeetings();
  renderParentBookTimeSlots();
  parentReminderEngine.start();
+ startParentMeetingPolling();
 }
 
 function renderParentMeetings(){

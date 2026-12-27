@@ -4,10 +4,15 @@
 
 import { initPhotoShowcases } from "./photo-showcase.js";
 import { registerSchoolFlowServiceWorker } from "./pwa-helper.js";
+import { initThemeToggle } from "./theme-toggle.js";
 
 registerSchoolFlowServiceWorker();
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", () => initPhotoShowcases(), { once: true });
-} else {
+const bootLandingEnhancements = () => {
+  initThemeToggle();
   initPhotoShowcases();
+};
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", bootLandingEnhancements, { once: true });
+} else {
+  bootLandingEnhancements();
 }

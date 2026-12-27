@@ -1343,4 +1343,87 @@ summary:focus-visible {
   }
 }
 
+/* ==========================================================================
+   Dark Mode Theme System & Header Toggle (Public Landing Page)
+   ========================================================================== */
+:root.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --sf-bg: #0b1220;
+  --sf-surface: #111c30;
+  --sf-surface-subtle: #16233a;
+  --sf-ink: #f1f5f9;
+  --sf-ink-soft: #cbd5e1;
+  --sf-muted: #94a3b8;
+  --sf-border: #253652;
+  --sf-border-strong: #344a6e;
+  --sf-navy: #3b82f6;
+  --sf-navy-hover: #60a5fa;
+  --sf-navy-soft: rgba(59, 130, 246, 0.16);
+  --sf-green: #22c55e;
+  --sf-green-soft: rgba(22, 163, 74, 0.18);
+}
+
+.sf-nav-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.sf-theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--sf-border);
+  background: var(--sf-surface);
+  color: var(--sf-ink-soft);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 160ms ease, border-color 160ms ease, color 160ms ease, transform 160ms ease;
+}
+
+.sf-theme-toggle:hover {
+  background: var(--sf-surface-subtle);
+  border-color: var(--sf-border-strong);
+  color: var(--sf-ink);
+}
+
+.sf-theme-toggle:active {
+  transform: scale(0.97);
+}
+
+:root.dark .sf-nav-header {
+  background: rgba(11, 18, 32, 0.92);
+  border-bottom-color: var(--sf-border);
+}
+
+:root.dark .sf-wordmark {
+  color: var(--sf-ink);
+}
+
+:root.dark .sf-btn-primary {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+:root.dark .sf-btn-primary:hover {
+  background: #1d4ed8;
+}
+
+:root.dark .sf-btn-secondary {
+  background: var(--sf-surface);
+  border-color: var(--sf-border-strong);
+  color: var(--sf-ink);
+}
+
+:root.dark .sf-btn-secondary:hover {
+  background: var(--sf-surface-subtle);
+}
+
+
 

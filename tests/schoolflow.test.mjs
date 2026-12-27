@@ -67,6 +67,12 @@ import {
   selectRecommendedRadioTransport,
 } from "../src/radio-utils.js";
 import { createRadioEngine } from "../src/radio-engine.js";
+import { mountNotificationCenter } from "../src/notifications-center.js";
+import {
+  THEME_STORAGE_KEY,
+  resolveInitialTheme,
+  initThemeToggle,
+} from "../src/theme-toggle.js";
 import {
   sanitizeStudentPhotoUrl,
   getStudentInitials,
@@ -9332,6 +9338,290 @@ test("69. SchoolFlow Radio: SQL migrations, private Storage RLS, Vercel 12-funct
   assert.ok(!parentHtml.includes("schoolflowRadioMount"));
   assert.ok(!studentHtml.includes("schoolflowRadioMount"));
 });
+
+test("70. Login regression guard: notification center start does not throw leftMeetingIds ReferenceError and student/portal auth contracts hold", async () => {
+  // Minimal DOM stub to execute mountNotificationCenter().start() end-to-end as happens right after login
+  const makeEl = (id = "") => {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = new Map();
+    return {
+      id,
+      innerHTML: "",
+      textContent: "",
+      dataset: {},
+      style: {},
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        toggle: (n, force) => {
+          const on = force === undefined ? !classes.has(n) : Boolean(force);
+          if (on) classes.add(n);
+          else classes.delete(n);
+          return on;
+        },
+        contains: (n) => classes.has(n),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      addEventListener: (t, fn) => {
+        if (!listeners.has(t)) listeners.set(t, []);
+        listeners.get(t).push(fn);
+      },
+      removeEventListener: () => {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      contains: () => false,
+    };
+  };
+
+  const bellBtn = makeEl("testNotifBell");
+  const badgeEl = makeEl("testNotifBadge");
+  const dropdownEl = makeEl("testNotifDropdown");
+  const liveHost = makeEl("sfLiveMeetingBannerHost_staff");
+  const bodyEl = makeEl("body");
+  bodyEl.appendChild = () => {};
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevFetch = globalThis.fetch;
+
+  globalThis.document = {
+    getElementById: (id) => ({
+      testNotifBell: bellBtn,
+      testNotifBadge: badgeEl,
+      testNotifDropdown: dropdownEl,
+      sfLiveMeetingBannerHost_staff: liveHost,
+    }[id] || null),
+    createElement: (tag) => makeEl(tag),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    body: bodyEl,
+  };
+  globalThis.window = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    sessionStorage: {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      notifications: [
+        {
+          id: "notif-1",
+          type: "meeting_started",
+          title: "Meeting Started",
+          body: "Morning Staff Briefing is live now",
+          meeting_id: "m-live-1",
+          is_read: false,
+          created_at: new Date().toISOString(),
+          metadata: {
+            meeting_id: "m-live-1",
+            meeting_title: "Morning Staff Briefing",
+            host_name: "Principal Ada",
+            meeting_status: "live",
+            room_code: "BRIEF-1",
+          },
+        },
+      ],
+      unreadCount: 1,
+      liveMeetings: [
+        {
+          id: "m-live-1",
+          title: "Morning Staff Briefing",
+          host_name: "Principal Ada",
+          status: "live",
+          room_code: "BRIEF-1",
+        },
+      ],
+    }),
+  });
+
+  let controller = null;
+  try {
+    controller = mountNotificationCenter({
+      db: null,
+      portal: "staff",
+      bellBtnEl: bellBtn,
+      badgeEl,
+      dropdownEl,
+      bannerHostEl: liveHost,
+      getAccessToken: async () => "mock-token",
+      getSchoolId: () => "school-1",
+      getUserId: () => "user-1",
+    });
+
+    // Must not throw ReferenceError: leftMeetingIds is not defined
+    assert.doesNotThrow(() => {
+      controller.start();
+      controller.setLiveMeetings([
+        {
+          id: "m-live-1",
+          title: "Morning Staff Briefing",
+          host_name: "Principal Ada",
+          status: "live",
+          room_code: "BRIEF-1",
+        },
+      ]);
+    });
+    assert.ok(liveHost.innerHTML.includes("Morning Staff Briefing"));
+  } finally {
+    controller?.stop();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+    globalThis.fetch = prevFetch;
+  }
+
+  // Verify student portal checks school_role from schoolflow_my_school_memberships
+  const studentJs = fs.readFileSync(path.resolve("src/student.js"), "utf8");
+  assert.ok(studentJs.includes("r?.school_role || r?.role_key"));
+
+  // Verify login password inputs do not enforce minlength="8" (signup/recovery still do)
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  assert.doesNotMatch(portalHtml, /id="loginPassword"[^>]*minlength=/);
+  assert.doesNotMatch(parentHtml, /id="password"[^>]*minlength=/);
+});
+
+test("71. Dark mode theme toggle: persistence, system fallback, ARIA accessibility, cross-tab sync, and header wiring", () => {
+  const storageMap = new Map();
+  const mockStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+  };
+
+  const makeMockButton = () => {
+    const attrs = new Map();
+    const clickListeners = [];
+    const iconSlot = { innerHTML: "" };
+    const labelSlot = { textContent: "" };
+    return {
+      dataset: {},
+      innerHTML: "",
+      attrs,
+      iconSlot,
+      labelSlot,
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      querySelector: (sel) => {
+        if (sel === "[data-theme-icon]") return iconSlot;
+        if (sel === "[data-theme-label]") return labelSlot;
+        return null;
+      },
+      addEventListener: (ev, fn) => {
+        if (ev === "click") clickListeners.push(fn);
+      },
+      removeEventListener: (ev, fn) => {
+        const idx = clickListeners.indexOf(fn);
+        if (idx >= 0) clickListeners.splice(idx, 1);
+      },
+      click: () => clickListeners.forEach((fn) => fn({ preventDefault: () => {} })),
+    };
+  };
+
+  const htmlClasses = new Set();
+  const metaAttrs = new Map();
+  const mockDoc = {
+    documentElement: {
+      dataset: {},
+      style: {},
+      classList: {
+        toggle: (name, force) => {
+          const on = force === undefined ? !htmlClasses.has(name) : Boolean(force);
+          if (on) htmlClasses.add(name);
+          else htmlClasses.delete(name);
+          return on;
+        },
+        contains: (name) => htmlClasses.has(name),
+      },
+    },
+    querySelector: (sel) =>
+      sel === 'meta[name="theme-color"]'
+        ? { setAttribute: (k, v) => metaAttrs.set(k, String(v)), getAttribute: (k) => metaAttrs.get(k) }
+        : null,
+    querySelectorAll: () => [btn],
+  };
+
+  const winListeners = new Map();
+  let prefersDark = true;
+  const mockWin = {
+    matchMedia: () => ({
+      get matches() {
+        return prefersDark;
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }),
+    addEventListener: (ev, fn) => {
+      if (!winListeners.has(ev)) winListeners.set(ev, []);
+      winListeners.get(ev).push(fn);
+    },
+    removeEventListener: (ev, fn) => {
+      const list = winListeners.get(ev) || [];
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent: () => {},
+  };
+
+  // 1) Respects OS dark preference when storage is empty
+  assert.equal(resolveInitialTheme({ storage: mockStorage, win: mockWin }), "dark");
+
+  const btn = makeMockButton();
+  const controller = initThemeToggle({ doc: mockDoc, win: mockWin, storage: mockStorage });
+  assert.equal(controller.getTheme(), "dark");
+  assert.equal(htmlClasses.has("dark"), true);
+  assert.equal(mockDoc.documentElement.dataset.theme, "dark");
+  assert.equal(btn.getAttribute("aria-pressed"), "true");
+  assert.equal(btn.getAttribute("aria-label"), "Switch to light mode");
+  assert.equal(btn.labelSlot.textContent, "Light");
+
+  // 2) Clicking toggle switches to light and persists in localStorage
+  btn.click();
+  assert.equal(controller.getTheme(), "light");
+  assert.equal(htmlClasses.has("dark"), false);
+  assert.equal(mockDoc.documentElement.dataset.theme, "light");
+  assert.equal(mockStorage.getItem(THEME_STORAGE_KEY), "light");
+  assert.equal(btn.getAttribute("aria-pressed"), "false");
+  assert.equal(btn.getAttribute("aria-label"), "Switch to dark mode");
+  assert.equal(btn.labelSlot.textContent, "Dark");
+  assert.equal(metaAttrs.get("content"), "#1e3a8a");
+
+  // 3) Re-initializing picks up persisted preference even when OS prefers dark
+  const controller2 = initThemeToggle({ doc: mockDoc, win: mockWin, storage: mockStorage });
+  assert.equal(controller2.getTheme(), "light");
+
+  // 4) Cross-tab storage event updates theme live
+  for (const fn of winListeners.get("storage") || []) {
+    fn({ key: THEME_STORAGE_KEY, newValue: "dark" });
+  }
+  assert.equal(controller2.getTheme(), "dark");
+  assert.equal(htmlClasses.has("dark"), true);
+  assert.equal(metaAttrs.get("content"), "#0b1220");
+
+  controller.destroy();
+  controller2.destroy();
+
+  // 5) Contract check: all 5 HTML headers include data-theme-toggle + FOUC pre-paint bootstrap, and CSS defines dark tokens
+  for (const htmlFile of ["portal.html", "parent.html", "student.html", "index.html", "apply.html"]) {
+    const html = fs.readFileSync(path.resolve(htmlFile), "utf8");
+    assert.ok(html.includes("data-theme-toggle"), `${htmlFile} must include a header data-theme-toggle button`);
+    assert.ok(html.includes("schoolflow-theme"), `${htmlFile} must include the pre-paint theme bootstrap script`);
+  }
+  const schoolflowCss = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  const landingCss = fs.readFileSync(path.resolve("src/landing.css"), "utf8");
+  assert.ok(schoolflowCss.includes(':root.dark') && schoolflowCss.includes('.sf-theme-toggle'));
+  assert.ok(landingCss.includes(':root.dark') && landingCss.includes('.sf-theme-toggle'));
+});
+
 
 
 

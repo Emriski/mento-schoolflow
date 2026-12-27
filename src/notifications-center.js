@@ -491,7 +491,7 @@ export function mountNotificationCenter({
       notifications: store.getItems(),
       dismissedMeetingIds: dismissedFloatingMeetingIds,
       activeRoomMeetingId,
-      leftMeetingIds,
+      leftMeetingIds: leftLiveMeetingIds,
       currentUserId: activeUserId,
     }).slice(0, 2);
 
@@ -1094,7 +1094,12 @@ export function mountNotificationCenter({
     started = true;
 
     if (identityChanged) {
-      const storage = typeof window !== "undefined" ? window.sessionStorage : null;
+      let storage = null;
+      try {
+        storage = typeof window !== "undefined" ? window.sessionStorage : null;
+      } catch {
+        storage = null;
+      }
       store = createNotificationStateStore({
         storage,
         storageKey: `sf_notif_alerted:${activeSchoolId}:${activeUserId}`,

@@ -85,9 +85,11 @@ import {
  buildParentActionableAlerts,
 } from "./parent-family-utils.js";
 import { mountSchoolFlowLearn } from "./learn-library.jsx";
+import { initThemeToggle } from "./theme-toggle.js";
 
 installMapsQuotaDefense();
 initPhotoShowcases();
+initThemeToggle();
 
 // Use production Supabase on production builds or canonical live hosts; Vercel previews and local dev use staging.
 const PROD_HOSTS=['mento-schoolflow.vercel.app','mento-schoolflow-mento-solutions.vercel.app','mento-schoolflow-git-main-mento-solutions.vercel.app'];

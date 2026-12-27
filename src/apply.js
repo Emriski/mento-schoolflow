@@ -3,8 +3,10 @@ import { showToast } from "./toast.js";
 import { mountGeminiAssistant, fetchFeatureFlags } from "./ai-helpers.js";
 import { applySchoolBrandLogo } from "./school-media.js";
 import { initPhotoShowcases } from "./photo-showcase.js";
+import { initThemeToggle } from "./theme-toggle.js";
 
 registerSchoolFlowServiceWorker();
+initThemeToggle();
 initPhotoShowcases();
 
 const $ = (id) => document.getElementById(id);

@@ -24840,5 +24840,293 @@ body.sf-call-open {
   }
 }
 
+/* ==========================================================================
+   Dark Mode Theme System & Header Theme Toggle
+   Uses semantic custom properties (--sf-*) with neutral dark slate surfaces,
+   WCAG AA contrast (>= 4.5:1), and subtle dark-mode optical compensation.
+   ========================================================================== */
+
+:root.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* 60% Deep Slate Canvas & 30% Elevated Structural Surfaces */
+  --sf-canvas: #0b1220;
+  --sf-surface: #111c30;
+  --sf-surface-subtle: #16233a;
+  --sf-surface-muted: #1c2c47;
+  --sf-border: #253652;
+  --sf-border-strong: #344a6e;
+
+  /* Sidebar stays deep grounded navy with crisp separation */
+  --sf-navy: #070d18;
+  --sf-navy-elevated: #111c30;
+  --sf-navy-hover: rgba(255, 255, 255, 0.08);
+  --sf-navy-border: rgba(148, 163, 184, 0.16);
+  --sf-navy-text: #e2e8f0;
+  --sf-navy-muted: #94a3b8;
+  --sf-navy-active-bg: #2563eb;
+  --sf-navy-active-text: #ffffff;
+
+  /* Typography (high legibility on dark surfaces) */
+  --sf-ink: #f1f5f9;
+  --sf-ink-secondary: #cbd5e1;
+  --sf-muted: #94a3b8;
+
+  /* 10% Primary Accent — Bright Accessible Blue */
+  --sf-accent: #3b82f6;
+  --sf-accent-hover: #60a5fa;
+  --sf-accent-soft: rgba(59, 130, 246, 0.16);
+  --sf-accent-border: rgba(96, 165, 250, 0.36);
+
+  /* Restrained Dashboard Accents */
+  --sf-blue: #60a5fa;
+  --sf-blue-soft: rgba(59, 130, 246, 0.16);
+  --sf-purple: #a78bfa;
+  --sf-purple-soft: rgba(139, 92, 246, 0.18);
+  --sf-indigo: #818cf8;
+  --sf-indigo-soft: rgba(99, 102, 241, 0.18);
+  --sf-teal: #2dd4bf;
+  --sf-teal-soft: rgba(20, 184, 166, 0.16);
+
+  /* Semantic Data States */
+  --sf-green: #22c55e;
+  --sf-green-soft: rgba(22, 163, 74, 0.18);
+  --sf-green-border: rgba(74, 222, 128, 0.35);
+  --sf-amber: #f59e0b;
+  --sf-amber-soft: rgba(245, 158, 11, 0.16);
+  --sf-amber-border: rgba(251, 191, 36, 0.35);
+  --sf-red: #f87171;
+  --sf-red-soft: rgba(239, 68, 68, 0.16);
+  --sf-red-border: rgba(248, 113, 113, 0.36);
+
+  --sf-shadow-card: 0 2px 12px rgba(2, 6, 23, 0.42), 0 1px 2px rgba(2, 6, 23, 0.28);
+  --sf-shadow-pop: 0 14px 36px rgba(2, 6, 23, 0.62);
+}
+
+/* Header Theme Toggle Button */
+.sf-theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--sf-border);
+  background: var(--sf-surface);
+  color: var(--sf-ink-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background var(--sf-transition), border-color var(--sf-transition), color var(--sf-transition), transform var(--sf-transition);
+}
+
+.sf-theme-toggle:hover {
+  background: var(--sf-surface-subtle);
+  border-color: var(--sf-border-strong);
+  color: var(--sf-ink);
+}
+
+.sf-theme-toggle:active {
+  transform: scale(0.97);
+}
+
+.sf-theme-toggle:focus-visible {
+  outline: 2px solid var(--sf-accent);
+  outline-offset: 2px;
+}
+
+.sf-theme-toggle svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* Dark mode optical typography compensation & surface refinements */
+:root.dark body {
+  background: var(--sf-canvas);
+  color: var(--sf-ink);
+  letter-spacing: 0.005em;
+}
+
+:root.dark .topbar,
+:root.dark .sf-student-topbar {
+  background: var(--sf-surface);
+  border-bottom-color: var(--sf-border);
+  color: var(--sf-ink);
+}
+
+:root.dark .topbar .icon-btn,
+:root.dark .sf-student-topbar .icon-btn,
+:root.dark .sf-student-signout-btn,
+:root.dark .sf-student-school-select,
+:root.dark #workspaceSwitcher,
+:root.dark #parentWorkspaceSwitcher {
+  background: var(--sf-surface-subtle);
+  border-color: var(--sf-border);
+  color: var(--sf-ink);
+}
+
+:root.dark .topbar .icon-btn:hover:not(:disabled),
+:root.dark .sf-student-topbar .icon-btn:hover:not(:disabled),
+:root.dark .sf-student-signout-btn:hover:not(:disabled) {
+  background: var(--sf-surface-muted);
+  border-color: var(--sf-border-strong);
+  color: var(--sf-ink);
+}
+
+:root.dark .top-search input,
+:root.dark input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+:root.dark select,
+:root.dark textarea {
+  background: var(--sf-surface-subtle);
+  border-color: var(--sf-border);
+  color: var(--sf-ink);
+}
+
+:root.dark input::placeholder,
+:root.dark textarea::placeholder {
+  color: var(--sf-muted);
+}
+
+:root.dark .auth-card,
+:root.dark .sf-student-auth-card,
+:root.dark .panel,
+:root.dark .card,
+:root.dark .top-user-dropdown,
+:root.dark .sf-notif-panel,
+:root.dark .global-search-results,
+:root.dark .modal-card,
+:root.dark .sf-modal-card,
+:root.dark .sf-quick-modal-card,
+:root.dark .sf-bursar-stat,
+:root.dark .sf-bursar-cashup,
+:root.dark .sf-student-card,
+:root.dark .sf-student-sidebar {
+  background: var(--sf-surface);
+  border-color: var(--sf-border);
+  color: var(--sf-ink);
+}
+
+:root.dark .auth-tabs,
+:root.dark .sf-bursar-tabs,
+:root.dark .sf-student-nav-btn:hover {
+  background: var(--sf-surface-subtle);
+}
+
+:root.dark .auth-tabs button.active,
+:root.dark .sf-bursar-tab.is-active {
+  background: var(--sf-surface-muted);
+  color: var(--sf-ink);
+}
+
+:root.dark .sf-role-card {
+  background: var(--sf-surface-subtle);
+  border-color: var(--sf-border);
+  color: var(--sf-ink);
+}
+
+:root.dark .sf-role-card.is-selected {
+  background: var(--sf-accent-soft);
+  border-color: var(--sf-accent);
+}
+
+:root.dark .sf-notif-item,
+:root.dark .sf-notif-header,
+:root.dark .sf-notif-extra {
+  background: var(--sf-surface);
+  border-color: var(--sf-border);
+  color: var(--sf-ink);
+}
+
+:root.dark .sf-notif-item.is-unread {
+  background: var(--sf-surface-subtle);
+}
+
+:root.dark button.secondary,
+:root.dark .secondary,
+:root.dark .sf-notif-btn-ghost {
+  background: var(--sf-surface-subtle);
+  border-color: var(--sf-border);
+  color: var(--sf-ink);
+}
+
+:root.dark button.secondary:hover:not(:disabled),
+:root.dark .secondary:hover:not(:disabled),
+:root.dark .sf-notif-btn-ghost:hover:not(:disabled) {
+  background: var(--sf-surface-muted);
+  border-color: var(--sf-border-strong);
+  color: var(--sf-ink);
+}
+
+:root.dark table th {
+  background: var(--sf-surface-subtle);
+  color: var(--sf-ink-secondary);
+  border-color: var(--sf-border);
+}
+
+:root.dark table td {
+  border-color: var(--sf-border);
+  color: var(--sf-ink);
+}
+
+:root.dark table tbody tr:hover {
+  background: var(--sf-surface-subtle);
+}
+
+:root.dark .item,
+:root.dark .sf-radio-channel-bar,
+:root.dark .sf-radio-panel,
+:root.dark .sf-radio-card,
+:root.dark .sf-radio-voice-item {
+  background: var(--sf-surface);
+  border-color: var(--sf-border);
+  color: var(--sf-ink);
+}
+
+:root.dark .sf-radio-item:hover,
+:root.dark .sf-radio-item.is-active {
+  background: var(--sf-surface-subtle);
+}
+
+:root.dark .mobile-bottom-nav {
+  background: var(--sf-surface);
+  border-top-color: var(--sf-border);
+}
+
+:root.dark .message {
+  background: var(--sf-surface-subtle);
+  border-color: var(--sf-border-strong);
+  color: var(--sf-ink);
+}
+
+:root.dark .message.success {
+  background: var(--sf-green-soft);
+  border-color: var(--sf-green-border);
+  color: #86efac;
+}
+
+:root.dark .message.error {
+  background: var(--sf-red-soft);
+  border-color: var(--sf-red-border);
+  color: #fca5a5;
+}
+
+/* Keep printable report cards & receipts crisp on white paper */
+@media print {
+  :root.dark body {
+    background: #ffffff;
+    color: #0f172a;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-theme-toggle {
+    transition: none;
+  }
+}
+
+
 
 

@@ -16,6 +16,9 @@ import {
 } from "./student-dashboard-utils.js";
 import { openMeetingRoom, closeActiveMeetingRoom } from "./webrtc-meetings.js";
 import { mountNotificationCenter, sanitizeMeetingExternalUrl } from "./notifications-center.js";
+import { initThemeToggle } from "./theme-toggle.js";
+
+initThemeToggle();
 
 const PROD_HOSTS = [
   "mento-schoolflow.vercel.app",
@@ -944,7 +947,9 @@ async function loadStudentWorkspace() {
   try {
     const { data: rows } = await db.rpc("schoolflow_my_school_memberships");
     if (Array.isArray(rows)) {
-      memberships = rows.filter((r) => String(r?.role_key || "").toLowerCase() === "student");
+      memberships = rows.filter(
+        (r) => String(r?.school_role || r?.role_key || "").toLowerCase() === "student"
+      );
     }
   } catch {
     memberships = [];

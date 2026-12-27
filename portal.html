@@ -17,6 +17,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/assets/schoolflow.css">
+<script>(function(){try{var t=localStorage.getItem('schoolflow-theme');var d=t==='dark'||(!t&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);if(d){document.documentElement.classList.add('dark');document.documentElement.dataset.theme='dark';document.documentElement.style.colorScheme='dark';}}catch(e){}})();</script>
 </head>
 <body>
 <div class="shell" id="portalShell">
@@ -60,9 +61,12 @@
       <div id="workspaceSwitcherWrap" class="hidden">
         <label for="workspaceSwitcher" class="sr-only">Active school workspace</label>
         <select id="workspaceSwitcher" aria-label="Switch school workspace"
-          style="max-width:230px;min-width:145px;height:36px;padding:0 10px;border:1px solid #d7dee8;border-radius:9px;background:#fff;color:#172033;font:600 12px 'DM Sans',sans-serif">
+          style="max-width:230px;min-width:145px;height:36px;padding:0 10px;border:1px solid var(--sf-border);border-radius:9px;background:var(--sf-surface);color:var(--sf-ink);font:600 12px 'DM Sans',sans-serif">
         </select>
       </div>
+      <button id="themeToggleBtn" class="icon-btn sf-theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode" aria-pressed="false" title="Switch to dark mode">
+        <span data-theme-icon aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span>
+      </button>
       <div class="sf-notif-wrap">
         <button id="topNotificationsBtn" class="icon-btn hidden" type="button" aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false" aria-controls="staffNotificationPanel" title="Notifications &amp; live alerts">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
@@ -214,7 +218,7 @@
                 <button id="forgotPasswordBtn" class="auth-text-link" type="button">Forgot password?</button>
               </div>
               <div class="password-row">
-                <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Enter your password" required minlength="8">
+                <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Enter your password" required>
                 <button type="button" class="secondary password-toggle" data-toggle-password="loginPassword" aria-pressed="false">Show</button>
               </div>
             </div>

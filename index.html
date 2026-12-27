@@ -56,6 +56,7 @@
     ]
   }
   </script>
+  <script>(function(){try{var t=localStorage.getItem('schoolflow-theme');var d=t==='dark'||(!t&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);if(d){document.documentElement.classList.add('dark');document.documentElement.dataset.theme='dark';document.documentElement.style.colorScheme='dark';}}catch(e){}})();</script>
 </head>
 <body>
   <header class="sf-nav-header">
@@ -67,7 +68,12 @@
         <a href="#security">Security</a>
         <a href="#faq">FAQ</a>
       </nav>
-      <a href="/portal.html?mode=signup" class="sf-btn-primary">Start Free Trial</a>
+      <div class="sf-nav-actions">
+        <button id="themeToggleBtn" class="sf-theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode" aria-pressed="false" title="Switch to dark mode">
+          <span data-theme-icon aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg></span>
+        </button>
+        <a href="/portal.html?mode=signup" class="sf-btn-primary">Start Free Trial</a>
+      </div>
     </div>
   </header>
 

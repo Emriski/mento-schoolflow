@@ -5,6 +5,8 @@
  * expandable per-student subject breakdowns from real student_results records.
  */
 
+import { gradeForPercentage, normalizeGradingScale } from "./grading-scales.js";
+
 const TERMS = ["First Term", "Second Term", "Third Term"];
 const TERM_SHORT = {
   "First Term": "Term 1",
@@ -14,6 +16,18 @@ const TERM_SHORT = {
 
 const GRADE_ORDER = ["A", "B", "C", "D", "E", "F"];
 
+const BAND_PALETTE = [
+  { color: "#16a34a", soft: "#dcfce7", text: "#166534" },
+  { color: "#2563eb", soft: "#dbeafe", text: "#1e40af" },
+  { color: "#0284c7", soft: "#e0f2fe", text: "#075985" },
+  { color: "#0891b2", soft: "#cffafe", text: "#155e75" },
+  { color: "#0d9488", soft: "#ccfbf1", text: "#115e59" },
+  { color: "#d97706", soft: "#fef3c7", text: "#92400e" },
+  { color: "#ea580c", soft: "#ffedd5", text: "#9a3412" },
+  { color: "#e11d48", soft: "#ffe4e6", text: "#9f1239" },
+  { color: "#dc2626", soft: "#fee2e2", text: "#991b1b" },
+];
+
 const GRADE_META = {
   A: { label: "A · Distinction", range: "70–100%", color: "#16a34a", soft: "#dcfce7", text: "#166534", gp5: 5.0, gp4: 4.0 },
   B: { label: "B · Very Good", range: "60–69%", color: "#2563eb", soft: "#dbeafe", text: "#1e40af", gp5: 4.0, gp4: 3.0 },
@@ -22,6 +36,33 @@ const GRADE_META = {
   E: { label: "E · Pass", range: "40–44%", color: "#ea580c", soft: "#ffedd5", text: "#9a3412", gp5: 1.0, gp4: 1.0 },
   F: { label: "F · Needs Support", range: "0–39%", color: "#dc2626", soft: "#fee2e2", text: "#991b1b", gp5: 0.0, gp4: 0.0 },
 };
+
+function buildScaleDescriptor(gradingScale) {
+  const norm = normalizeGradingScale(gradingScale);
+  const bands = norm.bands || [];
+  const order = bands.map((b) => b.grade);
+  const metaMap = {};
+  const lastIdx = Math.max(1, bands.length - 1);
+  bands.forEach((b, idx) => {
+    const upper = idx === 0 ? 100 : Math.max(b.minPct, Math.floor(bands[idx - 1].minPct - 1));
+    const paletteIdx =
+      idx === lastIdx
+        ? BAND_PALETTE.length - 1
+        : Math.min(BAND_PALETTE.length - 2, Math.round((idx / Math.max(1, lastIdx - 1)) * (BAND_PALETTE.length - 2)));
+    const pal = BAND_PALETTE[paletteIdx] || BAND_PALETTE[0];
+    const ratio = idx === lastIdx ? 0 : (lastIdx - idx) / lastIdx;
+    metaMap[b.grade] = {
+      label: `${b.grade} · ${b.remark || b.grade}`,
+      range: `${b.minPct}–${upper}%`,
+      color: pal.color,
+      soft: pal.soft,
+      text: pal.text,
+      gp5: Math.round(ratio * 5 * 10) / 10,
+      gp4: Math.round(ratio * 4 * 10) / 10,
+    };
+  });
+  return { scaleName: norm.scaleName, bands, order, metaMap, failGrade: order[order.length - 1] || "F" };
+}
 
 const SCALE_STORAGE_KEY = "schoolflow:gradebook-gpa-scale";
 
@@ -34,7 +75,15 @@ function esc(value) {
     .replaceAll("'", "&#39;");
 }
 
-export function normalizeLetterGrade(rawGrade, percentage) {
+export function normalizeLetterGrade(rawGrade, percentage, gradingScale = null) {
+  if (gradingScale) {
+    const desc = buildScaleDescriptor(gradingScale);
+    const pct = Number(percentage);
+    if (Number.isFinite(pct)) return gradeForPercentage(pct, desc.bands);
+    const g = String(rawGrade || "").trim().toUpperCase();
+    if (desc.order.includes(g)) return g;
+    return desc.failGrade;
+  }
   const g = String(rawGrade || "").trim().toUpperCase().charAt(0);
   if (GRADE_ORDER.includes(g)) return g;
   const pct = Number(percentage);
@@ -47,8 +96,8 @@ export function normalizeLetterGrade(rawGrade, percentage) {
   return "F";
 }
 
-export function gradePointsFor(letter, scale = 5) {
-  const meta = GRADE_META[letter] || GRADE_META.F;
+export function gradePointsFor(letter, scale = 5, scaleDesc = null) {
+  const meta = (scaleDesc?.metaMap && scaleDesc.metaMap[letter]) || GRADE_META[letter] || GRADE_META.F;
   return scale === 4 ? meta.gp4 : meta.gp5;
 }
 
@@ -62,9 +111,9 @@ export function standingForGpa(gpa, scale = 5) {
   return { label: "At Risk", tone: "risk" };
 }
 
-function emptyDistribution() {
+function emptyDistribution(order = GRADE_ORDER) {
   const counts = {};
-  for (const g of GRADE_ORDER) counts[g] = 0;
+  for (const g of order) counts[g] = 0;
   return counts;
 }
 
@@ -89,8 +138,10 @@ export function computeGradeBookModel({
   classStudents = [],
   activeTerm = "First Term",
   scale = 5,
+  gradingScale = null,
 } = {}) {
   const effectiveScale = scale === 4 ? 4 : 5;
+  const scaleDesc = buildScaleDescriptor(gradingScale);
   const studentMap = new Map();
   for (const s of classStudents) {
     studentMap.set(s.id, s);
@@ -122,11 +173,11 @@ export function computeGradeBookModel({
   };
 
   // Distribution trackers: overall + per-term
-  const sessionDistribution = emptyDistribution();
+  const sessionDistribution = emptyDistribution(scaleDesc.order);
   const termDistributions = {
-    "First Term": emptyDistribution(),
-    "Second Term": emptyDistribution(),
-    "Third Term": emptyDistribution(),
+    "First Term": emptyDistribution(scaleDesc.order),
+    "Second Term": emptyDistribution(scaleDesc.order),
+    "Third Term": emptyDistribution(scaleDesc.order),
   };
 
   for (const r of yearRecords) {
@@ -134,8 +185,8 @@ export function computeGradeBookModel({
     const termName = TERMS.includes(r.term) ? r.term : "First Term";
     const pct = Number(r.percentage);
     const validPct = Number.isFinite(pct) ? pct : 0;
-    const letter = normalizeLetterGrade(r.grade, validPct);
-    const gp = gradePointsFor(letter, effectiveScale);
+    const letter = normalizeLetterGrade(r.grade, validPct, gradingScale);
+    const gp = gradePointsFor(letter, effectiveScale, scaleDesc);
 
     const entry = ensureStudent(r.student_id);
     const tBucket = entry.terms[termName];
@@ -157,8 +208,8 @@ export function computeGradeBookModel({
     tBucket.gpSum += gp;
     tBucket.count += 1;
 
-    sessionDistribution[letter] += 1;
-    termDistributions[termName][letter] += 1;
+    sessionDistribution[letter] = (sessionDistribution[letter] || 0) + 1;
+    termDistributions[termName][letter] = (termDistributions[termName][letter] || 0) + 1;
   }
 
   // Finalize per-student term GPAs, CGPA, and trend delta
@@ -175,7 +226,7 @@ export function computeGradeBookModel({
         tb.records.sort((a, b) => a.subject.localeCompare(b.subject));
         tb.gpa = Math.round((tb.gpSum / tb.count) * 100) / 100;
         tb.avgPct = Math.round((tb.pctSum / tb.count) * 10) / 10;
-        tb.letter = normalizeLetterGrade(null, tb.avgPct);
+        tb.letter = normalizeLetterGrade(null, tb.avgPct, gradingScale);
         totalGp += tb.gpSum;
         totalPct += tb.pctSum;
         totalCount += tb.count;
@@ -187,7 +238,7 @@ export function computeGradeBookModel({
     if (totalCount > 0) {
       entry.cumulativeGpa = Math.round((totalGp / totalCount) * 100) / 100;
       entry.cumulativeAvgPct = Math.round((totalPct / totalCount) * 10) / 10;
-      entry.overallLetter = normalizeLetterGrade(null, entry.cumulativeAvgPct);
+      entry.overallLetter = normalizeLetterGrade(null, entry.cumulativeAvgPct, gradingScale);
       entry.standing = standingForGpa(entry.cumulativeGpa, effectiveScale);
       if (completedTermGpas.length >= 2) {
         const last = completedTermGpas[completedTermGpas.length - 1];
@@ -222,14 +273,14 @@ export function computeGradeBookModel({
   const termSummaries = TERMS.map((t) => {
     const withTerm = rows.filter((r) => r.terms[t].count > 0);
     const dist = termDistributions[t];
-    const totalGrades = GRADE_ORDER.reduce((sum, g) => sum + dist[g], 0);
+    const totalGrades = scaleDesc.order.reduce((sum, g) => sum + (dist[g] || 0), 0);
     const avgGpa = withTerm.length
       ? Math.round((withTerm.reduce((s, r) => s + r.terms[t].gpa, 0) / withTerm.length) * 100) / 100
       : null;
     const avgPct = withTerm.length
       ? Math.round((withTerm.reduce((s, r) => s + r.terms[t].avgPct, 0) / withTerm.length) * 10) / 10
       : null;
-    const passCount = totalGrades - dist.F;
+    const passCount = totalGrades - (dist[scaleDesc.failGrade] || 0);
     const passRate = totalGrades > 0 ? Math.round((passCount / totalGrades) * 1000) / 10 : null;
     return {
       term: t,
@@ -247,12 +298,13 @@ export function computeGradeBookModel({
     ? Math.round((rows.reduce((s, r) => s + (r.cumulativeGpa || 0), 0) / rows.length) * 100) / 100
     : null;
   const activeSummary = termSummaries.find((ts) => ts.term === activeTerm) || termSummaries[0];
-  const sessionTotalGrades = GRADE_ORDER.reduce((sum, g) => sum + sessionDistribution[g], 0);
+  const sessionTotalGrades = scaleDesc.order.reduce((sum, g) => sum + (sessionDistribution[g] || 0), 0);
   const honoursCount = rows.filter((r) => r.standing.tone === "honours").length;
   const atRiskCount = rows.filter((r) => r.standing.tone === "risk" || r.standing.tone === "watch").length;
 
   return {
     scale: effectiveScale,
+    scaleDesc,
     activeTerm,
     rows,
     termSummaries,
@@ -265,11 +317,13 @@ export function computeGradeBookModel({
   };
 }
 
-function renderGradeDistributionChartHtml(distribution, total, selectedGrade = "all") {
-  const maxCount = Math.max(1, ...GRADE_ORDER.map((g) => distribution[g] || 0));
+function renderGradeDistributionChartHtml(distribution, total, selectedGrade = "all", scaleDesc = null) {
+  const order = scaleDesc?.order || GRADE_ORDER;
+  const metaMap = scaleDesc?.metaMap || GRADE_META;
+  const maxCount = Math.max(1, ...order.map((g) => distribution[g] || 0));
 
-  const barsHtml = GRADE_ORDER.map((g) => {
-    const meta = GRADE_META[g];
+  const barsHtml = order.map((g) => {
+    const meta = metaMap[g] || GRADE_META.F;
     const count = distribution[g] || 0;
     const sharePct = total > 0 ? Math.round((count / total) * 1000) / 10 : 0;
     const heightPct = count > 0 ? Math.max(8, Math.round((count / maxCount) * 100)) : 2;
@@ -278,7 +332,7 @@ function renderGradeDistributionChartHtml(distribution, total, selectedGrade = "
       <button
         type="button"
         class="sf-gb-dist-col ${isSelected ? "is-selected" : ""} ${count === 0 ? "is-zero" : ""}"
-        data-gb-grade-filter="${g}"
+        data-gb-grade-filter="${esc(g)}"
         title="${esc(meta.label)} (${esc(meta.range)}): ${count} subject ${count === 1 ? "grade" : "grades"} (${sharePct}%)"
         aria-pressed="${isSelected ? "true" : "false"}"
       >
@@ -286,7 +340,7 @@ function renderGradeDistributionChartHtml(distribution, total, selectedGrade = "
         <div class="sf-gb-dist-bar-slot">
           <span class="sf-gb-dist-bar" style="height:${heightPct}%;background:${meta.color}"></span>
         </div>
-        <span class="sf-gb-dist-letter" style="background:${meta.soft};color:${meta.text}">${g}</span>
+        <span class="sf-gb-dist-letter" style="background:${meta.soft};color:${meta.text}">${esc(g)}</span>
         <span class="sf-gb-dist-pct">${sharePct}%</span>
       </button>
     `;
@@ -297,15 +351,19 @@ function renderGradeDistributionChartHtml(distribution, total, selectedGrade = "
       ${barsHtml}
     </div>
     <div class="sf-gb-dist-legend">
-      ${GRADE_ORDER.map(
-        (g) =>
-          `<span><i style="background:${GRADE_META[g].color}"></i><strong>${g}</strong> ${GRADE_META[g].range}</span>`
-      ).join("")}
+      ${order
+        .map(
+          (g) =>
+            `<span><i style="background:${(metaMap[g] || GRADE_META.F).color}"></i><strong>${esc(g)}</strong> ${esc((metaMap[g] || GRADE_META.F).range)}</span>`
+        )
+        .join("")}
     </div>
   `;
 }
 
-function renderTermGpaComparisonHtml(termSummaries, scale, activeTerm) {
+function renderTermGpaComparisonHtml(termSummaries, scale, activeTerm, scaleDesc = null) {
+  const order = scaleDesc?.order || GRADE_ORDER;
+  const metaMap = scaleDesc?.metaMap || GRADE_META;
   return `
     <div class="sf-gb-term-compare">
       ${termSummaries
@@ -316,10 +374,12 @@ function renderTermGpaComparisonHtml(termSummaries, scale, activeTerm) {
           const total = ts.subjectRecords;
           const stackedHtml =
             total > 0
-              ? GRADE_ORDER.filter((g) => ts.distribution[g] > 0)
+              ? order
+                  .filter((g) => (ts.distribution[g] || 0) > 0)
                   .map((g) => {
                     const w = ((ts.distribution[g] / total) * 100).toFixed(2);
-                    return `<span style="width:${w}%;background:${GRADE_META[g].color}" title="${g}: ${ts.distribution[g]} (${Math.round((ts.distribution[g] / total) * 100)}%)"></span>`;
+                    const c = (metaMap[g] || GRADE_META.F).color;
+                    return `<span style="width:${w}%;background:${c}" title="${esc(g)}: ${ts.distribution[g]} (${Math.round((ts.distribution[g] / total) * 100)}%)"></span>`;
                   })
                   .join("")
               : "";
@@ -351,7 +411,8 @@ function renderTermGpaComparisonHtml(termSummaries, scale, activeTerm) {
   `;
 }
 
-function renderStudentBreakdownDrawer(row, scale) {
+function renderStudentBreakdownDrawer(row, scale, scaleDesc = null) {
+  const metaMap = scaleDesc?.metaMap || GRADE_META;
   const termCards = TERMS.map((t) => {
     const tb = row.terms[t];
     if (!tb.count) {
@@ -367,7 +428,7 @@ function renderStudentBreakdownDrawer(row, scale) {
     }
     const subjRows = tb.records
       .map((rec) => {
-        const meta = GRADE_META[rec.letter] || GRADE_META.F;
+        const meta = metaMap[rec.letter] || GRADE_META.F;
         return `
           <tr>
             <td>${esc(rec.subject)}</td>
@@ -468,6 +529,7 @@ export function createGradeBookController({
     activeTerm: "First Term",
     yearRecords: [],
     classStudents: [],
+    gradingScale: null,
   };
 
   function getFilteredRows(model) {
@@ -509,6 +571,7 @@ export function createGradeBookController({
       classStudents: lastData.classStudents,
       activeTerm: lastData.activeTerm,
       scale: uiState.scale,
+      gradingScale: lastData.gradingScale,
     });
 
     const scaleStr = `${model.scale}.0`;
@@ -521,7 +584,7 @@ export function createGradeBookController({
     const activeDist =
       uiState.chartScope === "session"
         ? model.sessionDistribution
-        : model.activeSummary?.distribution || emptyDistribution();
+        : model.activeSummary?.distribution || emptyDistribution(model.scaleDesc.order);
     const activeDistTotal =
       uiState.chartScope === "session"
         ? model.sessionTotalGrades
@@ -560,7 +623,7 @@ export function createGradeBookController({
             const t2 = r.terms["Second Term"];
             const t3 = r.terms["Third Term"];
             const isExpanded = uiState.expandedStudentId === r.studentId;
-            const letterMeta = GRADE_META[r.overallLetter] || GRADE_META.F;
+            const letterMeta = model.scaleDesc.metaMap[r.overallLetter] || GRADE_META.F;
 
             const fmtTermCell = (tb, isCur) => {
               if (!tb.count) return `<td class="sf-num muted ${isCur ? "sf-gb-cur-col" : ""}">—</td>`;
@@ -600,7 +663,7 @@ export function createGradeBookController({
                 </td>
                 <td><span class="sf-gb-standing is-${esc(r.standing.tone)}">${esc(r.standing.label)}</span></td>
               </tr>
-              ${isExpanded ? renderStudentBreakdownDrawer(r, model.scale) : ""}
+              ${isExpanded ? renderStudentBreakdownDrawer(r, model.scale, model.scaleDesc) : ""}
             `;
           })
           .join("")
@@ -656,17 +719,17 @@ export function createGradeBookController({
               <button type="button" class="sf-seg-btn ${uiState.chartScope === "session" ? "is-active" : ""}" data-gb-scope="session">Full Year</button>
             </div>
           </div>
-          ${renderGradeDistributionChartHtml(activeDist, activeDistTotal, uiState.gradeFilter)}
+          ${renderGradeDistributionChartHtml(activeDist, activeDistTotal, uiState.gradeFilter, model.scaleDesc)}
         </div>
 
         <div class="sf-gb-chart-card">
           <div class="sf-gb-chart-head">
             <div>
               <h4>Term-by-term GPA progression</h4>
-              <small class="muted">Class GPA &amp; grade band mix across First, Second &amp; Third Term</small>
+              <small class="muted">Class GPA &amp; grade band mix across First, Second &amp; Third Term (${esc(model.scaleDesc.scaleName)})</small>
             </div>
           </div>
-          ${renderTermGpaComparisonHtml(model.termSummaries, model.scale, model.activeTerm)}
+          ${renderTermGpaComparisonHtml(model.termSummaries, model.scale, model.activeTerm, model.scaleDesc)}
         </div>
       </div>
 
@@ -680,7 +743,9 @@ export function createGradeBookController({
             <span>Grade</span>
             <select data-gb-grade-select="1">
               <option value="all" ${uiState.gradeFilter === "all" ? "selected" : ""}>All grades</option>
-              ${GRADE_ORDER.map((g) => `<option value="${g}" ${uiState.gradeFilter === g ? "selected" : ""}>Grade ${g} (${GRADE_META[g].range})</option>`).join("")}
+              ${model.scaleDesc.order
+                .map((g) => `<option value="${esc(g)}" ${uiState.gradeFilter === g ? "selected" : ""}>Grade ${esc(g)} (${esc((model.scaleDesc.metaMap[g] || GRADE_META.F).range)})</option>`)
+                .join("")}
             </select>
           </label>
           <label class="sf-gb-inline-select">

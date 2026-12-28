@@ -34,6 +34,8 @@ import {
   validatePlannerBlockInput,
   validateRepositionBlockInput,
 } from "../../src/daily-planner-utils.js";
+import { getEventTypeMeta } from "../../src/school-calendar-utils.js";
+import { getCalendarEventsForDateServer } from "./calendar.js";
 
 // In-memory fallback store used ONLY when the additive planner tables have not yet been migrated on Supabase.
 // Strictly partitioned by `${schoolId}:${userId}` so cross-user & cross-school isolation still holds.
@@ -150,7 +152,7 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
     const classFilter = auth.classId ? `class_id=eq.${encodeURIComponent(auth.classId)}` : "";
     const studentFilter = auth.studentId ? `student_id=eq.${encodeURIComponent(auth.studentId)}` : "";
 
-    const [ttOut, hwOut, subOut, annOut, mtgOut] = await Promise.all([
+    const [ttOut, hwOut, subOut, annOut, mtgOut, calEvents] = await Promise.all([
       classFilter
         ? safeSelect(
             `${url}/rest/v1/class_timetables?select=id,school_id,class_id,day_of_week,start_time,end_time,subject,teacher_name,room&${schoolFilter}&${classFilter}&order=start_time.asc&limit=100`,
@@ -177,9 +179,10 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
         `${url}/rest/v1/school_meetings?select=id,school_id,title,host_name,audience_type,class_id,student_id,target_user_id,status,scheduled_for,started_at&${schoolFilter}&order=scheduled_for.asc&limit=30`,
         headers
       ),
+      getCalendarEventsForDateServer(req, auth, planDate, auth.classId ? [auth.classId] : []),
     ]);
 
-    return filterStudentOverlayData({
+    const base = filterStudentOverlayData({
       schoolId: auth.schoolId,
       classId: auth.classId,
       studentId: auth.studentId,
@@ -191,6 +194,45 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
       announcements: annOut.rows,
       meetings: mtgOut.rows,
     });
+    const timedCal = [];
+    const allDayCal = [];
+    for (const ev of calEvents || []) {
+      const meta = getEventTypeMeta(ev.event_type);
+      if (!ev.is_all_day && ev.start_time && ev.end_time) {
+        timedCal.push({
+          id: `student-cal-${ev.id}`,
+          source_ref_type: "calendar_event",
+          source_ref_id: String(ev.id),
+          title: String(ev.title || "School Event"),
+          notes: [ev.location, ev.description].filter(Boolean).join(" · ").slice(0, 180),
+          start_time: normalizeTimeStr(ev.start_time),
+          end_time: normalizeTimeStr(ev.end_time),
+          category_key: "school_events",
+          category_label: meta.shortLabel,
+          color_hex: ev.color_hex || meta.color,
+          readonly: true,
+          scope: "student",
+        });
+      } else {
+        allDayCal.push({
+          id: `student-cal-${ev.id}`,
+          title: String(ev.title || "School Event"),
+          event_type: ev.event_type,
+          category_label: meta.shortLabel,
+          color_hex: ev.color_hex || meta.color,
+          location: ev.location || "",
+          description: ev.description || "",
+          start_date: ev.start_date,
+          end_date: ev.end_date,
+          readonly: true,
+        });
+      }
+    }
+    return {
+      ...base,
+      scheduledSchoolBlocks: sortTimeBlocks([...(base.scheduledSchoolBlocks || []), ...timedCal.filter((b) => b.start_time && b.end_time)]),
+      calendarEvents: allDayCal,
+    };
   }
 
   // 2) PARENT PORTAL — strictly scoped to guardian's verified linked children in auth.schoolId
@@ -225,7 +267,7 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
     }
 
     const classInList = classIds.map((id) => encodeURIComponent(id)).join(",");
-    const [clsOut, ttOut, hwOut, annOut, mtgOut] = await Promise.all([
+    const [clsOut, ttOut, hwOut, annOut, mtgOut, calEvents] = await Promise.all([
       classIds.length
         ? safeSelect(
             `${url}/rest/v1/classes?select=id,name&${schoolFilter}&id=in.(${classInList})&limit=25`,
@@ -252,6 +294,7 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
         `${url}/rest/v1/school_meetings?select=id,school_id,title,host_name,audience_type,class_id,student_id,target_user_id,status,scheduled_for,started_at&${schoolFilter}&order=scheduled_for.asc&limit=30`,
         headers
       ),
+      getCalendarEventsForDateServer(req, auth, planDate, classIds),
     ]);
 
     for (const c of clsOut.rows) classNameById.set(c.id, c.name);
@@ -343,8 +386,44 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
         created_at: row.created_at || null,
       }));
 
+    const timedCal = [];
+    const allDayCal = [];
+    for (const ev of calEvents || []) {
+      const meta = getEventTypeMeta(ev.event_type);
+      if (!ev.is_all_day && ev.start_time && ev.end_time) {
+        timedCal.push({
+          id: `parent-cal-${ev.id}`,
+          source_ref_type: "calendar_event",
+          source_ref_id: String(ev.id),
+          title: String(ev.title || "School Event"),
+          notes: [ev.location, ev.description].filter(Boolean).join(" · ").slice(0, 180),
+          start_time: normalizeTimeStr(ev.start_time),
+          end_time: normalizeTimeStr(ev.end_time),
+          category_key: "school_events",
+          category_label: meta.shortLabel,
+          color_hex: ev.color_hex || meta.color,
+          readonly: true,
+          scope: "parent",
+        });
+      } else {
+        allDayCal.push({
+          id: `parent-cal-${ev.id}`,
+          title: String(ev.title || "School Event"),
+          event_type: ev.event_type,
+          category_label: meta.shortLabel,
+          color_hex: ev.color_hex || meta.color,
+          location: ev.location || "",
+          description: ev.description || "",
+          start_date: ev.start_date,
+          end_date: ev.end_date,
+          readonly: true,
+        });
+      }
+    }
+
     return {
-      scheduledSchoolBlocks: sortTimeBlocks([...ttBlocks, ...parentMeetings]),
+      scheduledSchoolBlocks: sortTimeBlocks([...ttBlocks, ...parentMeetings, ...timedCal.filter((b) => b.start_time && b.end_time)]),
+      calendarEvents: allDayCal,
       assignments: dueItems.filter((i) => i.source_ref_type === "homework"),
       assessments: dueItems.filter((i) => i.source_ref_type === "assessment"),
       dueItems,
@@ -364,7 +443,7 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
   }
   const teacherClassIn = teacherClassIds.map((id) => encodeURIComponent(id)).join(",");
 
-  const [classesOut, ttOut, hwOut, annOut, mtgOut] = await Promise.all([
+  const [classesOut, ttOut, hwOut, annOut, mtgOut, calEvents] = await Promise.all([
     safeSelect(`${url}/rest/v1/classes?select=id,name&${schoolFilter}&limit=100`, headers),
     !isTeacher || teacherClassIds.length
       ? safeSelect(
@@ -390,6 +469,7 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
       `${url}/rest/v1/school_meetings?select=id,school_id,title,host_name,audience_type,class_id,status,scheduled_for,started_at&${schoolFilter}&order=scheduled_for.asc&limit=30`,
       headers
     ),
+    getCalendarEventsForDateServer(req, auth, planDate, teacherClassIds),
   ]);
 
   const classNameById = new Map(classesOut.rows.map((c) => [c.id, c.name]));
@@ -478,8 +558,44 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
       created_at: row.created_at || null,
     }));
 
+  const timedCal = [];
+  const allDayCal = [];
+  for (const ev of calEvents || []) {
+    const meta = getEventTypeMeta(ev.event_type);
+    if (!ev.is_all_day && ev.start_time && ev.end_time) {
+      timedCal.push({
+        id: `staff-cal-${ev.id}`,
+        source_ref_type: "calendar_event",
+        source_ref_id: String(ev.id),
+        title: String(ev.title || "School Event"),
+        notes: [ev.location, ev.description].filter(Boolean).join(" · ").slice(0, 180),
+        start_time: normalizeTimeStr(ev.start_time),
+        end_time: normalizeTimeStr(ev.end_time),
+        category_key: "meetings",
+        category_label: meta.shortLabel,
+        color_hex: ev.color_hex || meta.color,
+        readonly: true,
+        scope: "staff",
+      });
+    } else {
+      allDayCal.push({
+        id: `staff-cal-${ev.id}`,
+        title: String(ev.title || "School Event"),
+        event_type: ev.event_type,
+        category_label: meta.shortLabel,
+        color_hex: ev.color_hex || meta.color,
+        location: ev.location || "",
+        description: ev.description || "",
+        start_date: ev.start_date,
+        end_date: ev.end_date,
+        readonly: true,
+      });
+    }
+  }
+
   return {
-    scheduledSchoolBlocks: sortTimeBlocks([...ttBlocks, ...staffMeetings]),
+    scheduledSchoolBlocks: sortTimeBlocks([...ttBlocks, ...staffMeetings, ...timedCal.filter((b) => b.start_time && b.end_time)]),
+    calendarEvents: allDayCal,
     assignments: dueItems.filter((i) => i.source_ref_type === "homework"),
     assessments: dueItems.filter((i) => i.source_ref_type === "assessment"),
     dueItems,

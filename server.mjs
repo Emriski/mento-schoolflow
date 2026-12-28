@@ -41,6 +41,8 @@ import { handleStudentDashboardRequest } from "./api/_lib/student-dashboard.js";
 import { handleNotificationsRequest } from "./api/_lib/notifications.js";
 import { handleRadioRequest } from "./api/_lib/radio.js";
 import { handleDailyPlannerRequest } from "./api/_lib/daily-planner.js";
+import { handleCalendarRequest } from "./api/_lib/calendar.js";
+import { handleReportCardsRequest } from "./api/_lib/report-cards.js";
 import { blockReadOnlyPreviewMutation } from "./api/_lib/preview-guard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -143,7 +145,9 @@ async function handleRequest(req, res) {
       reqUrl.pathname === "/api/student/dashboard" ||
       reqUrl.pathname === "/api/notifications" ||
       reqUrl.pathname === "/api/radio" ||
-      reqUrl.pathname === "/api/daily-planner";
+      reqUrl.pathname === "/api/daily-planner" ||
+      reqUrl.pathname === "/api/calendar" ||
+      reqUrl.pathname === "/api/report-cards";
     if (blockReadOnlyPreviewMutation(req, res, { allowReadMethods })) {
       return;
     }
@@ -230,6 +234,12 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/daily-planner") {
       return await handleDailyPlannerRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/calendar") {
+      return await handleCalendarRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/report-cards") {
+      return await handleReportCardsRequest(req, res);
     }
     return sendJson(res, 404, { error: "API route not found." });
   }

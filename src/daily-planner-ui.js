@@ -81,6 +81,7 @@ export function mountDailyPlanner({
   getAccessToken = async () => "",
   getSelectedChildId = () => "",
   getFallbackOverlays = null,
+  onOpenCalendar = null,
   onToast = null,
 } = {}) {
   const scope = normalizePlannerPortal(portal);
@@ -113,6 +114,7 @@ export function mountDailyPlanner({
   let blocks = [];
   let overlays = {
     scheduledSchoolBlocks: [],
+    calendarEvents: [],
     assignments: [],
     assessments: [],
     dueItems: [],
@@ -623,6 +625,12 @@ export function mountDailyPlanner({
   }
 
   function renderAllDayBand() {
+    const schoolAllDayEvents =
+      categoryFilter === "personal"
+        ? []
+        : Array.isArray(overlays.calendarEvents)
+          ? overlays.calendarEvents
+          : [];
     let allDayItems = blocks.filter((b) => isBlockAllDay(b));
     if (categoryFilter === "school") {
       allDayItems = [];
@@ -630,47 +638,71 @@ export function mountDailyPlanner({
       allDayItems = allDayItems.filter((b) => b.category_key === categoryFilter);
     }
 
-    const itemsHtml = allDayItems.length
-      ? allDayItems
-          .map((item) => {
-            const safeColor = sanitizeHexColor(item.color_hex, "#2563eb");
-            const catLabel = resolveCategoryLabel(item.category_key);
-            return `
-              <div
-                class="sf-dp-allday-item${item.is_completed ? " is-done" : ""}"
-                style="--dp-color:${safeColor}"
-                data-dp-allday-id="${esc(item.id)}"
-              >
-                <span
-                  class="sf-dp-drag-grip sf-dp-drag-grip--allday"
-                  data-dp-allday-drag="${esc(item.id)}"
-                  title="Drag onto the timeline to assign a 15-min time slot"
-                  aria-label="Drag ${esc(item.title)} onto timeline"
-                >⋮⋮</span>
-                <button
-                  type="button"
-                  class="sf-dp-check-btn${item.is_completed ? " is-checked" : ""}"
-                  data-dp-toggle="${esc(item.id)}"
-                  aria-label="${item.is_completed ? "Mark incomplete" : "Mark complete"}"
-                  aria-pressed="${item.is_completed ? "true" : "false"}"
-                >${item.is_completed ? "✓" : ""}</button>
-                <div class="sf-dp-allday-main">
-                  <strong class="sf-dp-allday-title">${esc(item.title)}</strong>
-                  <span class="sf-dp-allday-meta">
-                    <span class="sf-dp-color-dot" style="background:${safeColor}" aria-hidden="true"></span>
-                    <span>All-day</span>
-                    <span aria-hidden="true">·</span>
-                    <span>${esc(catLabel)}</span>
-                  </span>
-                </div>
-                <div class="sf-dp-block-actions">
-                  <button type="button" class="sf-dp-icon-btn" data-dp-edit="${esc(item.id)}" aria-label="Edit ${esc(item.title)}" title="Edit">Edit</button>
-                  <button type="button" class="sf-dp-icon-btn is-danger" data-dp-delete="${esc(item.id)}" aria-label="Delete ${esc(item.title)}" title="Remove">×</button>
-                </div>
-              </div>
-            `;
-          })
-          .join("")
+    const schoolCalHtml = schoolAllDayEvents
+      .map((ev) => {
+        const safeColor = sanitizeHexColor(ev.color_hex, "#2563eb");
+        return `
+          <div class="sf-dp-allday-item is-school-cal" style="--dp-color:${safeColor}">
+            <span class="sf-dp-color-dot" style="background:${safeColor}" aria-hidden="true"></span>
+            <div class="sf-dp-allday-main">
+              <strong class="sf-dp-allday-title">${esc(ev.title)}</strong>
+              <span class="sf-dp-allday-meta">
+                <span>School Event</span>
+                <span aria-hidden="true">·</span>
+                <span>${esc(ev.category_label || "Calendar")}</span>
+                ${ev.location ? `<span aria-hidden="true">·</span><span>${esc(ev.location)}</span>` : ""}
+              </span>
+            </div>
+            <span class="sf-dp-readonly-tag">Calendar</span>
+          </div>
+        `;
+      })
+      .join("");
+
+    const personalHtml = allDayItems
+      .map((item) => {
+        const safeColor = sanitizeHexColor(item.color_hex, "#2563eb");
+        const catLabel = resolveCategoryLabel(item.category_key);
+        return `
+          <div
+            class="sf-dp-allday-item${item.is_completed ? " is-done" : ""}"
+            style="--dp-color:${safeColor}"
+            data-dp-allday-id="${esc(item.id)}"
+          >
+            <span
+              class="sf-dp-drag-grip sf-dp-drag-grip--allday"
+              data-dp-allday-drag="${esc(item.id)}"
+              title="Drag onto the timeline to assign a 15-min time slot"
+              aria-label="Drag ${esc(item.title)} onto timeline"
+            >⋮⋮</span>
+            <button
+              type="button"
+              class="sf-dp-check-btn${item.is_completed ? " is-checked" : ""}"
+              data-dp-toggle="${esc(item.id)}"
+              aria-label="${item.is_completed ? "Mark incomplete" : "Mark complete"}"
+              aria-pressed="${item.is_completed ? "true" : "false"}"
+            >${item.is_completed ? "✓" : ""}</button>
+            <div class="sf-dp-allday-main">
+              <strong class="sf-dp-allday-title">${esc(item.title)}</strong>
+              <span class="sf-dp-allday-meta">
+                <span class="sf-dp-color-dot" style="background:${safeColor}" aria-hidden="true"></span>
+                <span>All-day</span>
+                <span aria-hidden="true">·</span>
+                <span>${esc(catLabel)}</span>
+              </span>
+            </div>
+            <div class="sf-dp-block-actions">
+              <button type="button" class="sf-dp-icon-btn" data-dp-edit="${esc(item.id)}" aria-label="Edit ${esc(item.title)}" title="Edit">Edit</button>
+              <button type="button" class="sf-dp-icon-btn is-danger" data-dp-delete="${esc(item.id)}" aria-label="Delete ${esc(item.title)}" title="Remove">×</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const totalAllDay = schoolAllDayEvents.length + allDayItems.length;
+    const itemsHtml = totalAllDay
+      ? `${schoolCalHtml}${personalHtml}`
       : `<p class="sf-dp-allday-empty">No all-day items yet. Add one or drag a timed block here.</p>`;
 
     return `
@@ -678,7 +710,7 @@ export function mountDailyPlanner({
         <div class="sf-dp-allday-head">
           <div class="sf-dp-allday-label-group">
             <span class="sf-dp-allday-heading">All-day</span>
-            <span class="sf-dp-count-text">${allDayItems.length}</span>
+            <span class="sf-dp-count-text">${totalAllDay}</span>
           </div>
           <button type="button" class="secondary btn-sm sf-dp-allday-add-btn" data-dp-action="new-all-day">+ All-day</button>
         </div>
@@ -1430,6 +1462,11 @@ export function mountDailyPlanner({
             <p class="sf-dp-subtitle">${esc(copy.subtitle)}</p>
           </div>
           <div class="sf-dp-header-actions">
+            ${
+              typeof onOpenCalendar === "function"
+                ? `<button type="button" class="secondary btn-sm" data-dp-action="open-calendar">School Calendar</button>`
+                : ""
+            }
             <button type="button" class="secondary btn-sm" data-dp-action="apply-presets">Apply Routine</button>
             <button type="button" class="secondary btn-sm" data-dp-action="customize">Colors &amp; Presets</button>
             <button type="button" class="btn-sm" data-dp-action="new-block">+ New Block</button>
@@ -2038,6 +2075,7 @@ export function mountDailyPlanner({
       else if (act === "apply-presets") applyDailyRoutinePresets();
       else if (act === "customize") openCustomizeModal("categories");
       else if (act === "save-journal") saveDayJournal();
+      else if (act === "open-calendar" && typeof onOpenCalendar === "function") onOpenCalendar();
       return;
     }
     const slotBtn = target.closest("[data-dp-slot-start]");

@@ -13,6 +13,7 @@ import {
 import { readJsonBody, sendJson } from "./gemini.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
 import { assertActiveSchoolSubscription } from "./billing.js";
+import { dispatchSchoolNotifications } from "./notifications.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_SEVERITIES = new Set(["urgent", "warning", "info"]);
@@ -444,6 +445,22 @@ export async function handleAnnouncementsRequest(req, res) {
 
     const inserted = await insertRes.json().catch(() => []);
     const created = Array.isArray(inserted) ? inserted[0] : inserted;
+    if (created?.id) {
+      dispatchSchoolNotifications({
+        req,
+        schoolId: auth.schoolId,
+        actorUserId: auth.userId,
+        eventType: "announcement",
+        entityType: "school_announcement",
+        entityId: created.id,
+        title: `Announcement: ${title}`,
+        body: text,
+        priority: severity === "urgent" ? "urgent" : severity === "warning" ? "high" : "normal",
+        actionTab: "announcements",
+        audience,
+        metadata: { severity, authorName: row.author_name },
+      }).catch(() => {});
+    }
     return sendJson(res, 200, { ok: true, storage: "supabase", announcement: created });
   }
 

@@ -20,11 +20,51 @@ import { readJsonBody, sendJson } from "./gemini.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export const NOTIFICATION_CATEGORY_MAP = {
+  meeting_started: "meetings",
+  assignment: "assignments",
+  exam_reminder: "exams",
+  attendance: "attendance",
+  fee_reminder: "fees",
+  announcement: "announcements",
+  message: "messages",
+  timetable_change: "timetable",
+  calendar_event: "events",
+};
+
+export const DEFAULT_NOTIFICATION_PREFERENCES = {
+  assignments: true,
+  exams: true,
+  attendance: true,
+  fees: true,
+  announcements: true,
+  messages: true,
+  timetable: true,
+  events: true,
+  meetings: true,
+  in_app_alerts: true,
+};
+
+export function sanitizeNotificationPreferences(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const out = {};
+  for (const key of Object.keys(DEFAULT_NOTIFICATION_PREFERENCES)) {
+    out[key] = src[key] === undefined ? DEFAULT_NOTIFICATION_PREFERENCES[key] : Boolean(src[key]);
+  }
+  return out;
+}
+
+export function categoryForEventType(eventType) {
+  return NOTIFICATION_CATEGORY_MAP[String(eventType || "").trim().toLowerCase()] || "general";
+}
+
 // Preview / unit-test in-memory fallback store (keyed by schoolId -> Map<dedupeKey, notificationRow>)
 const fallbackNotificationsBySchool = new Map();
+const fallbackPreferencesByUser = new Map();
 
 export function __resetFallbackNotificationsForTests() {
   fallbackNotificationsBySchool.clear();
+  fallbackPreferencesByUser.clear();
 }
 
 function isMissingTableOrRpcError(status, text) {
@@ -547,29 +587,220 @@ export async function dispatchMeetingStartedNotifications({
   return { recipientsNotified: stored, storage: "preview_fallback" };
 }
 
-function mergeNotificationLists(dbRows, fallbackRows) {
+/**
+ * Server-side multi-category school notification dispatcher.
+ * Safely resolves recipients inside `schoolId` (by audience/class/explicit users),
+ * respects each user's saved notification category preferences, and persists
+ * idempotently to `public.school_notifications` (with fallback memory store).
+ */
+export async function dispatchSchoolNotifications({
+  req,
+  schoolId,
+  actorUserId = "",
+  eventType = "announcement",
+  entityType = "school_announcement",
+  entityId,
+  title,
+  body,
+  priority = "normal",
+  actionTab = "",
+  audience = "all", // 'all' | 'staff' | 'parents' | 'students' | 'class' | 'explicit'
+  classId = null,
+  recipientUserIds = [],
+  metadata = {},
+} = {}) {
+  if (!schoolId || !entityId || !title) {
+    return { recipientsNotified: 0, storage: "skipped" };
+  }
+
+  const safeEventType = Object.prototype.hasOwnProperty.call(NOTIFICATION_CATEGORY_MAP, eventType)
+    ? eventType
+    : "announcement";
+  const category = categoryForEventType(safeEventType);
+  const safePriority = ["low", "normal", "high", "urgent"].includes(priority) ? priority : "normal";
+  const cleanTitle = String(title).trim().slice(0, 200);
+  const cleanBody = String(body || title).trim().slice(0, 600);
+
+  const { url, headers, usingServiceRole } = buildHeaders(req, { useServiceRole: true });
+  let resolvedIds = new Set(
+    (Array.isArray(recipientUserIds) ? recipientUserIds : []).filter((id) => UUID_RE.test(String(id || "")))
+  );
+
+  if (audience !== "explicit" && !resolvedIds.size) {
+    try {
+      const universe = await loadSchoolParticipantUniverse(url, headers, schoolId, {
+        classId: audience === "class" ? classId : null,
+      });
+      if (audience === "all") {
+        for (const s of universe.staffRows || []) if (s.user_id) resolvedIds.add(s.user_id);
+        for (const g of universe.guardianRows || []) if (g.guardian_user_id) resolvedIds.add(g.guardian_user_id);
+        for (const st of universe.studentLinkRows || []) if (st.user_id) resolvedIds.add(st.user_id);
+      } else if (audience === "staff" || audience === "teachers") {
+        for (const s of universe.staffRows || []) if (s.user_id) resolvedIds.add(s.user_id);
+      } else if (audience === "parents") {
+        for (const g of universe.guardianRows || []) if (g.guardian_user_id) resolvedIds.add(g.guardian_user_id);
+      } else if (audience === "students") {
+        for (const st of universe.studentLinkRows || []) if (st.user_id) resolvedIds.add(st.user_id);
+      } else if (audience === "class" && classId) {
+        const activeInClass = new Set(
+          (universe.studentRows || []).filter((st) => st.class_id === classId && st.active !== false).map((st) => st.id)
+        );
+        for (const g of universe.guardianRows || []) {
+          if (g.guardian_user_id && activeInClass.has(g.student_id)) resolvedIds.add(g.guardian_user_id);
+        }
+        for (const sl of universe.studentLinkRows || []) {
+          if (sl.user_id && activeInClass.has(sl.student_id)) resolvedIds.add(sl.user_id);
+        }
+      }
+    } catch {
+      // Non-fatal: continue with explicit recipients only
+    }
+  }
+
+  if (actorUserId) resolvedIds.delete(actorUserId);
+  if (!resolvedIds.size) return { recipientsNotified: 0, storage: "empty" };
+
+  // Filter out recipients who explicitly muted this notification category
+  const mutedUsers = new Set();
+  for (const uid of resolvedIds) {
+    const memPref = fallbackPreferencesByUser.get(`${schoolId}:${uid}`);
+    if (memPref && memPref[category] === false) mutedUsers.add(uid);
+  }
+  if (usingServiceRole && resolvedIds.size > 0) {
+    try {
+      const idsParam = [...resolvedIds].slice(0, 200).map(encodeURIComponent).join(",");
+      const prefRes = await fetch(
+        `${url}/rest/v1/school_notification_preferences?select=user_id,${encodeURIComponent(
+          category
+        )}&school_id=eq.${encodeURIComponent(schoolId)}&user_id=in.(${idsParam})`,
+        { method: "GET", headers }
+      ).catch(() => null);
+      if (prefRes?.ok) {
+        const prefRows = await prefRes.json().catch(() => []);
+        for (const pr of Array.isArray(prefRows) ? prefRows : []) {
+          if (pr?.user_id && pr[category] === false) mutedUsers.add(pr.user_id);
+        }
+      }
+    } catch {
+      // Preference table migration may be pending
+    }
+  }
+
+  const finalRecipientIds = [...resolvedIds].filter((uid) => !mutedUsers.has(uid));
+  if (!finalRecipientIds.length) return { recipientsNotified: 0, storage: "muted" };
+
+  const nowIso = new Date().toISOString();
+  const rows = finalRecipientIds.map((uid) => ({
+    id: crypto.randomUUID(),
+    school_id: schoolId,
+    recipient_user_id: uid,
+    event_type: safeEventType,
+    entity_type: entityType,
+    entity_id: entityId,
+    category,
+    priority: safePriority,
+    action_tab: actionTab || null,
+    title: cleanTitle,
+    body: cleanBody,
+    metadata: metadata && typeof metadata === "object" ? metadata : {},
+    is_read: false,
+    read_at: null,
+    dismissed_at: null,
+    created_at: nowIso,
+  }));
+
+  if (usingServiceRole) {
+    try {
+      const insRes = await fetch(
+        `${url}/rest/v1/school_notifications?on_conflict=school_id,recipient_user_id,event_type,entity_id`,
+        {
+          method: "POST",
+          headers: { ...headers, Prefer: "resolution=ignore-duplicates,return=representation" },
+          body: JSON.stringify(rows),
+        }
+      );
+      if (insRes.ok) {
+        const inserted = await insRes.json().catch(() => []);
+        return {
+          recipientsNotified: Array.isArray(inserted) ? inserted.length : rows.length,
+          storage: "supabase",
+        };
+      }
+    } catch {
+      // Fall through to memory fallback
+    }
+  }
+
+  const stored = storeFallbackNotifications(schoolId, rows);
+  return { recipientsNotified: stored, storage: "preview_fallback" };
+}
+
+function getAllFallbackNotificationsForUser(schoolId, userId) {
+  const schoolMap = fallbackNotificationsBySchool.get(schoolId);
+  if (!schoolMap) return [];
+  const out = [];
+  for (const row of schoolMap.values()) {
+    if (row.recipient_user_id === userId) out.push(row);
+  }
+  return out.sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+}
+
+function mergeNotificationLists(dbRows, fallbackRows, { includeDismissed = false } = {}) {
   const byKey = new Map();
   for (const row of Array.isArray(dbRows) ? dbRows : []) {
     if (!row?.id) continue;
     const key = `${row.school_id}:${row.recipient_user_id}:${row.event_type}:${row.entity_id}`;
-    byKey.set(key, row);
+    byKey.set(key, {
+      ...row,
+      category: row.category || categoryForEventType(row.event_type),
+      priority: row.priority || "normal",
+    });
   }
   for (const row of Array.isArray(fallbackRows) ? fallbackRows : []) {
     if (!row?.id) continue;
     const key = `${row.school_id}:${row.recipient_user_id}:${row.event_type}:${row.entity_id}`;
-    if (!byKey.has(key)) byKey.set(key, row);
+    if (!byKey.has(key)) {
+      byKey.set(key, {
+        ...row,
+        category: row.category || categoryForEventType(row.event_type),
+        priority: row.priority || "normal",
+      });
+    }
   }
   return [...byKey.values()]
-    .filter((n) => !n.dismissed_at)
+    .filter((n) => (includeDismissed ? true : !n.dismissed_at))
     .sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0))
-    .slice(0, 50);
+    .slice(0, includeDismissed ? 80 : 50);
+}
+
+async function fetchUserNotificationPreferences(url, headers, schoolId, userId) {
+  const memKey = `${schoolId}:${userId}`;
+  const fallback = fallbackPreferencesByUser.get(memKey);
+  try {
+    const res = await fetch(
+      `${url}/rest/v1/school_notification_preferences?select=*&school_id=eq.${encodeURIComponent(
+        schoolId
+      )}&user_id=eq.${encodeURIComponent(userId)}&limit=1`,
+      { method: "GET", headers }
+    );
+    if (res.ok) {
+      const rows = await res.json().catch(() => []);
+      if (Array.isArray(rows) && rows[0]) {
+        return sanitizeNotificationPreferences(rows[0]);
+      }
+    }
+  } catch {
+    // Fallback to memory/default
+  }
+  return sanitizeNotificationPreferences(fallback || DEFAULT_NOTIFICATION_PREFERENCES);
 }
 
 /**
  * HTTP handler for GET / POST /api/notifications
- * - GET: returns authenticated user's persistent notifications in auth.schoolId + unreadCount.
- * - POST: supports ONLY read/dismiss state transitions (`mark_read`, `mark_all_read`, `dismiss`).
- *   Never allows clients to fabricate/insert notifications.
+ * - GET: returns authenticated user's persistent notifications in auth.schoolId,
+ *   optional history list, unreadCount, and per-user category preferences.
+ * - POST: supports read/unread/dismiss state transitions, saving own preferences,
+ *   and staff-authorized targeted reminder dispatch (`send_reminder`).
  */
 export async function handleNotificationsRequest(req, res) {
   if (!["GET", "POST"].includes(req.method)) {
@@ -593,40 +824,85 @@ export async function handleNotificationsRequest(req, res) {
   const { url, headers } = buildHeaders(req, { useServiceRole: false });
 
   if (req.method === "GET") {
-    const fallbackList = getFallbackNotificationsForUser(auth.schoolId, auth.userId);
+    let includeHistory = false;
+    try {
+      const parsed = new URL(req.url || "/", "http://localhost");
+      includeHistory = parsed.searchParams.get("includeHistory") === "1";
+    } catch {}
+
+    const fallbackList = includeHistory
+      ? getAllFallbackNotificationsForUser(auth.schoolId, auth.userId)
+      : getFallbackNotificationsForUser(auth.schoolId, auth.userId);
+
     let dbRows = [];
     let storage = "supabase";
 
-    try {
-      const dbRes = await fetch(
-        `${url}/rest/v1/school_notifications?select=id,school_id,recipient_user_id,event_type,entity_type,entity_id,title,body,metadata,is_read,read_at,dismissed_at,created_at&school_id=eq.${encodeURIComponent(
-          auth.schoolId
-        )}&recipient_user_id=eq.${encodeURIComponent(
-          auth.userId
-        )}&dismissed_at=is.null&order=created_at.desc&limit=50`,
-        { method: "GET", headers }
-      );
-      if (dbRes.ok) {
-        const rows = await dbRes.json().catch(() => []);
-        dbRows = Array.isArray(rows) ? rows : [];
-      } else {
-        const errText = await dbRes.text().catch(() => "");
-        if (shouldFallbackFromDbError(dbRes.status, errText)) {
-          storage = "preview_fallback";
-        } else {
-          return sendJson(res, 502, { error: "Could not load notifications right now." });
-        }
-      }
-    } catch {
-      storage = "preview_fallback";
-    }
+    const selectColsNew =
+      "id,school_id,recipient_user_id,event_type,entity_type,entity_id,category,priority,action_tab,title,body,metadata,is_read,read_at,dismissed_at,created_at";
+    const selectColsLegacy =
+      "id,school_id,recipient_user_id,event_type,entity_type,entity_id,title,body,metadata,is_read,read_at,dismissed_at,created_at";
+    const dismissFilter = includeHistory ? "" : "&dismissed_at=is.null";
 
-    const notifications = mergeNotificationLists(dbRows, fallbackList);
+    const [notifResult, preferences] = await Promise.all([
+      (async () => {
+        try {
+          let dbRes = await fetch(
+            `${url}/rest/v1/school_notifications?select=${selectColsNew}&school_id=eq.${encodeURIComponent(
+              auth.schoolId
+            )}&recipient_user_id=eq.${encodeURIComponent(auth.userId)}${dismissFilter}&order=created_at.desc&limit=${
+              includeHistory ? 80 : 50
+            }`,
+            { method: "GET", headers }
+          );
+          if (!dbRes.ok) {
+            const errText = await dbRes.text().catch(() => "");
+            // Graceful downgrade if new category/priority/action_tab columns are not migrated yet
+            if (errText.includes("42703") || errText.includes("PGRST204") || /category|priority|action_tab/i.test(errText)) {
+              dbRes = await fetch(
+                `${url}/rest/v1/school_notifications?select=${selectColsLegacy}&school_id=eq.${encodeURIComponent(
+                  auth.schoolId
+                )}&recipient_user_id=eq.${encodeURIComponent(auth.userId)}${dismissFilter}&order=created_at.desc&limit=${
+                  includeHistory ? 80 : 50
+                }`,
+                { method: "GET", headers }
+              );
+            } else if (shouldFallbackFromDbError(dbRes.status, errText)) {
+              return { rows: [], storage: "preview_fallback", fatal: false };
+            } else {
+              return { rows: [], storage: "error", fatal: true };
+            }
+          }
+          if (dbRes.ok) {
+            const rows = await dbRes.json().catch(() => []);
+            return { rows: Array.isArray(rows) ? rows : [], storage: "supabase", fatal: false };
+          }
+          const errText2 = await dbRes.text().catch(() => "");
+          if (shouldFallbackFromDbError(dbRes.status, errText2)) {
+            return { rows: [], storage: "preview_fallback", fatal: false };
+          }
+          return { rows: [], storage: "error", fatal: true };
+        } catch {
+          return { rows: [], storage: "preview_fallback", fatal: false };
+        }
+      })(),
+      fetchUserNotificationPreferences(url, headers, auth.schoolId, auth.userId),
+    ]);
+
+    if (notifResult.fatal) {
+      return sendJson(res, 502, { error: "Could not load notifications right now." });
+    }
+    dbRows = notifResult.rows;
+    storage = notifResult.storage;
+
+    const allMerged = mergeNotificationLists(dbRows, fallbackList, { includeDismissed: includeHistory });
+    const notifications = allMerged.filter((n) => !n.dismissed_at);
     const unreadCount = notifications.filter((n) => !n.is_read).length;
 
     return sendJson(res, 200, {
       notifications,
+      history: includeHistory ? allMerged : notifications,
       unreadCount,
+      preferences,
       storage: fallbackList.length && !dbRows.length ? "preview_fallback" : storage,
     });
   }
@@ -642,6 +918,36 @@ export async function handleNotificationsRequest(req, res) {
 
   const action = String(body?.action || "").trim().toLowerCase();
   const nowIso = new Date().toISOString();
+
+  if (action === "save_preferences") {
+    const cleanPrefs = sanitizeNotificationPreferences(body?.preferences || body);
+    const memKey = `${auth.schoolId}:${auth.userId}`;
+    fallbackPreferencesByUser.set(memKey, cleanPrefs);
+
+    try {
+      const upRes = await fetch(
+        `${url}/rest/v1/school_notification_preferences?on_conflict=school_id,user_id`,
+        {
+          method: "POST",
+          headers: { ...headers, Prefer: "resolution=merge-duplicates,return=representation" },
+          body: JSON.stringify({
+            school_id: auth.schoolId,
+            user_id: auth.userId,
+            ...cleanPrefs,
+            updated_at: nowIso,
+          }),
+        }
+      );
+      if (upRes.ok) {
+        const rows = await upRes.json().catch(() => []);
+        const saved = Array.isArray(rows) && rows[0] ? sanitizeNotificationPreferences(rows[0]) : cleanPrefs;
+        return sendJson(res, 200, { ok: true, preferences: saved, storage: "supabase" });
+      }
+    } catch {
+      // Fallback saved in memory
+    }
+    return sendJson(res, 200, { ok: true, preferences: cleanPrefs, storage: "preview_fallback" });
+  }
 
   if (action === "mark_all_read") {
     // Update fallback store if present
@@ -670,7 +976,7 @@ export async function handleNotificationsRequest(req, res) {
     return sendJson(res, 200, { ok: true });
   }
 
-  if (action === "mark_read" || action === "dismiss") {
+  if (action === "mark_read" || action === "mark_unread" || action === "dismiss") {
     const notificationId = String(body?.id || body?.notificationId || "").trim();
     if (!UUID_RE.test(notificationId)) {
       return sendJson(res, 400, { error: "Invalid notification ID." });
@@ -678,7 +984,9 @@ export async function handleNotificationsRequest(req, res) {
     const patch =
       action === "dismiss"
         ? { is_read: true, read_at: nowIso, dismissed_at: nowIso }
-        : { is_read: true, read_at: nowIso };
+        : action === "mark_unread"
+          ? { is_read: false, read_at: null }
+          : { is_read: true, read_at: nowIso };
 
     let updatedInFallback = false;
     const schoolMap = fallbackNotificationsBySchool.get(auth.schoolId);
@@ -719,6 +1027,68 @@ export async function handleNotificationsRequest(req, res) {
       return sendJson(res, 200, { ok: true });
     }
     return sendJson(res, 404, { error: "Notification not found." });
+  }
+
+  // Staff-only authorized reminder dispatch (fee reminders, exam reminders, attendance notices)
+  if (action === "send_reminder") {
+    if (auth.portal !== "staff" || !["admin", "head_teacher", "teacher"].includes(auth.role)) {
+      return sendJson(res, 403, { error: "Only authorized school staff can send school reminders." });
+    }
+    const eventType = String(body?.eventType || "announcement").trim().toLowerCase();
+    if (eventType === "fee_reminder" && !["admin", "head_teacher"].includes(auth.role)) {
+      return sendJson(res, 403, { error: "Only school administrators or head teachers can send fee payment reminders." });
+    }
+    const title = String(body?.title || "").trim().slice(0, 180);
+    const text = String(body?.body || "").trim().slice(0, 500);
+    if (title.length < 3 || text.length < 3) {
+      return sendJson(res, 400, { error: "Provide a clear title and message for the reminder." });
+    }
+    const audience = ["all", "staff", "parents", "students", "class"].includes(String(body?.audience || ""))
+      ? String(body.audience)
+      : eventType === "fee_reminder"
+        ? "parents"
+        : "all";
+    const classId = UUID_RE.test(String(body?.classId || "")) ? String(body.classId) : null;
+    const entityTypeMap = {
+      fee_reminder: "school_fee_record",
+      exam_reminder: "school_calendar_event",
+      attendance: "attendance_record",
+      assignment: "class_homework",
+      timetable_change: "class_timetable",
+      calendar_event: "school_calendar_event",
+      announcement: "school_announcement",
+      message: "school_message",
+    };
+    const tabMap = {
+      fee_reminder: "fees",
+      exam_reminder: "results",
+      attendance: "attendance",
+      assignment: "academics",
+      timetable_change: "academics",
+      calendar_event: "calendar",
+      announcement: "announcements",
+      message: "messages",
+    };
+
+    const dispatchRes = await dispatchSchoolNotifications({
+      req,
+      schoolId: auth.schoolId,
+      actorUserId: auth.userId,
+      eventType,
+      entityType: entityTypeMap[eventType] || "school_announcement",
+      entityId: crypto.randomUUID(),
+      title,
+      body: text,
+      priority: eventType === "fee_reminder" || eventType === "exam_reminder" ? "high" : "normal",
+      actionTab: tabMap[eventType] || "",
+      audience,
+      classId,
+      metadata: {
+        sentByName: auth.fullName || auth.email || "School Staff",
+        sentByRole: auth.role,
+      },
+    });
+    return sendJson(res, 200, { ok: true, ...dispatchRes });
   }
 
   return sendJson(res, 400, { error: "Unsupported notifications action." });

@@ -18,6 +18,13 @@ import { openMeetingRoom, closeActiveMeetingRoom } from "./webrtc-meetings.js";
 import { mountNotificationCenter, sanitizeMeetingExternalUrl } from "./notifications-center.js";
 import { mountDailyPlanner } from "./daily-planner-ui.js";
 import { filterStudentOverlayData } from "./daily-planner-utils.js";
+import { mountSchoolCalendar } from "./school-calendar-ui.js";
+import { gradeForPercentage, normalizeGradingScale } from "./grading-scales.js";
+import {
+  buildMultiTermAcademicHistory,
+  buildPrintableReportCardHtml,
+  renderAcademicHistoryTrendHtml,
+} from "./report-card-utils.js";
 import { initThemeToggle } from "./theme-toggle.js";
 
 initThemeToggle();
@@ -59,6 +66,7 @@ const esc = (v) =>
 const STUDENT_TAB_LABELS = {
   home: "Home Dashboard",
   planner: "Daily Planner",
+  calendar: "School Calendar",
   timetable: "Class Timetable",
   assignments: "Assignments",
   results: "Published Results",
@@ -180,6 +188,9 @@ function showWorkspace(signedIn) {
     if (typeof studentDailyPlannerController !== "undefined") {
       studentDailyPlannerController.reset();
     }
+    if (typeof studentCalendarController !== "undefined") {
+      studentCalendarController.reset();
+    }
     $("studentSchoolSwitcher")?.classList.add("hidden");
     dashboardData = null;
     learnBootstrapResources = [];
@@ -235,6 +246,10 @@ function setStudentTab(tab) {
   } else if (nextTab === "planner") {
     if (typeof studentDailyPlannerController !== "undefined") {
       studentDailyPlannerController.refresh().catch(() => {});
+    }
+  } else if (nextTab === "calendar") {
+    if (typeof studentCalendarController !== "undefined") {
+      studentCalendarController.refresh().catch(() => {});
     }
   } else if (nextTab === "home") {
     renderStudentHome();
@@ -582,44 +597,106 @@ function renderStudentAssignments() {
       : `<div class="sf-empty-state"><strong>${all.length ? "No matching assignments" : "No assignments posted yet"}</strong><p class="muted">${all.length ? "Try clearing your search or switching the status filter above." : "Homework and class tasks posted by your teachers will appear here automatically."}</p></div>`);
 }
 
+function printHtmlDocument(htmlContent) {
+  const iframe = document.createElement("iframe");
+  iframe.style.position = "fixed";
+  iframe.style.right = "0";
+  iframe.style.bottom = "0";
+  iframe.style.width = "0";
+  iframe.style.height = "0";
+  iframe.style.border = "0";
+  document.body.appendChild(iframe);
+  const doc = iframe.contentDocument || iframe.contentWindow?.document;
+  if (!doc) {
+    iframe.remove();
+    return;
+  }
+  doc.open();
+  doc.write(htmlContent);
+  doc.close();
+  setTimeout(() => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } finally {
+      setTimeout(() => iframe.remove(), 1200);
+    }
+  }, 250);
+}
+
 function renderStudentResults() {
   const el = $("student-tab-results");
   if (!el) return;
-  const summary = summarizeStudentResults(dashboardData?.results || []);
+  const rawResults = Array.isArray(dashboardData?.results) ? dashboardData.results : [];
+  const gradingScale = normalizeGradingScale(dashboardData?.gradingScale || null);
+  const reportCards = Array.isArray(dashboardData?.reportCards) ? dashboardData.reportCards : [];
+  const summary = summarizeStudentResults(rawResults);
+  const history = buildMultiTermAcademicHistory(rawResults, gradingScale);
+
+  const cardByTermKey = new Map(
+    reportCards.map((c) => [`${String(c.academic_year || "").trim()}::${String(c.term || "").trim()}`, c])
+  );
 
   el.innerHTML =
-    `<div class="section-bar"><div><h2>Published Results</h2><p class="muted">Verified Continuous Assessment (CA) and examination scores released by your school.</p></div>` +
+    `<div class="section-bar"><div><h2>Published Results &amp; Report Cards</h2><p class="muted">Verified Continuous Assessment (CA) and examination scores calculated with ${esc(gradingScale.scaleName)}.</p></div>` +
     (summary.overallAverage !== null
-      ? `<div class="sf-result-avg-box"><span>Overall Average</span><strong class="tabular">${esc(summary.overallAverage)}%</strong></div>`
+      ? `<div class="sf-result-avg-box"><span>Overall Average</span><strong class="tabular">${esc(summary.overallAverage)}% (${esc(gradeForPercentage(summary.overallAverage, gradingScale.bands))})</strong></div>`
       : "") +
     `</div>` +
+    (history.length > 1
+      ? `<article class="sf-dash-card" style="margin-bottom:16px"><div class="sf-dash-card-head"><div><h3>Multi-Term Academic History</h3><p class="sf-meta-line">Term-by-term average progression across academic sessions</p></div></div>${renderAcademicHistoryTrendHtml(history)}</article>`
+      : "") +
     (summary.terms.length
       ? summary.terms
-          .map(
-            (termGroup) =>
+          .map((termGroup, idx) => {
+            const firstRow = termGroup.rows[0] || {};
+            const ay = String(firstRow.academic_year || "").trim();
+            const tm = String(firstRow.term || "").trim();
+            const publishedCard = cardByTermKey.get(`${ay}::${tm}`) || null;
+            const termGrade =
+              termGroup.average !== null ? gradeForPercentage(termGroup.average, gradingScale.bands) : "—";
+            return (
               `<article class="sf-dash-card" style="margin-bottom:16px">` +
-              `<div class="sf-dash-card-head"><div><h3>${esc(termGroup.label)}</h3><p class="sf-meta-line">${esc(termGroup.rows.length)} subject${termGroup.rows.length === 1 ? "" : "s"}</p></div>` +
+              `<div class="sf-dash-card-head"><div><h3>${esc(termGroup.label)}</h3><p class="sf-meta-line">${esc(termGroup.rows.length)} subject${termGroup.rows.length === 1 ? "" : "s"}${publishedCard ? " · Official Published Report Card" : ""}</p></div>` +
+              `<div class="row-tight" style="gap:10px;align-items:center">` +
               (termGroup.average !== null
-                ? `<strong class="tabular">Term Avg: ${esc(termGroup.average)}%</strong>`
+                ? `<strong class="tabular">Term Avg: ${esc(termGroup.average)}% (${esc(termGrade)})</strong>`
                 : "") +
-              `</div>` +
+              `<button type="button" class="secondary btn-sm" data-student-print-rc="${idx}">Print Report Card</button>` +
+              `</div></div>` +
               `<div class="table-wrap"><table class="sf-data-table"><thead><tr><th>Subject</th><th class="num">CA</th><th class="num">Exam</th><th class="num">Total</th><th class="num">%</th><th>Grade</th><th>Remark</th></tr></thead><tbody>` +
               termGroup.rows
-                .map(
-                  (r) =>
+                .map((r) => {
+                  const pct = Number(r.percentage);
+                  const computedGrade = Number.isFinite(pct)
+                    ? gradeForPercentage(pct, gradingScale.bands)
+                    : r.grade || "—";
+                  return (
                     `<tr>` +
                     `<td><strong>${esc(r.subject || "Subject")}</strong></td>` +
                     `<td class="num tabular">${r.ca_score !== null && r.ca_score !== undefined ? esc(r.ca_score) : "—"}</td>` +
                     `<td class="num tabular">${r.exam_score !== null && r.exam_score !== undefined ? esc(r.exam_score) : "—"}</td>` +
                     `<td class="num tabular">${r.total_score !== null && r.total_score !== undefined ? `${esc(r.total_score)}${r.total_max ? ` / ${esc(r.total_max)}` : ""}` : "—"}</td>` +
-                    `<td class="num tabular"><strong>${Number.isFinite(Number(r.percentage)) ? `${esc(r.percentage)}%` : "—"}</strong></td>` +
-                    `<td>${esc(r.grade || "—")}</td>` +
-                    `<td class="muted">${esc(r.remark || "—")}</td>` +
+                    `<td class="num tabular"><strong>${Number.isFinite(pct) ? `${esc(pct)}%` : "—"}</strong></td>` +
+                    `<td><strong>${esc(computedGrade)}</strong></td>` +
+                    `<td class="muted">${esc(r.remark || r.remarks || "—")}</td>` +
                     `</tr>`
-                )
+                  );
+                })
                 .join("") +
-              `</tbody></table></div></article>`
-          )
+              `</tbody></table></div>` +
+              (publishedCard
+                ? `<div class="sf-rc-remarks-grid">` +
+                  `<div class="sf-rc-remark-card"><span>Class Teacher's Comment</span><p>${esc(publishedCard.teacher_comment || "No teacher comment added yet.")}</p></div>` +
+                  `<div class="sf-rc-remark-card"><span>Principal's Comment</span><p>${esc(publishedCard.principal_comment || "No principal comment added yet.")}</p></div>` +
+                  `</div>` +
+                  (publishedCard.next_term_begins
+                    ? `<p class="muted" style="margin:10px 0 0;font-size:12px">Next term resumes: <strong>${esc(formatDate(publishedCard.next_term_begins))}</strong></p>`
+                    : "")
+                : "") +
+              `</article>`
+            );
+          })
           .join("")
       : `<div class="sf-empty-state"><strong>No published results yet</strong><p class="muted">When your teachers publish Continuous Assessment or Term Examination scores, they will appear here.</p></div>`);
 }
@@ -872,6 +949,20 @@ const studentNotificationCenter = mountNotificationCenter({
   getUserId: () => currentUser?.id || "",
   getAccessToken,
   onNavigateToMeetings: () => setStudentTab("notices"),
+  onNavigateTab: (tabKey) => {
+    const map = {
+      academics: "assignments",
+      assignments: "assignments",
+      timetable: "timetable",
+      results: "results",
+      attendance: "attendance",
+      announcements: "notices",
+      meetings: "notices",
+      calendar: "calendar",
+      planner: "planner",
+    };
+    setStudentTab(map[String(tabKey || "").toLowerCase()] || "home");
+  },
   onMeetingsChanged: () => {
     fetchStudentDashboardData().catch(() => {});
   },
@@ -1018,6 +1109,7 @@ const studentDailyPlannerController = mountDailyPlanner({
   getSchoolId: () => activeSchoolId || "",
   getUserId: () => currentUser?.id || "",
   getAccessToken,
+  onOpenCalendar: () => setStudentTab("calendar"),
   getFallbackOverlays: (dateKey) => {
     if (!dashboardData?.student) return null;
     return filterStudentOverlayData({
@@ -1026,12 +1118,27 @@ const studentDailyPlannerController = mountDailyPlanner({
       classId: dashboardData.student.classId || "",
       studentId: dashboardData.student.id || "",
       userId: currentUser?.id || "",
-      timetables: dashboardData.timetable || [],
+      timetables: dashboardData.timetables || [],
       homework: dashboardData.homework || [],
-      submissions: dashboardData.submissions || [],
+      submissions: dashboardData.homeworkSubmissions || [],
       announcements: dashboardData.announcements || [],
       meetings: dashboardData.meetings || [],
     });
+  },
+  onToast: (text, opts) => showToast(text, opts),
+});
+
+const studentCalendarController = mountSchoolCalendar({
+  containerEl: $("studentCalendarMount"),
+  portal: "student",
+  getSchoolId: () => activeSchoolId || "",
+  getSchoolName: () => dashboardData?.school?.name || "SchoolFlow",
+  getUserId: () => currentUser?.id || "",
+  getRole: () => "student",
+  getAccessToken,
+  onOpenDateInPlanner: (dateKey) => {
+    setStudentTab("planner");
+    studentDailyPlannerController.setDate(dateKey);
   },
   onToast: (text, opts) => showToast(text, opts),
 });
@@ -1040,6 +1147,36 @@ document.addEventListener("click", (e) => {
   const tabBtn = e.target.closest("[data-student-tab]");
   if (tabBtn) {
     setStudentTab(tabBtn.dataset.studentTab);
+    return;
+  }
+  const printRcBtn = e.target.closest("[data-student-print-rc]");
+  if (printRcBtn) {
+    const idx = Number(printRcBtn.dataset.studentPrintRc);
+    const summary = summarizeStudentResults(dashboardData?.results || []);
+    const group = summary.terms[idx];
+    if (group) {
+      const firstRow = group.rows[0] || {};
+      const ay = String(firstRow.academic_year || "").trim();
+      const tm = String(firstRow.term || "").trim();
+      const rc = (dashboardData?.reportCards || []).find(
+        (c) => String(c.academic_year || "").trim() === ay && String(c.term || "").trim() === tm
+      );
+      const att = summarizeStudentAttendance(dashboardData?.attendance || []);
+      const html = buildPrintableReportCardHtml({
+        schoolName: dashboardData?.school?.name || "SchoolFlow",
+        schoolAddress: dashboardData?.school?.address || "",
+        studentName: dashboardData?.student?.fullName || "Student",
+        studentCode: dashboardData?.student?.studentCode || "",
+        className: dashboardData?.student?.className || "",
+        academicYear: ay,
+        term: tm,
+        records: group.rows,
+        gradingScale: dashboardData?.gradingScale || null,
+        reportCard: rc || null,
+        attendanceSummary: att.total ? `${att.attended}/${att.total} days (${att.rate}%)` : "",
+      });
+      printHtmlDocument(html);
+    }
     return;
   }
   const assignFilterBtn = e.target.closest("[data-assign-filter]");

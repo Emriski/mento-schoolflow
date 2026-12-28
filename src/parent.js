@@ -56,6 +56,17 @@ import {
 import { mountAnnouncementTicker } from "./announcement-ticker.js";
 import { mountNotificationCenter, sanitizeMeetingExternalUrl } from "./notifications-center.js";
 import { mountDailyPlanner } from "./daily-planner-ui.js";
+import { mountSchoolCalendar } from "./school-calendar-ui.js";
+import {
+ computeParentFinancialDashboard,
+ renderPaidVsOutstandingSvgChart,
+ renderTermComparisonSvgChart,
+} from "./parent-finance-utils.js";
+import {
+ buildMultiTermAcademicHistory,
+ renderAcademicHistoryTrendHtml,
+ buildPrintableReportCardHtml,
+} from "./report-card-utils.js";
 import { initPhotoShowcases } from "./photo-showcase.js";
 import {
  installMapsQuotaDefense,
@@ -102,8 +113,8 @@ const getSessionAccessToken=async()=>{const {data:{session}}=await db.auth.getSe
 setAiAuthTokenProvider(getSessionAccessToken);
 setMapsAuthTokenProvider(getSessionAccessToken);
 let featureFlags={aiChat:false,aiChatReady:false,aiTranscribe:false,maps:false};
-const $=id=>document.getElementById(id);let user=null,children=[],results=[],affectiveRatings=[],fees=[],feePayments=[],feeProofs=[],attendance=[],timetables=[],homework=[],homeworkSubmissions=[],gradeWeightings=[],parentGradingScale=normalizeGradingScale(DEFAULT_GRADING_SCALE),academicsStorageMode='supabase',parentMeetings=[],parentMeetingsStorage='supabase',parentAnnouncements=[],parentAnnouncementsFilter='active',selectedChildId='all',classNameById=new Map(),schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],parentConversationsCache=[],pendingChatMessageId=null,recoveryMode=false,activeProofFeeId=null,pendingPaymentBreakdown=null;
-let parentSchools=[],preferredParentSchoolId=null,parentSchoolCurrency={code:'NGN',symbol:'₦'};
+const $=id=>document.getElementById(id);let user=null,children=[],results=[],affectiveRatings=[],parentReportCards=[],fees=[],feePayments=[],feeProofs=[],attendance=[],timetables=[],homework=[],homeworkSubmissions=[],gradeWeightings=[],parentGradingScale=normalizeGradingScale(DEFAULT_GRADING_SCALE),academicsStorageMode='supabase',parentMeetings=[],parentMeetingsStorage='supabase',parentAnnouncements=[],parentAnnouncementsFilter='active',selectedChildId='all',classNameById=new Map(),schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],parentConversationsCache=[],pendingChatMessageId=null,recoveryMode=false,activeProofFeeId=null,pendingPaymentBreakdown=null;
+let parentSchools=[],preferredParentSchoolId=null,parentSchoolCurrency={code:'NGN',symbol:'₦'},parentSchoolBankInfo=null;
 let parentPushSubscribed=false,parentPushVapidKey='',parentPushAlertsCache=[],parentPushPollTimer=null;
 const parentShownPushAlertIds=new Set();
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -147,7 +158,7 @@ $('newPassword')?.addEventListener('input',()=>{
  if(fill)fill.style.width=pct+'%';
  if(lbl)lbl.textContent=text;
 });
-const PARENT_TAB_LABELS={overview:'Dashboard',planner:'Family Daily Planner',children:'My Children',attendance:'Attendance',results:'Academic Results',academics:'Timetable & Homework',learn:'SchoolFlow Learn',fees:'School Fees & Receipts',announcements:'Announcements',messages:'Teacher Messages',meetings:'School Meetings',campus:'School Information'};
+const PARENT_TAB_LABELS={overview:'Dashboard',planner:'Family Daily Planner',calendar:'School Calendar',children:'My Children',attendance:'Attendance',results:'Academic Results',academics:'Timetable & Homework',learn:'SchoolFlow Learn',fees:'School Fees & Receipts',announcements:'Announcements',messages:'Teacher Messages',meetings:'School Meetings',campus:'School Information'};
 let unmountParentLearn=null,parentLearnMountedSchoolId='';
 async function syncParentLearnAvailability(){
  const navBtn=$('parentLearnNavBtn');
@@ -227,10 +238,11 @@ function setParentTab(tab){
  closeParentMobileSidebar();
  document.querySelectorAll('[data-tab]').forEach(x=>{const isCur=x.dataset.tab===targetTab;x.classList.toggle('active',isCur);if(isCur)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current');});
  document.querySelectorAll('[data-mobile-tab]').forEach(x=>{const isCur=x.dataset.mobileTab===targetTab;x.classList.toggle('active',isCur);if(isCur)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current');});
- ['overview','planner','children','results','attendance','academics','learn','fees','announcements','messages','meetings','campus'].forEach(id=>$(id)?.classList.toggle('hidden',id!==targetTab));
+ ['overview','planner','calendar','children','results','attendance','academics','learn','fees','announcements','messages','meetings','campus'].forEach(id=>$(id)?.classList.toggle('hidden',id!==targetTab));
  const crumb=$('parentActiveCrumb');
  if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=PARENT_TAB_LABELS[targetTab]||'Parent Portal';}
  if(targetTab==='planner'){if(typeof parentDailyPlannerController!=='undefined')parentDailyPlannerController.refresh().catch(()=>{});}
+ if(targetTab==='calendar'){if(typeof parentCalendarController!=='undefined')parentCalendarController.refresh().catch(()=>{});}
  if(targetTab==='learn'){mountParentLearnLibrary();}
  if(targetTab==='meetings'){prepareParentBookForm();loadParentMeetings().catch(e=>message(e.message||'Could not load meetings.','error'));}
  if(targetTab==='announcements'){loadParentAnnouncements().then(()=>render()).catch(()=>{});}
@@ -513,14 +525,28 @@ async function load(){
   if(schoolId)applySchoolBrandLogo({logoDataUrl,schoolName:activeSchoolName,defaultName:'SchoolFlow',updateBrandName:Boolean(activeSchoolName)});
  }).catch(()=>{});
  await applyParentFeatureFlags();
+ parentSchoolBankInfo=null;
  try{
-  const sc=await db.from('schools').select('currency_code,currency_symbol').eq('id',schoolId).maybeSingle();
-  if(!sc.error&&sc.data&&(sc.data.currency_code||sc.data.currency_symbol)){
-   parentSchoolCurrency={code:sc.data.currency_code||'NGN',symbol:sc.data.currency_symbol||'₦'};
+  let sc=await db.from('schools').select('currency_code,currency_symbol,bank_name,bank_account_name,bank_account_number,payment_instructions').eq('id',schoolId).maybeSingle();
+  if(sc.error&&/column|bank_|payment_instructions/i.test(String(sc.error?.message||''))){
+   sc=await db.from('schools').select('currency_code,currency_symbol').eq('id',schoolId).maybeSingle();
+  }
+  if(!sc.error&&sc.data){
+   if(sc.data.currency_code||sc.data.currency_symbol){
+    parentSchoolCurrency={code:sc.data.currency_code||'NGN',symbol:sc.data.currency_symbol||'₦'};
+   }
+   if(sc.data.bank_name||sc.data.bank_account_name||sc.data.bank_account_number||sc.data.payment_instructions){
+    parentSchoolBankInfo={
+     bankName:sc.data.bank_name||'',
+     accountName:sc.data.bank_account_name||'',
+     accountNumber:sc.data.bank_account_number||'',
+     instructions:sc.data.payment_instructions||''
+    };
+   }
   }
  }catch(_e){}
  const ids=[...new Set(activeGuardianRows.map(x=>x.student_id))];
- if(!ids.length){children=[];results=[];fees=[];attendance=[];render();message('No children are linked to '+(user.email||'this account')+' yet. Confirm your email address is saved on your child\'s guardian record, then ask the school administrator to verify and link your parent account.','');return}
+ if(!ids.length){children=[];results=[];fees=[];attendance=[];parentReportCards=[];render();message('No children are linked to '+(user.email||'this account')+' yet. Confirm your email address is saved on your child\'s guardian record, then ask the school administrator to verify and link your parent account.','');return}
  const fetchLinkedStudents=async()=>{
   const withPhoto=await db.from('students').select('id,full_name,student_code,class_id,school_id,active,photo_url').in('id',ids).eq('school_id',schoolId).eq('active',true).order('full_name',{ascending:true});
   if(!withPhoto.error)return withPhoto;
@@ -530,14 +556,22 @@ async function load(){
   }
   return withPhoto;
  };
+ const fetchFeeRecords=async()=>{
+  const extended=await db.from('school_fee_records').select('id,student_id,academic_year,term,amount_due,amount_paid,payment_status,due_date,fee_items,updated_at').eq('school_id',schoolId).in('student_id',ids).order('updated_at',{ascending:false});
+  if(!extended.error)return extended;
+  if(/due_date|fee_items|column/i.test(String(extended.error?.message||''))){
+   return db.from('school_fee_records').select('id,student_id,academic_year,term,amount_due,amount_paid,payment_status,updated_at').eq('school_id',schoolId).in('student_id',ids).order('updated_at',{ascending:false});
+  }
+  return extended;
+ };
  const [s,r,f,a]=await Promise.all([
   fetchLinkedStudents(),
   db.from('student_results').select('id,student_id,academic_year,term,subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks,created_at').eq('school_id',schoolId).in('student_id',ids).order('created_at',{ascending:false}),
-  db.from('school_fee_records').select('id,student_id,academic_year,term,amount_due,amount_paid,payment_status,updated_at').eq('school_id',schoolId).in('student_id',ids).order('updated_at',{ascending:false}),
+  fetchFeeRecords(),
   db.from('attendance_records').select('id,student_id,status,marked_at,session_id').in('student_id',ids).order('marked_at',{ascending:false})
  ]);
  for(const x of [s,r,f,a])if(x.error)throw x.error;
- children=s.data||[];results=r.data||[];fees=f.data||[];attendance=a.data||[];affectiveRatings=[];feePayments=[];classNameById=new Map();pendingPaymentBreakdown=null;
+ children=s.data||[];results=r.data||[];fees=f.data||[];attendance=a.data||[];affectiveRatings=[];parentReportCards=[];feePayments=[];classNameById=new Map();pendingPaymentBreakdown=null;
  const linkedClassIds=[...new Set(children.map(c=>c.class_id).filter(Boolean))];
  if(linkedClassIds.length){
   try{
@@ -550,7 +584,10 @@ async function load(){
  children=children.map(c=>({...c,class_name:classNameById.get(c.class_id)||c.class_name||''}));
  if(selectedChildId!=='all'&&!children.some(c=>c.id===selectedChildId))selectedChildId='all';
  try{
-  const payRes=await db.from('school_fee_payments').select('id,fee_record_id,student_id,amount,payment_method,reference,note,paid_at,is_reversed').eq('school_id',schoolId).in('student_id',ids).order('paid_at',{ascending:false}).limit(100);
+  let payRes=await db.from('school_fee_payments').select('id,fee_record_id,student_id,amount,payment_method,reference,note,paid_at,is_reversed,status,reversed_at,reversal_reason').eq('school_id',schoolId).in('student_id',ids).order('paid_at',{ascending:false}).limit(200);
+  if(payRes.error&&/status|reversed_at|reversal_reason|column/i.test(String(payRes.error?.message||''))){
+   payRes=await db.from('school_fee_payments').select('id,fee_record_id,student_id,amount,payment_method,reference,note,paid_at,is_reversed').eq('school_id',schoolId).in('student_id',ids).order('paid_at',{ascending:false}).limit(200);
+  }
   if(!payRes.error&&Array.isArray(payRes.data))feePayments=payRes.data;
  }catch(_e){}
  try{
@@ -559,7 +596,7 @@ async function load(){
  }catch(_e){}
  const sessionIds=[...new Set(attendance.map(x=>x.session_id).filter(Boolean))];
  if(sessionIds.length){const ss=await db.from('attendance_sessions').select('id,attendance_date,class_id').in('id',sessionIds);if(ss.error)throw ss.error;const map=new Map((ss.data||[]).map(x=>[x.id,x]));attendance=attendance.map(x=>({...x,session:map.get(x.session_id)}));}
- await Promise.all([loadParentFeeProofs().catch(()=>{}),loadParentAcademics().catch(()=>{}),loadParentMeetings().catch(()=>{}),loadParentAnnouncements().catch(()=>{}),parentAnnouncementTicker.refresh().catch(()=>{})]);
+ await Promise.all([loadParentFeeProofs().catch(()=>{}),loadParentAcademics().catch(()=>{}),loadParentReportCards().catch(()=>{}),loadParentMeetings().catch(()=>{}),loadParentAnnouncements().catch(()=>{}),parentAnnouncementTicker.refresh().catch(()=>{})]);
  prepareParentBookForm();
  await loadConversations().catch(()=>{});
  await loadParentPushFeed().catch(()=>{});
@@ -570,6 +607,18 @@ async function load(){
  parentPushPollTimer=setInterval(()=>{
   if(document.visibilityState==='visible'&&schoolId&&user)loadParentPushFeed().catch(()=>{});
  },45000);
+}
+async function loadParentReportCards(){
+ const token=await getSessionAccessToken();
+ if(!token||!schoolId){parentReportCards=[];return;}
+ try{
+  const res=await fetch('/api/report-cards',{headers:{Authorization:'Bearer '+token,'x-schoolflow-school-id':schoolId||''}});
+  const json=await res.json().catch(()=>({}));
+  if(res.ok&&Array.isArray(json.reportCards))parentReportCards=json.reportCards;
+  else parentReportCards=[];
+ }catch(_e){
+  parentReportCards=[];
+ }
 }
 async function loadParentAnnouncements(){
  const token=await getSessionAccessToken();
@@ -639,7 +688,11 @@ const parentNotificationCenter=mountNotificationCenter({
  getUserId:()=>user?.id||'',
  getAccessToken:getSessionAccessToken,
  onNavigateToMeetings:()=>{
-  document.querySelector('[data-ptab="meetings"]')?.click();
+  setParentTab('meetings');
+ },
+ onNavigateTab:(tabKey)=>{
+  const map={fees:'fees',results:'results',attendance:'attendance',academics:'academics',announcements:'announcements',messages:'messages',meetings:'meetings',calendar:'calendar',planner:'planner'};
+  setParentTab(map[tabKey]||'overview');
  },
  onMeetingsChanged:()=>{
   loadParentMeetings().catch(()=>{});
@@ -1589,19 +1642,25 @@ $('overview')?.addEventListener('click',e=>{
 function renderParentFeesSection(){
  const el=$('fees');
  if(!el)return;
- const familyOverview=computeFamilyFeeOverview({children,fees,payments:feePayments,proofs:feeProofs});
- const scopedFees=filterBySelectedChild(fees);
- const scopedPayments=filterBySelectedChild(feePayments);
+ const normalizedProofs=feeProofs.map(p=>({...p,amount:p.amount??p.amount_ngn??0}));
+ const dash=computeParentFinancialDashboard({
+  children,
+  fees,
+  payments:feePayments,
+  proofs:normalizedProofs,
+  selectedChildId,
+ });
+ const scopedFees=dash.scopedFees;
  const scopedProofs=filterBySelectedChild(feeProofs);
  const isFocusedChild=selectedChildId!=='all'&&children.some(c=>c.id===selectedChildId);
  const focusedChild=isFocusedChild?children.find(c=>c.id===selectedChildId):null;
- const feeDueTotal=scopedFees.reduce((n,x)=>n+Math.max(0,Number(x.amount_due||0)),0);
- const feePaidTotal=scopedFees.reduce((n,x)=>n+Math.max(0,Number(x.amount_paid||0)),0);
- const feeBalTotal=Math.max(0,feeDueTotal-feePaidTotal);
- const feePaidPct=feeDueTotal>0?Math.min(100,Math.round((feePaidTotal/feeDueTotal)*1000)/10):(scopedFees.length?100:0);
+ const feeDueTotal=dash.kpis.totalCharged;
+ const feePaidTotal=dash.kpis.totalPaid;
+ const feeBalTotal=dash.kpis.outstandingBalance;
+ const feePaidPct=dash.kpis.paymentProgressPct;
  const pendingProofCount=scopedProofs.filter(p=>p.status==='pending').length;
- const firstUnpaidFee=scopedFees.find(f=>Math.max(0,Number(f.amount_due||0)-Number(f.amount_paid||0))>0)||null;
- const firstPaidFee=scopedFees.find(f=>Number(f.amount_paid||0)>0)||null;
+ const firstUnpaidFee=dash.outstandingItems[0]||null;
+ const firstPaidFee=scopedFees.find(f=>Number(f.paid||0)>0)||null;
  const overallStatusLabel=!scopedFees.length?'No bills posted':feeBalTotal===0?'Fully Paid':feePaidTotal>0?'Part Payment':'Balance Due';
  const overallStatusTone=!scopedFees.length?'neutral':feeBalTotal===0?'paid':feePaidTotal>0?'part_payment':'unpaid';
 
@@ -1609,34 +1668,91 @@ function renderParentFeesSection(){
   ?'<button type="button" data-open-proof="'+esc(firstUnpaidFee.id)+'">Pay '+esc(childName(firstUnpaidFee.student_id).split(' ')[0])+'\'s Fees (Bank Transfer)</button>'
   :(firstPaidFee?'<button type="button" data-parent-print-receipt="'+esc(firstPaidFee.id)+'">Download / Print Official Receipt</button>':'');
 
- const familyFeeBreakdownHtml=children.length>=2
-  ?('<div class="sf-family-fees-box">'
-   +'<div class="sf-dash-section-head"><div><h3>Family fee overview ('+children.length+' children)</h3><p class="sf-meta-line">Combined family balance: <strong class="sf-num '+(familyOverview.combinedOutstanding>0?'is-warn-txt':'is-good-txt')+'">'+money(familyOverview.combinedOutstanding)+'</strong> across '+children.length+' linked children · Paid '+money(familyOverview.combinedPaid)+' of '+money(familyOverview.combinedDue)+' ('+familyOverview.combinedPct+'%). Select any child below to pay or inspect receipts separately.</p></div>'
+ const kpiRowHtml=''
+  +'<div class="sf-pfin-kpi-grid" role="region" aria-label="Financial summary key metrics">'
+  +'<article class="sf-pfin-kpi-card"><span class="sf-pfin-kpi-label">Total Fees Charged</span><strong class="sf-pfin-kpi-val sf-num">'+money(feeDueTotal)+'</strong><span class="sf-pfin-kpi-sub">'+scopedFees.length+' recorded '+(scopedFees.length===1?'term bill':'term bills')+'</span></article>'
+  +'<article class="sf-pfin-kpi-card is-paid"><span class="sf-pfin-kpi-label">Total Amount Paid</span><strong class="sf-pfin-kpi-val sf-num">'+money(feePaidTotal)+'</strong><span class="sf-pfin-kpi-sub">'+dash.kpis.confirmedPaymentsCount+' confirmed '+(dash.kpis.confirmedPaymentsCount===1?'payment':'payments')+'</span></article>'
+  +'<article class="sf-pfin-kpi-card '+(feeBalTotal>0?'is-outstanding':'is-settled')+'"><span class="sf-pfin-kpi-label">Outstanding Balance</span><strong class="sf-pfin-kpi-val sf-num">'+money(feeBalTotal)+'</strong><span class="sf-pfin-kpi-sub">'+(dash.kpis.overdueCount>0?(dash.kpis.overdueCount+' overdue · '+money(dash.kpis.overdueBalance)):feeBalTotal>0?'Remaining balance':'All bills settled')+'</span></article>'
+  +'<article class="sf-pfin-kpi-card"><span class="sf-pfin-kpi-label">Payment Progress</span><strong class="sf-pfin-kpi-val sf-num">'+feePaidPct.toFixed(1)+'%</strong><div class="sf-fee-bar" style="margin-top:8px"><div class="sf-fee-bar-fill" style="width:'+Math.min(100,Math.max(0,feePaidPct))+'%"></div></div></article>'
+  +'</div>';
+
+ const termCompHtml=dash.termComparison
+  ?('<div class="sf-pfin-comp-card">'
+   +'<div class="sf-pfin-card-head"><h4>Previous vs Current Term</h4><span class="sf-meta-line">Verified from recorded term bills</span></div>'
+   +'<div class="sf-pfin-comp-grid">'
+   +'<div class="sf-pfin-comp-col"><span class="sf-pfin-comp-eyebrow">Previous Term</span><strong>'+esc(dash.termComparison.previousTerm.label)+'</strong><div class="sf-num">Billed: '+money(dash.termComparison.previousTerm.charged)+'</div><div class="sf-num is-good-txt">Paid: '+money(dash.termComparison.previousTerm.paid)+' ('+dash.termComparison.previousTerm.progressPct.toFixed(0)+'%)</div></div>'
+   +'<div class="sf-pfin-comp-col is-current"><span class="sf-pfin-comp-eyebrow">Current Term</span><strong>'+esc(dash.termComparison.currentTerm.label)+'</strong><div class="sf-num">Billed: '+money(dash.termComparison.currentTerm.charged)+'</div><div class="sf-num is-good-txt">Paid: '+money(dash.termComparison.currentTerm.paid)+' ('+dash.termComparison.currentTerm.progressPct.toFixed(0)+'%)</div></div>'
+   +'</div>'
+   +'<div class="sf-pfin-comp-deltas">'
+   +'<span>Billed change: <strong class="sf-num">'+(dash.termComparison.chargedDelta>=0?'+':'')+money(dash.termComparison.chargedDelta)+'</strong></span>'
+   +'<span>Settlement change: <strong class="sf-num '+(dash.termComparison.progressDelta>=0?'is-good-txt':'is-warn-txt')+'">'+(dash.termComparison.progressDelta>=0?'+':'')+dash.termComparison.progressDelta.toFixed(1)+'%</strong></span>'
+   +'</div></div>')
+  :'';
+
+ const analyticsSectionHtml=''
+  +'<div class="sf-pfin-analytics-grid" style="margin-top:18px">'
+  +'<section class="sf-pfin-panel"><div class="sf-pfin-card-head"><h3>Paid vs Outstanding</h3><span class="sf-meta-line">Confirmed payments only</span></div>'
+  +renderPaidVsOutstandingSvgChart({totalCharged:feeDueTotal,totalPaid:feePaidTotal,outstandingBalance:feeBalTotal,progressPct:feePaidPct,currencySymbol:parentSchoolCurrency.symbol})
+  +(dash.kpis.excludedPaymentsCount>0?'<p class="sf-pfin-integrity-note">'+dash.kpis.excludedPaymentsCount+' pending, rejected, failed, or reversed '+(dash.kpis.excludedPaymentsCount===1?'entry is':'entries are')+' excluded from your confirmed paid total.</p>':'')
+  +'</section>'
+  +'<section class="sf-pfin-panel"><div class="sf-pfin-card-head"><h3>Term-by-Term Financial Summary</h3><span class="sf-meta-line">'+dash.termSummaries.length+' academic '+(dash.termSummaries.length===1?'term':'terms')+'</span></div>'
+  +renderTermComparisonSvgChart({termSummaries:dash.termSummaries,currencySymbol:parentSchoolCurrency.symbol})
+  +termCompHtml
+  +'</section>'
+  +'</div>';
+
+ const familyFeeBreakdownHtml=dash.childCount>=2
+  ?('<div class="sf-family-fees-box" style="margin-top:18px">'
+   +'<div class="sf-dash-section-head"><div><h3>Family Financial Summary ('+dash.childCount+' children)</h3><p class="sf-meta-line">Select any child to inspect their individual analytics, itemized fees, and receipts — or view your combined family totals.</p></div>'
    +(isFocusedChild?'<button type="button" class="secondary btn-sm" data-fees-select-child="all">Show all children</button>':'')
    +'</div>'
-   +'<div class="sf-family-child-fee-grid">'+familyOverview.perChild.map(ch=>{
+   +'<div class="sf-family-child-fee-grid">'+dash.perChildSummaries.map(ch=>{
     const childObj=children.find(c=>c.id===ch.studentId);
-    const firstName=String(ch.studentName||'Student').split(' ')[0];
+    const firstName=String(ch.fullName||'Student').split(' ')[0];
     const isSel=selectedChildId===ch.studentId;
-    const stTone=ch.status==='paid'?'paid':ch.status==='part_payment'?'part_payment':ch.status==='unpaid'?'unpaid':'neutral';
-    const stLabel=ch.status==='paid'?'Paid in full':ch.status==='part_payment'?'Part payment':ch.status==='unpaid'?'Balance due':'No bills yet';
+    const stTone=ch.billCount===0?'neutral':ch.outstandingBalance===0?'paid':ch.totalPaid>0?'part_payment':'unpaid';
+    const stLabel=ch.billCount===0?'No bills yet':ch.outstandingBalance===0?'Paid in full':ch.totalPaid>0?'Part payment':'Balance due';
+    const unpaidForChild=fees.find(f=>String(f.student_id)===ch.studentId&&Math.max(0,Number(f.amount_due||0)-Number(f.amount_paid||0))>0);
     return '<article class="sf-family-child-fee-card'+(isSel?' is-selected':'')+'">'
      +'<div class="sf-family-child-fee-head">'
      +renderStudentAvatarHtml(childObj,'sm')
-     +'<div class="sf-dash-child-id"><strong>'+esc(ch.studentName)+'</strong><span>'+(ch.className?esc(ch.className)+' · ':'')+'<span class="sf-mono">'+esc(ch.studentCode||'ID pending')+'</span></span></div>'
+     +'<div class="sf-dash-child-id"><strong>'+esc(ch.fullName)+'</strong><span>'+(ch.className?esc(ch.className)+' · ':'')+'<span class="sf-mono">'+esc(ch.studentCode||'ID pending')+'</span></span></div>'
      +'<span class="fee-status fee-'+esc(stTone)+'">'+esc(stLabel)+'</span>'
      +'</div>'
      +'<div class="sf-family-child-fee-nums">'
-     +'<div><span>Billed</span><strong class="sf-num">'+money(ch.totalDue)+'</strong></div>'
+     +'<div><span>Billed</span><strong class="sf-num">'+money(ch.totalCharged)+'</strong></div>'
      +'<div><span>Paid</span><strong class="sf-num is-good-txt">'+money(ch.totalPaid)+'</strong></div>'
-     +'<div><span>Balance</span><strong class="sf-num '+(ch.outstanding>0?'is-warn-txt':'is-good-txt')+'">'+money(ch.outstanding)+'</strong></div>'
+     +'<div><span>Balance</span><strong class="sf-num '+(ch.outstandingBalance>0?'is-warn-txt':'is-good-txt')+'">'+money(ch.outstandingBalance)+'</strong></div>'
      +'</div>'
      +'<div class="sf-fee-stmt-actions">'
-     +(ch.firstUnpaidFeeId?'<button type="button" class="btn-sm" data-open-proof="'+esc(ch.firstUnpaidFeeId)+'">Pay '+esc(firstName)+'\'s fees</button>':'')
-     +'<button type="button" class="secondary btn-sm" data-fees-select-child="'+esc(isSel?'all':ch.studentId)+'">'+(isSel?'Showing '+esc(firstName):'View '+esc(firstName)+' ('+ch.receiptCount+' receipt'+(ch.receiptCount===1?'':'s')+')')+'</button>'
+     +(unpaidForChild?'<button type="button" class="btn-sm" data-open-proof="'+esc(unpaidForChild.id)+'">Pay '+esc(firstName)+'\'s fees</button>':'')
+     +'<button type="button" class="secondary btn-sm" data-fees-select-child="'+esc(isSel?'all':ch.studentId)+'">'+(isSel?'Showing '+esc(firstName):'Focus '+esc(firstName)+' ('+ch.progressPct.toFixed(0)+'% paid)')+'</button>'
      +'</div>'
      +'</article>';
    }).join('')+'</div></div>')
+  :'';
+
+ const breakdownSectionHtml=dash.feeBreakdown.length
+  ?('<section class="sf-pfin-panel" style="margin-top:18px"><div class="sf-pfin-card-head"><div><h3>Fee Breakdown'+(focusedChild?' — '+esc(focusedChild.full_name):'')+'</h3><p class="sf-meta-line">'+(dash.hasItemizedBreakdown?'Itemized strictly from official school fee line items.':'Displayed from recorded term fee totals (no line-item split recorded by school yet).')+'</p></div></div>'
+   +'<div class="sf-pfin-breakdown-list">'
+   +dash.feeBreakdown.map(cat=>'<div class="sf-pfin-breakdown-row">'
+    +'<div class="sf-pfin-breakdown-top"><strong>'+esc(cat.label)+'</strong><span class="sf-num"><strong>'+money(cat.amount)+'</strong> <small class="muted">('+cat.sharePct.toFixed(1)+'%)</small></span></div>'
+    +'<div class="sf-fee-bar"><div class="sf-fee-bar-fill" style="width:'+Math.min(100,Math.max(2,cat.sharePct))+'%"></div></div>'
+    +(cat.items&&cat.items.length?'<div class="sf-pfin-breakdown-items">'+cat.items.map(it=>'<span class="sf-pfin-breakdown-sub">'+esc(it.label)+' · <strong class="sf-num">'+money(it.amount)+'</strong> ('+esc(it.studentName)+')</span>').join('')+'</div>':'')
+    +'</div>').join('')
+   +'</div></section>')
+  :'';
+
+ const paymentInstructionsHtml=parentSchoolBankInfo
+  ?('<section class="sf-pfin-panel sf-pfin-bank-box" style="margin-top:18px">'
+   +'<div class="sf-pfin-card-head"><div><h3>Official School Payment Instructions</h3><p class="sf-meta-line">Transfer directly to your school account below, then submit your transfer proof for bursar confirmation.</p></div></div>'
+   +'<div class="sf-pfin-bank-grid">'
+   +(parentSchoolBankInfo.bankName?'<div><span>Bank Name</span><strong>'+esc(parentSchoolBankInfo.bankName)+'</strong></div>':'')
+   +(parentSchoolBankInfo.accountName?'<div><span>Account Name</span><strong>'+esc(parentSchoolBankInfo.accountName)+'</strong></div>':'')
+   +(parentSchoolBankInfo.accountNumber?'<div><span>Account Number</span><strong class="sf-mono">'+esc(parentSchoolBankInfo.accountNumber)+'</strong></div>':'')
+   +'</div>'
+   +(parentSchoolBankInfo.instructions?'<p class="sf-meta-line" style="margin:10px 0 0">'+esc(parentSchoolBankInfo.instructions)+'</p>':'')
+   +'</section>')
   :'';
 
  const activeFeeForProof=activeProofFeeId?fees.find(f=>f.id===activeProofFeeId):null;
@@ -1684,18 +1800,18 @@ function renderParentFeesSection(){
   ?('<div class="sf-fee-statement-grid">'+scopedFees.map(x=>{
    const stu=children.find(c=>c.id===x.student_id);
    const cls=childClassLabel(stu);
-   const due=Math.max(0,Number(x.amount_due||0));
-   const paid=Math.max(0,Number(x.amount_paid||0));
-   const bal=Math.max(0,due-paid);
+   const due=x.charged;
+   const paid=x.paid;
+   const bal=x.outstanding;
    const pct=due>0?Math.min(100,Math.round((paid/due)*100)):(paid>0?100:0);
-   const stKey=x.payment_status||(bal===0&&due>0?'paid':paid>0?'part_payment':'unpaid');
-   const stLabel=stKey==='paid'?'Paid in full':stKey==='part_payment'?'Part payment':'Unpaid';
+   const stKey=bal===0&&due>0?'paid':paid>0?'part_payment':'unpaid';
+   const stLabel=x.isOverdue?'Overdue':stKey==='paid'?'Paid in full':stKey==='part_payment'?'Part payment':'Balance due';
    const pendingForThis=scopedProofs.filter(p=>p.fee_record_id===x.id&&p.status==='pending').length;
    const firstName=String(stu?.full_name||'Student').split(' ')[0];
-   return '<article class="sf-fee-statement-card">'
+   return '<article class="sf-fee-statement-card'+(x.isOverdue?' is-overdue':'')+'">'
     +'<div class="sf-fee-stmt-head">'
-    +'<div class="sf-dash-child-top">'+renderStudentAvatarHtml(stu,'sm')+'<div><h4>'+esc(stu?.full_name||'Student')+'</h4><div class="sf-meta-line">'+(cls?'<span>'+esc(cls)+'</span><span aria-hidden="true">·</span>':'')+'<span>'+esc(x.academic_year||'Session')+' · '+esc(x.term||'Term')+'</span>'+(stu?.student_code?'<span aria-hidden="true">·</span><span class="sf-mono">'+esc(stu.student_code)+'</span>':'')+'</div></div></div>'
-    +'<span class="fee-status fee-'+esc(stKey)+'">'+esc(stLabel)+'</span>'
+    +'<div class="sf-dash-child-top">'+renderStudentAvatarHtml(stu,'sm')+'<div><h4>'+esc(stu?.full_name||'Student')+'</h4><div class="sf-meta-line">'+(cls?'<span>'+esc(cls)+'</span><span aria-hidden="true">·</span>':'')+'<span>'+esc(x.academic_year||'Session')+' · '+esc(x.term||'Term')+'</span>'+(x.dueDate?'<span aria-hidden="true">·</span><span>Due '+esc(x.dueDate)+'</span>':'')+'</div></div></div>'
+    +'<span class="fee-status fee-'+(x.isOverdue?'unpaid':esc(stKey))+'">'+esc(stLabel)+'</span>'
     +'</div>'
     +'<div class="sf-fee-stmt-figures">'
     +'<div><span>Total school fees</span><strong class="sf-num">'+money(due)+'</strong></div>'
@@ -1712,74 +1828,51 @@ function renderParentFeesSection(){
   }).join('')+'</div>')
   :'<div class="sf-empty-state"><strong>No fee bills recorded yet</strong><p class="muted">When your school posts term tuition or levy invoices for '+(focusedChild?esc(focusedChild.full_name):'your children')+', the breakdown and receipt options will appear here.</p></div>';
 
- const receiptsHistoryHtml=scopedPayments.length
-  ?('<div class="sub-section" style="margin-top:22px"><div class="sf-dash-section-head"><div><h3>Recorded payment history &amp; receipts'+(focusedChild?' — '+esc(focusedChild.full_name):'')+'</h3><p class="sf-meta-line">Every receipt is individually linked to the exact student and academic term.</p></div></div>'
-   +'<div class="tablewrap sf-responsive-table"><table><thead><tr><th>Student &amp; Class</th><th>Date</th><th>Method &amp; Reference</th><th class="sf-num">Amount</th><th>Status</th><th>Receipt</th></tr></thead><tbody>'
-   +scopedPayments.map(p=>{
-    const dt=p.paid_at?new Date(p.paid_at).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}):'—';
-    const reversed=Boolean(p.is_reversed);
-    const stu=children.find(c=>c.id===p.student_id);
-    const cls=childClassLabel(stu);
-    const rec=fees.find(f=>f.id===p.fee_record_id);
+ const receiptsHistoryHtml=dash.paymentHistory.length
+  ?('<div class="sub-section" style="margin-top:22px"><div class="sf-dash-section-head"><div><h3>Payment History &amp; Receipts'+(focusedChild?' — '+esc(focusedChild.full_name):'')+'</h3><p class="sf-meta-line">Deduplicated ledger showing confirmed payments, pending proofs, rejected submissions, and reversals transparently.</p></div></div>'
+   +'<div class="tablewrap sf-responsive-table"><table><thead><tr><th>Date</th><th>Student</th><th>Method &amp; Reference</th><th class="sf-num">Amount</th><th>Status</th><th>Receipt</th></tr></thead><tbody>'
+   +dash.paymentHistory.map(row=>{
+    const dt=row.date?new Date(row.date).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}):'—';
+    const toneClass=row.statusTone==='success'?'paid':row.statusTone==='warning'?'part_payment':'unpaid';
     return '<tr>'
-     +'<td data-label="Student"><strong>'+esc(stu?.full_name||'Student')+'</strong><br><small class="muted">'+(cls?esc(cls):'')+(stu?.student_code?(cls?' · ':'')+esc(stu.student_code):'')+(rec?' · '+esc(rec.term||''):'')+'</small></td>'
      +'<td data-label="Date" class="sf-num">'+esc(dt)+'</td>'
-     +'<td data-label="Method">'+esc(formatPaymentMethodLabel(p.payment_method))+(p.reference?'<br><small class="sf-mono muted">'+esc(p.reference)+'</small>':'')+'</td>'
-     +'<td data-label="Amount" class="sf-num"><strong>'+money(p.amount)+'</strong></td>'
-     +'<td data-label="Status"><span class="fee-status fee-'+(reversed?'unpaid':'paid')+'">'+(reversed?'Reversed':'Confirmed')+'</span></td>'
-     +'<td data-label="Receipt">'+(!reversed?'<div class="sf-row-actions"><button type="button" class="secondary btn-sm" data-parent-download-payment-pdf="'+esc(p.id)+'">Download PDF</button><button type="button" class="secondary btn-sm" data-parent-print-payment="'+esc(p.id)+'">Print</button></div>':'<span class="muted">Voided</span>')+'</td>'
+     +'<td data-label="Student"><strong>'+esc(row.studentName)+'</strong>'+(row.termLabel?'<br><small class="muted">'+esc(row.termLabel)+'</small>':'')+'</td>'
+     +'<td data-label="Method">'+esc(formatPaymentMethodLabel(row.method))+(row.reference&&row.reference!=='—'?'<br><small class="sf-mono muted">'+esc(row.reference)+'</small>':'')+(row.note&&!row.countsAsPaid?'<br><small class="muted">'+esc(row.note)+'</small>':'')+'</td>'
+     +'<td data-label="Amount" class="sf-num"><strong>'+money(row.amount)+'</strong></td>'
+     +'<td data-label="Status"><span class="fee-status fee-'+toneClass+'">'+esc(row.statusLabel)+'</span></td>'
+     +'<td data-label="Receipt">'+(row.canDownloadReceipt?'<div class="sf-row-actions"><button type="button" class="secondary btn-sm" data-parent-download-payment-pdf="'+esc(row.id)+'">Download PDF</button><button type="button" class="secondary btn-sm" data-parent-print-payment="'+esc(row.id)+'">Print</button></div>':'<span class="muted">—</span>')+'</td>'
      +'</tr>';
    }).join('')
    +'</tbody></table></div></div>')
-  :'';
-
- const proofsListHtml=scopedProofs.length
-  ?('<div class="sub-section" style="margin-top:22px"><div class="sf-dash-section-head"><div><h3>Submitted bank-transfer proofs'+(focusedChild?' — '+esc(focusedChild.full_name):'')+'</h3><p class="sf-meta-line">Track bursar verification status per child for transfers submitted from home.</p></div></div>'
-   +'<div class="tablewrap sf-responsive-table"><table><thead><tr><th>Student &amp; Class</th><th>Session / Term</th><th class="sf-num">Amount</th><th>Bank &amp; Reference</th><th>Status</th></tr></thead><tbody>'
-   +scopedProofs.map(p=>{
-    const stu=children.find(c=>c.id===p.student_id);
-    const cls=childClassLabel(stu);
-    return '<tr>'
-     +'<td data-label="Student"><strong>'+esc(stu?.full_name||'Student')+'</strong>'+(cls?'<br><small class="muted">'+esc(cls)+'</small>':'')+'</td>'
-     +'<td data-label="Term">'+esc(p.academic_year)+' · '+esc(p.term)+'</td>'
-     +'<td data-label="Amount" class="sf-num"><strong>'+money(p.amount_ngn)+'</strong></td>'
-     +'<td data-label="Bank &amp; Ref">'+esc(p.sender_bank)+' · <span class="sf-mono">'+esc(p.transfer_reference)+'</span><br><small class="muted">'+esc(p.sender_name)+' · '+esc(p.transfer_date)+'</small></td>'
-     +'<td data-label="Status"><span class="fee-status fee-'+(p.status==='approved'?'paid':p.status==='rejected'?'unpaid':'part_payment')+'">'+esc(p.status==='approved'?'Approved':p.status==='rejected'?'Rejected':'Pending review')+'</span>'+(p.review_note?'<br><small class="muted">'+esc(p.review_note)+'</small>':'')+'</td>'
-     +'</tr>';
-   }).join('')
-   +'</tbody></table></div></div>')
-  :'';
+  :'<div class="sf-empty-state" style="margin-top:20px"><strong>No payments recorded yet</strong><p class="muted">Confirmed school fee payments and official receipts will appear here as soon as they are verified.</p></div>';
 
  const heroHeading=focusedChild
-  ?('School fees — '+focusedChild.full_name)
-  :(children.length>1?'Combined family fee summary':'Transparent school fee summary');
+  ?('Financial Dashboard — '+focusedChild.full_name)
+  :(children.length>1?'Family Financial Dashboard':'Parent Financial Dashboard');
 
  el.innerHTML=''
   +'<div class="sf-fees-hero">'
   +'<figure class="sf-fees-hero-photo">'
   +'<img src="/assets/school/parent-child-fees-payment.jpg" alt="Happy African mother sitting with her smiling child in school uniform in a sunlit modern living room while paying school fees effortlessly on her smartphone" loading="eager" decoding="async" referrerpolicy="no-referrer">'
-  +'<figcaption><strong>School fees made simple and stress-free</strong><span>Zero parent portal fees · Clear per-child balances · Instant official receipts</span></figcaption>'
+  +'<figcaption><strong>School fees made clear and stress-free</strong><span>Verified school balances · Zero hidden charges · Instant official receipts</span></figcaption>'
   +'</figure>'
   +'<div class="sf-fees-hero-panel">'
   +'<div class="sf-fees-hero-top">'
-  +'<div><span class="sf-fees-eyebrow">'+(focusedChild?esc(childClassLabel(focusedChild)||'Student Statement'):children.length>1?'Family Billing · '+children.length+' Children':'School Fees &amp; Receipts')+'</span><h2>'+esc(heroHeading)+'</h2></div>'
+  +'<div><span class="sf-fees-eyebrow">'+(focusedChild?esc(childClassLabel(focusedChild)||'Student Statement'):children.length>1?'Family Billing · '+children.length+' Children':'School Fees &amp; Analytics')+'</span><h2>'+esc(heroHeading)+'</h2></div>'
   +'<span class="fee-status fee-'+esc(overallStatusTone)+'">'+esc(overallStatusLabel)+'</span>'
   +'</div>'
-  +'<div class="sf-fees-summary-grid">'
-  +'<div class="sf-fees-metric"><span>Total school fees</span><strong class="sf-num">'+money(feeDueTotal)+'</strong></div>'
-  +'<div class="sf-fees-metric is-paid"><span>Amount paid</span><strong class="sf-num">'+money(feePaidTotal)+'</strong></div>'
-  +'<div class="sf-fees-metric '+(feeBalTotal>0?'is-balance':'is-settled')+'"><span>Outstanding balance</span><strong class="sf-num">'+money(feeBalTotal)+'</strong></div>'
-  +'</div>'
-  +'<div class="sf-fee-progress-mini"><div class="sf-fee-progress-meta"><span>'+(focusedChild?esc(focusedChild.full_name)+'\'s settlement':'Overall term settlement')+'</span><strong class="sf-num">'+feePaidPct+'%</strong></div><div class="sf-fee-bar"><div class="sf-fee-bar-fill" style="width:'+feePaidPct+'%"></div></div></div>'
-  +'<p class="sf-fees-reassure">'+(feeBalTotal===0&&scopedFees.length?'All recorded school fee balances here are fully settled. You can download or print official receipts anytime below.':'Choose a specific child below to pay their fees, review the full payment breakdown before confirming, and receive a receipt tied directly to that child.')+(pendingProofCount>0?' You currently have <strong>'+pendingProofCount+' pending proof'+(pendingProofCount===1?'':'s')+'</strong> under review.':'')+'</p>'
+  +'<p class="sf-fees-reassure">'+(feeBalTotal===0&&scopedFees.length?'All recorded school fee balances here are fully settled. You can download or print official receipts anytime below.':'Track billed fees, confirmed payments, outstanding balances, term history, and verified official receipts in one transparent dashboard.')+(pendingProofCount>0?' You currently have <strong>'+pendingProofCount+' pending proof'+(pendingProofCount===1?'':'s')+'</strong> under bursar verification (not yet counted as paid).':'')+'</p>'
   +(heroActionHtml?'<div class="sf-fees-hero-actions">'+heroActionHtml+'</div>':'')
   +'</div>'
   +'</div>'
+  +kpiRowHtml
+  +analyticsSectionHtml
   +familyFeeBreakdownHtml
+  +breakdownSectionHtml
+  +paymentInstructionsHtml
   +proofFormHtml
-  +'<div class="sub-section" style="margin-top:20px"><div class="sf-dash-section-head"><div><h3>Fee statements by student'+(focusedChild?' — '+esc(focusedChild.full_name):'')+'</h3><p class="sf-meta-line">Review each child\'s billed fees, paid receipts, remaining balance, and print individual statements.</p></div></div>'+statementsHtml+'</div>'
-  +receiptsHistoryHtml
-  +proofsListHtml;
+  +'<div class="sub-section" style="margin-top:20px"><div class="sf-dash-section-head"><div><h3>Fee statements &amp; outstanding bills'+(focusedChild?' — '+esc(focusedChild.full_name):'')+'</h3><p class="sf-meta-line">Review each child\'s billed fees, due dates, remaining balance, and submit transfer proofs.</p></div></div>'+statementsHtml+'</div>'
+  +receiptsHistoryHtml;
 }
 function render(){
  const label=user?.user_metadata?.full_name||(user?.email?user.email.split('@')[0]:'Parent');
@@ -1834,6 +1927,21 @@ function render(){
   if(Number.isFinite(Number(r.percentage)))termGroups.get(key).scores.push(Number(r.percentage));
  }
  const termHistoryRows=[...termGroups.values()].sort((a,b)=>String(b.year).localeCompare(String(a.year))||String(a.term).localeCompare(String(b.term)));
+ const academicHistory=buildMultiTermAcademicHistory(scopedResults,parentGradingScale);
+ const academicHistoryTrendHtml=academicHistory.length
+  ?('<div class="sub-section" style="margin-top:16px"><h3>Multi-Term Performance Trend</h3>'+renderAcademicHistoryTrendHtml(academicHistory)+'</div>')
+  :'';
+ const scopedPublishedCards=filterBySelectedChild(parentReportCards).filter(rc=>rc.is_published);
+ const publishedRemarksHtml=scopedPublishedCards.length
+  ?('<div class="sub-section" style="margin-top:16px"><h3>Published Report Card Remarks</h3><div class="sf-rc-cards-list">'
+   +scopedPublishedCards.map(rc=>'<article class="sf-rc-remark-card">'
+    +'<div class="sf-rc-remark-head"><strong>'+esc(childName(rc.student_id))+'</strong><span class="sf-meta-line">'+esc(rc.term)+' · '+esc(rc.academic_year)+(rc.next_term_begins?' · Next term: '+esc(rc.next_term_begins):'')+'</span></div>'
+    +'<div class="sf-rc-remarks-grid">'
+    +'<div><span class="sf-rc-remark-label">Class Teacher\'s Comment</span><p>'+esc(rc.teacher_comment||'No comment recorded.')+'</p></div>'
+    +'<div><span class="sf-rc-remark-label">Principal\'s Comment</span><p>'+esc(rc.principal_comment||'No comment recorded.')+'</p></div>'
+    +'</div></article>').join('')
+   +'</div></div>')
+  :'';
  const termHistoryHtml=termHistoryRows.length
   ?('<div class="sub-section" style="margin-top:16px"><h3>Multi-term academic history &amp; printable report cards</h3><div class="tablewrap sf-responsive-table"><table><thead><tr><th>Student</th><th>Academic Year</th><th>Term</th><th class="sf-num">Subjects</th><th class="sf-num">Term Average</th><th>Grade</th><th>Report Card</th></tr></thead><tbody>'
    +termHistoryRows.map(g=>{
@@ -1850,7 +1958,7 @@ function render(){
   :'';
  $('results').innerHTML='<div class="section-bar"><div><h2>Academic results'+(selectedChildId!=='all'&&scopedChildren[0]?' — '+esc(scopedChildren[0].full_name):'')+'</h2><p class="muted">Subject scores, printable term report cards, multi-term history, and character remarks.</p></div></div>'
   +'<div class="sf-section-photo-strip"><div class="sf-section-photo-media"><img src="/assets/school/school-report-cards.jpg" alt="Teacher reviewing term report cards and graded notebooks beside a smiling student in uniform at a sunlit classroom desk" loading="lazy" decoding="async" referrerpolicy="no-referrer"></div><div class="sf-section-photo-copy"><strong>Clear Report Cards &amp; Term Progress</strong><p>Track subject grades, overall averages, teacher remarks, and print individual term report cards for each child.</p></div></div>'
-  +resultsStrip+resInsight+(scopedResults.length?'<div class="tablewrap sf-responsive-table"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Subject</th><th class="sf-num">Score</th><th>Grade</th><th>Remarks</th></tr></thead><tbody>'+scopedResults.map(x=>'<tr><td data-label="Student"><strong>'+esc(childName(x.student_id))+'</strong>'+(childClassLabel(x.student_id)?'<br><small class="muted">'+esc(childClassLabel(x.student_id))+'</small>':'')+'</td><td data-label="Term">'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td data-label="Subject"><strong>'+esc(x.subject)+'</strong></td><td data-label="Score" class="sf-num">'+esc(x.total_score)+' / '+esc(x.total_max)+' ('+esc(x.percentage)+'%)</td><td data-label="Grade"><strong>'+esc(x.grade||gradeForPercentage(x.percentage,parentGradingScale))+'</strong></td><td data-label="Remarks">'+esc(x.remarks||'—')+'</td></tr>').join('')+'</tbody></table></div>':'<div class="sf-empty-state"><strong>No results published yet</strong><p class="muted">Subject scores and term grades will appear here as soon as teachers publish them.</p></div>')+termHistoryHtml+affectiveHtml;
+  +resultsStrip+resInsight+(scopedResults.length?'<div class="tablewrap sf-responsive-table"><table><thead><tr><th>Student</th><th>Year / Term</th><th>Subject</th><th class="sf-num">CA / Exam</th><th class="sf-num">Total</th><th>Grade</th><th>Remarks</th></tr></thead><tbody>'+scopedResults.map(x=>'<tr><td data-label="Student"><strong>'+esc(childName(x.student_id))+'</strong>'+(childClassLabel(x.student_id)?'<br><small class="muted">'+esc(childClassLabel(x.student_id))+'</small>':'')+'</td><td data-label="Term">'+esc(x.academic_year)+' / '+esc(x.term)+'</td><td data-label="Subject"><strong>'+esc(x.subject)+'</strong></td><td data-label="CA / Exam" class="sf-num">'+esc(x.ca_score??0)+' / '+esc(x.exam_score??0)+'</td><td data-label="Total" class="sf-num">'+esc(x.total_score)+' / '+esc(x.total_max)+' ('+esc(x.percentage)+'%)</td><td data-label="Grade"><strong>'+esc(gradeForPercentage(x.percentage,parentGradingScale))+'</strong></td><td data-label="Remarks">'+esc(x.remarks||'—')+'</td></tr>').join('')+'</tbody></table></div>':'<div class="sf-empty-state"><strong>No results published yet</strong><p class="muted">Subject scores and term grades will appear here as soon as teachers publish them.</p></div>')+academicHistoryTrendHtml+publishedRemarksHtml+termHistoryHtml+affectiveHtml;
 
  const attPresent=scopedAttendance.filter(a=>a.status==='present').length;
  const attLate=scopedAttendance.filter(a=>a.status==='late').length;
@@ -1937,29 +2045,34 @@ $('results')?.addEventListener('click',async e=>{
  if(!stu)return;
  const rows=results.filter(r=>r.student_id===stuId&&String(r.academic_year||'Session')===year&&String(r.term||'Term')===term);
  const aff=affectiveRatings.find(a=>a.student_id===stuId&&String(a.academic_year||'Session')===year&&String(a.term||'Term')===term);
+ const pubCard=parentReportCards.find(rc=>rc.student_id===stuId&&String(rc.academic_year||'')===year&&String(rc.term||'')===term&&rc.is_published);
+ const mergedCard={
+  teacher_comment:pubCard?.teacher_comment||aff?.teacher_comment||'',
+  principal_comment:pubCard?.principal_comment||aff?.principal_comment||'',
+  conduct_rating:pubCard?.conduct_rating||'',
+  next_term_begins:pubCard?.next_term_begins||''
+ };
  const schoolName=parentSchools.find(s=>s.school_id===schoolId)?.school_name||'SchoolFlow School';
  const cls=childClassLabel(stu);
- const pcts=rows.map(r=>Number(r.percentage)).filter(Number.isFinite);
- const avg=pcts.length?(pcts.reduce((a,b)=>a+b,0)/pcts.length):NaN;
- const bodyHtml=`
-  <div style="font-family:system-ui,-apple-system,sans-serif;max-width:740px;margin:16px auto;padding:24px;border:1px solid #cbd5e1;border-radius:10px;color:#0f172a">
-   <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:12px;margin-bottom:16px">
-    <div><h1 style="margin:0;font-size:20px">${esc(schoolName)}</h1><p style="margin:4px 0 0;color:#475569;font-size:13px">Student Term Report Card</p></div>
-    <div style="text-align:right;font-size:12px;color:#475569"><strong>${esc(year)} · ${esc(term)}</strong><br>Overall Average: <strong>${Number.isFinite(avg)?avg.toFixed(1)+'% ('+esc(gradeForPercentage(avg,parentGradingScale))+')':'—'}</strong></div>
-   </div>
-   <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:16px;font-size:13px;background:#f8fafc;padding:12px;border-radius:8px;border:1px solid #e2e8f0">
-    <div><span style="color:#64748b">Student Name</span><br><strong>${esc(stu.full_name)}</strong></div>
-    <div><span style="color:#64748b">Class</span><br><strong>${esc(cls||'—')}</strong></div>
-    <div><span style="color:#64748b">Student ID</span><br><strong>${esc(stu.student_code||'—')}</strong></div>
-   </div>
-   <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:16px">
-    <thead><tr style="border-bottom:1px solid #cbd5e1;text-align:left"><th style="padding:8px 6px">Subject</th><th style="padding:8px 6px;text-align:right">Score</th><th style="padding:8px 6px;text-align:right">%</th><th style="padding:8px 6px;text-align:center">Grade</th><th style="padding:8px 6px">Remarks</th></tr></thead>
-    <tbody>${rows.map(r=>`<tr style="border-bottom:1px solid #f1f5f9"><td style="padding:7px 6px;font-weight:600">${esc(r.subject)}</td><td style="padding:7px 6px;text-align:right;font-variant-numeric:tabular-nums">${esc(r.total_score)} / ${esc(r.total_max)}</td><td style="padding:7px 6px;text-align:right;font-variant-numeric:tabular-nums">${esc(r.percentage)}%</td><td style="padding:7px 6px;text-align:center;font-weight:700">${esc(r.grade||gradeForPercentage(r.percentage,parentGradingScale))}</td><td style="padding:7px 6px">${esc(r.remarks||'—')}</td></tr>`).join('')}</tbody>
-   </table>
-   ${aff?`<div style="padding:12px;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;background:#f8fafc">${aff.teacher_comment?`<p style="margin:0 0 6px"><strong>Teacher's Remark:</strong> ${esc(aff.teacher_comment)}</p>`:''}${aff.principal_comment?`<p style="margin:0"><strong>Principal's Remark:</strong> ${esc(aff.principal_comment)}</p>`:''}</div>`:''}
-  </div>`;
- try{await printHtmlDocument({title:stu.full_name+' Report Card ('+year+' '+term+')',bodyHtml});}
- catch(err){message(err.message||'Could not open report card preview.','error')}
+ const fullHtml=buildPrintableReportCardHtml({
+  schoolName,
+  studentName:stu.full_name,
+  studentCode:stu.student_code||'',
+  className:cls||'',
+  academicYear:year,
+  term,
+  records:rows,
+  gradingScale:parentGradingScale,
+  reportCard:mergedCard,
+ });
+ try{
+  const iframe=document.createElement('iframe');
+  iframe.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden';
+  document.body.appendChild(iframe);
+  const doc=iframe.contentDocument||iframe.contentWindow?.document;
+  doc.open();doc.write(fullHtml);doc.close();
+  setTimeout(()=>{try{iframe.contentWindow?.focus();iframe.contentWindow?.print();}finally{setTimeout(()=>iframe.remove(),1500);}},250);
+ }catch(err){message(err.message||'Could not open report card preview.','error')}
 });
 $('fees')?.addEventListener('click',async e=>{
  const childFilterBtn=e.target.closest('[data-fees-select-child]');
@@ -2479,10 +2592,28 @@ const parentDailyPlannerController=mountDailyPlanner({
  getUserId:()=>user?.id||'',
  getAccessToken:getSessionAccessToken,
  getSelectedChildId:()=>selectedChildId==='all'?'':selectedChildId,
+ onOpenCalendar:()=>setParentTab('calendar'),
  onToast:(text,opts)=>showToast(text,opts)
 });
 
-db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(recoveryMode)return;if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else{closeParentAttendanceChannel();closeChatChannel();closeActiveMeetingRoom();parentReminderEngine.stop();parentNotificationCenter.stop();parentAnnouncementTicker.clear();if(typeof parentDailyPlannerController!=='undefined')parentDailyPlannerController.reset();resetMapsAvailabilityCache();user=null;parentMeetings=[];$('parentBookedNotifyBanner')?.classList.add('hidden');showApp(false);applyParentFeatureFlags().catch(()=>{})}});
+const parentCalendarController=mountSchoolCalendar({
+ containerEl:$('parentCalendarMount'),
+ portal:'parent',
+ getSchoolId:()=>schoolId||'',
+ getSchoolName:()=>parentSchools.find(s=>s.school_id===schoolId)?.school_name||'SchoolFlow',
+ getUserId:()=>user?.id||'',
+ getRole:()=>'parent',
+ getAccessToken:getSessionAccessToken,
+ onOpenDateInPlanner:(dateKey)=>{
+  setParentTab('planner');
+  if(typeof parentDailyPlannerController!=='undefined'&&typeof parentDailyPlannerController.setDate==='function'){
+   parentDailyPlannerController.setDate(dateKey);
+  }
+ },
+ onToast:(text,opts)=>showToast(text,opts)
+});
+
+db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(recoveryMode)return;if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else{closeParentAttendanceChannel();closeChatChannel();closeActiveMeetingRoom();parentReminderEngine.stop();parentNotificationCenter.stop();parentAnnouncementTicker.clear();if(typeof parentDailyPlannerController!=='undefined')parentDailyPlannerController.reset();if(typeof parentCalendarController!=='undefined')parentCalendarController.reset();resetMapsAvailabilityCache();user=null;parentMeetings=[];$('parentBookedNotifyBanner')?.classList.add('hidden');showApp(false);applyParentFeatureFlags().catch(()=>{})}});
 mountPwaInstallPrompt($('installParentPwaBtn'),{onInstalled:()=>message('SchoolFlow Parent App installed on your device.','success')});
 applyParentFeatureFlags().catch(()=>{});
 load().catch(e=>message(e.message||'Unable to load parent data. Database permissions may not be configured yet.','error'))

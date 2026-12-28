@@ -55,16 +55,59 @@ function formatClockTime(iso) {
   }
 }
 
+export const NOTIFICATION_CATEGORY_META = {
+  assignments: { label: "Assignments", defaultTab: "academics" },
+  exams: { label: "Examinations", defaultTab: "results" },
+  attendance: { label: "Attendance", defaultTab: "attendance" },
+  fees: { label: "School Fees", defaultTab: "fees" },
+  announcements: { label: "Announcements", defaultTab: "announcements" },
+  messages: { label: "Messages", defaultTab: "messages" },
+  timetable: { label: "Timetable", defaultTab: "academics" },
+  events: { label: "Calendar & Events", defaultTab: "calendar" },
+  meetings: { label: "Live Meetings", defaultTab: "meetings" },
+  general: { label: "School Notice", defaultTab: "" },
+};
+
+const EVENT_TYPE_TO_CATEGORY = {
+  meeting_started: "meetings",
+  assignment: "assignments",
+  exam_reminder: "exams",
+  attendance: "attendance",
+  fee_reminder: "fees",
+  announcement: "announcements",
+  message: "messages",
+  timetable_change: "timetable",
+  calendar_event: "events",
+};
+
+const DEFAULT_PREFS = {
+  assignments: true,
+  exams: true,
+  attendance: true,
+  fees: true,
+  announcements: true,
+  messages: true,
+  timetable: true,
+  events: true,
+  meetings: true,
+  in_app_alerts: true,
+};
+
 function normalizeNotification(row) {
   if (!row || typeof row !== "object") return null;
   const id = String(row.id || "").trim();
   if (!id) return null;
   const meta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
+  const eventType = String(row.event_type || "general");
+  const category = String(row.category || EVENT_TYPE_TO_CATEGORY[eventType] || "general");
   return {
     id,
     school_id: String(row.school_id || ""),
     recipient_user_id: String(row.recipient_user_id || ""),
-    event_type: String(row.event_type || "general"),
+    event_type: eventType,
+    category,
+    priority: String(row.priority || "normal"),
+    action_tab: String(row.action_tab || NOTIFICATION_CATEGORY_META[category]?.defaultTab || ""),
     entity_type: String(row.entity_type || ""),
     entity_id: String(row.entity_id || ""),
     title: String(row.title || "SchoolFlow Notification"),
@@ -217,6 +260,14 @@ export function createNotificationStateStore({ storage = null, storageKey = "" }
     return true;
   }
 
+  function markUnread(id) {
+    const item = byId.get(String(id || ""));
+    if (!item || !item.is_read) return false;
+    item.is_read = false;
+    item.read_at = null;
+    return true;
+  }
+
   function markAllRead() {
     let changed = false;
     const now = new Date().toISOString();
@@ -289,6 +340,7 @@ export function createNotificationStateStore({ storage = null, storageKey = "" }
     getById: (id) => byId.get(String(id || "")) || null,
     getUnreadCount,
     markRead,
+    markUnread,
     markAllRead,
     dismiss,
     shouldPopAlert,
@@ -408,6 +460,7 @@ export function mountNotificationCenter({
   onJoinMeeting = null,
   onMeetingsChanged = null,
   onNavigateToMeetings = null,
+  onNavigateTab = null,
 }) {
   let store = createNotificationStateStore();
   let channel = null;
@@ -424,6 +477,11 @@ export function mountNotificationCenter({
   const dismissedFloatingMeetingIds = new Set();
   const leftLiveMeetingIds = new Set();
   let activeRoomMeetingId = "";
+  let activeView = "all"; // 'all' | 'unread' | 'history' | 'preferences'
+  let activeCategory = "all";
+  let historyItems = [];
+  let preferences = { ...DEFAULT_PREFS };
+  let prefSaveMessage = "";
 
   function ensureBannerHost() {
     if (bannerHostEl) return bannerHostEl;
@@ -540,20 +598,40 @@ export function mountNotificationCenter({
 
   function renderDropdown() {
     if (!dropdownEl) return;
-    const items = store.getItems();
+    const activeItems = store.getItems();
     const unreadCount = store.getUnreadCount();
-    const extraHtml = typeof renderExtraItemsHtml === "function" ? String(renderExtraItemsHtml() || "") : "";
+    const extraHtml =
+      activeView === "all" && activeCategory === "all" && typeof renderExtraItemsHtml === "function"
+        ? String(renderExtraItemsHtml() || "")
+        : "";
 
-    // Build live invited meetings section for meetings currently live that aren't represented in items
+    const sourceItems =
+      activeView === "history"
+        ? historyItems.length
+          ? historyItems
+          : activeItems
+        : activeView === "unread"
+          ? activeItems.filter((it) => !it.is_read)
+          : activeItems;
+
+    const filteredItems =
+      activeCategory === "all"
+        ? sourceItems
+        : sourceItems.filter((it) => it.category === activeCategory);
+
+    // Build live invited meetings section when viewing All / Unread / Meetings
     const itemMeetingIds = new Set(
-      items
+      activeItems
         .filter((it) => it.event_type === "meeting_started")
         .map((it) => String(it.metadata?.meetingId || it.entity_id || ""))
         .filter(Boolean)
     );
-    const liveOnlyMeetings = [...knownMeetingsById.values()].filter(
-      (m) => m && m.status === "live" && !itemMeetingIds.has(m.id)
-    );
+    const showLiveMeetings =
+      (activeView === "all" || activeView === "unread") &&
+      (activeCategory === "all" || activeCategory === "meetings");
+    const liveOnlyMeetings = showLiveMeetings
+      ? [...knownMeetingsById.values()].filter((m) => m && m.status === "live" && !itemMeetingIds.has(m.id))
+      : [];
 
     const liveMeetingsHtml = liveOnlyMeetings.length
       ? liveOnlyMeetings
@@ -579,8 +657,46 @@ export function mountNotificationCenter({
           .join("")
       : "";
 
-    const itemsHtml = items.length
-      ? items
+    const renderPreferencesBody = () => {
+      const prefEntries = [
+        ["assignments", "Assignments & homework", "New tasks, due dates, and submission updates"],
+        ["exams", "Examination reminders", "Exam schedules, grade releases, and report cards"],
+        ["attendance", "Attendance notifications", "Absence and punctuality updates"],
+        ["fees", "Fee payment reminders", "Tuition statements, deadlines, and payment confirmations"],
+        ["announcements", "School announcements", "Official notices and urgent broadcasts"],
+        ["messages", "New messages", "Direct school and teacher messages"],
+        ["timetable", "Timetable changes", "Class period schedule additions or adjustments"],
+        ["events", "Calendar & important events", "Holidays, PTA meetings, sports, excursions, term dates"],
+        ["meetings", "Live meetings", "Instant alerts when invited meetings start"],
+        ["in_app_alerts", "In-app alert banners", "Show live floating banners inside your portal"],
+      ];
+      return `
+        <div class="sf-notif-prefs-wrap">
+          <p class="sf-notif-prefs-intro">Choose which SchoolFlow updates appear in your Notifications Centre. Preferences are saved per account.</p>
+          <div class="sf-notif-prefs-list">
+            ${prefEntries
+              .map(([key, label, sub]) => {
+                if (portal === "student" && key === "fees") return "";
+                const checked = preferences[key] !== false;
+                return `
+                  <label class="sf-notif-pref-row">
+                    <span>
+                      <strong>${escapeHtml(label)}</strong>
+                      <small>${escapeHtml(sub)}</small>
+                    </span>
+                    <input type="checkbox" data-notif-pref-key="${escapeHtml(key)}" ${checked ? "checked" : ""}>
+                  </label>
+                `;
+              })
+              .join("")}
+          </div>
+          ${prefSaveMessage ? `<div class="sf-notif-pref-status">${escapeHtml(prefSaveMessage)}</div>` : ""}
+        </div>
+      `;
+    };
+
+    const itemsHtml = filteredItems.length
+      ? filteredItems
           .map((item) => {
             const isMeeting = item.event_type === "meeting_started";
             const meta = item.metadata || {};
@@ -595,6 +711,7 @@ export function mountNotificationCenter({
                   (knownMeeting?.has_joined && !knownMeeting?.is_in_room) ||
                   leftLiveMeetingIds.has(meetingId)
               );
+            const catMeta = NOTIFICATION_CATEGORY_META[item.category] || NOTIFICATION_CATEGORY_META.general;
             const hostName = meta.hostName ? `Organizer: ${meta.hostName}` : "";
             const callLabel =
               isMeeting && meta.callMode
@@ -610,8 +727,10 @@ export function mountNotificationCenter({
                 : `<span class="sf-notif-ended-tag">${knownStatus === "cancelled" ? "CANCELLED" : "ENDED"}</span>`
               : "";
 
+            const targetTab = item.action_tab || catMeta.defaultTab || "";
+
             return `
-              <article class="sf-notif-item${item.is_read ? "" : " is-unread"}" data-notif-id="${escapeHtml(item.id)}">
+              <article class="sf-notif-item${item.is_read ? "" : " is-unread"}${item.dismissed_at ? " is-archived" : ""}" data-notif-id="${escapeHtml(item.id)}">
                 <div class="sf-notif-item-head">
                   <div class="sf-notif-item-title-wrap">
                     ${item.is_read ? "" : '<span class="sf-notif-unread-dot" aria-hidden="true"></span>'}
@@ -620,28 +739,38 @@ export function mountNotificationCenter({
                   </div>
                   <span class="sf-notif-time">${escapeHtml(timeText)}</span>
                 </div>
+                <div class="sf-notif-item-meta">${escapeHtml(
+                  [
+                    catMeta.label,
+                    hostName,
+                    callLabel ? `${callLabel} call` : "",
+                    meta.className || "",
+                    item.dismissed_at ? "Archived" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                )}</div>
                 ${item.body ? `<p class="sf-notif-item-body">${escapeHtml(item.body)}</p>` : ""}
-                ${
-                  hostName || callLabel || meta.className
-                    ? `<div class="sf-notif-item-meta">${escapeHtml(
-                        [hostName, callLabel ? `${callLabel} call` : "", meta.className || ""]
-                          .filter(Boolean)
-                          .join(" · ")
-                      )}</div>`
-                    : ""
-                }
                 <div class="sf-notif-item-actions">
                   ${
                     isStillLive
                       ? `<button type="button" class="sf-notif-btn-primary" data-notif-join="${escapeHtml(item.id)}" data-notif-join-meeting="${escapeHtml(meetingId)}">${canRejoin ? "Rejoin Meeting" : "Join Meeting"}</button>`
+                      : targetTab && typeof onNavigateTab === "function"
+                        ? `<button type="button" class="sf-notif-btn-primary" data-notif-open-tab="${escapeHtml(targetTab)}" data-notif-open-id="${escapeHtml(item.id)}">Open</button>`
+                        : ""
+                  }
+                  ${
+                    !item.dismissed_at
+                      ? !item.is_read
+                        ? `<button type="button" class="sf-notif-btn-ghost" data-notif-read="${escapeHtml(item.id)}">Mark read</button>`
+                        : `<button type="button" class="sf-notif-btn-ghost" data-notif-unread="${escapeHtml(item.id)}">Mark unread</button>`
                       : ""
                   }
                   ${
-                    !item.is_read
-                      ? `<button type="button" class="sf-notif-btn-ghost" data-notif-read="${escapeHtml(item.id)}">Mark read</button>`
+                    !item.dismissed_at
+                      ? `<button type="button" class="sf-notif-btn-ghost" data-notif-dismiss="${escapeHtml(item.id)}">Dismiss</button>`
                       : ""
                   }
-                  <button type="button" class="sf-notif-btn-ghost" data-notif-dismiss="${escapeHtml(item.id)}">Dismiss</button>
                 </div>
               </article>
             `;
@@ -649,20 +778,33 @@ export function mountNotificationCenter({
           .join("")
       : !liveMeetingsHtml
         ? `<div class="sf-notif-empty">
-             <strong>You're all caught up</strong>
-             <span>Live meetings and school alerts will appear here immediately.</span>
+             <strong>${activeView === "unread" ? "No unread notifications" : activeView === "history" ? "No notification history yet" : "You're all caught up"}</strong>
+             <span>Assignments, exams, attendance, fees, announcements, timetable changes, calendar events, and live meetings appear here.</span>
            </div>`
         : "";
+
+    const categoryOptions = [
+      ["all", "All categories"],
+      ["assignments", "Assignments"],
+      ["exams", "Examinations"],
+      ["attendance", "Attendance"],
+      ...(portal === "student" ? [] : [["fees", "School Fees"]]),
+      ["announcements", "Announcements"],
+      ["messages", "Messages"],
+      ["timetable", "Timetable"],
+      ["events", "Calendar & Events"],
+      ["meetings", "Live Meetings"],
+    ];
 
     dropdownEl.innerHTML = `
       <div class="sf-notif-header">
         <div class="sf-notif-header-title">
           <strong>Notifications</strong>
-          ${unreadCount > 0 ? `<span class="sf-notif-count-pill">${unreadCount} unread</span>` : ""}
+          ${unreadCount > 0 ? `<span class="sf-notif-count-meta tabular">${unreadCount} unread</span>` : ""}
         </div>
         <div class="sf-notif-header-actions">
           ${
-            unreadCount > 0
+            unreadCount > 0 && activeView !== "preferences"
               ? `<button type="button" class="sf-notif-link-btn" data-notif-mark-all="1">Mark all read</button>`
               : ""
           }
@@ -673,8 +815,31 @@ export function mountNotificationCenter({
           }
         </div>
       </div>
+      <div class="sf-notif-tabs" role="tablist" aria-label="Notification views">
+        <button type="button" role="tab" aria-selected="${activeView === "all"}" class="sf-notif-tab${activeView === "all" ? " is-active" : ""}" data-notif-view="all">All</button>
+        <button type="button" role="tab" aria-selected="${activeView === "unread"}" class="sf-notif-tab${activeView === "unread" ? " is-active" : ""}" data-notif-view="unread">Unread${unreadCount > 0 ? ` (${unreadCount})` : ""}</button>
+        <button type="button" role="tab" aria-selected="${activeView === "history"}" class="sf-notif-tab${activeView === "history" ? " is-active" : ""}" data-notif-view="history">History</button>
+        <button type="button" role="tab" aria-selected="${activeView === "preferences"}" class="sf-notif-tab${activeView === "preferences" ? " is-active" : ""}" data-notif-view="preferences">Preferences</button>
+      </div>
+      ${
+        activeView !== "preferences"
+          ? `<div class="sf-notif-filter-bar">
+               <label for="sfNotifCatSelect_${escapeHtml(portal)}" class="sr-only">Filter notifications by category</label>
+               <select id="sfNotifCatSelect_${escapeHtml(portal)}" class="sf-notif-cat-select" data-notif-cat-select="1">
+                 ${categoryOptions
+                   .map(
+                     ([val, lbl]) =>
+                       `<option value="${escapeHtml(val)}"${activeCategory === val ? " selected" : ""}>${escapeHtml(lbl)}</option>`
+                   )
+                   .join("")}
+               </select>
+             </div>`
+          : ""
+      }
       ${extraHtml ? `<div class="sf-notif-extra">${extraHtml}</div>` : ""}
-      <div class="sf-notif-list">${liveMeetingsHtml}${itemsHtml}</div>
+      <div class="sf-notif-list">
+        ${activeView === "preferences" ? renderPreferencesBody() : `${liveMeetingsHtml}${itemsHtml}`}
+      </div>
     `;
   }
 
@@ -705,6 +870,28 @@ export function mountNotificationCenter({
     activeBannerIds.delete(notificationId);
     renderAll();
     await postNotificationAction({ action: "mark_read", notificationId });
+  }
+
+  async function handleMarkUnread(notificationId) {
+    if (!notificationId) return;
+    store.markUnread(notificationId);
+    renderAll();
+    await postNotificationAction({ action: "mark_unread", notificationId });
+  }
+
+  async function handleSavePreference(key, enabled) {
+    if (!key || !Object.prototype.hasOwnProperty.call(DEFAULT_PREFS, key)) return;
+    preferences = { ...preferences, [key]: Boolean(enabled) };
+    prefSaveMessage = "Saving…";
+    if (isOpen) renderDropdown();
+    const res = await postNotificationAction({ action: "save_preferences", preferences });
+    if (res?.ok && res.preferences) {
+      preferences = { ...DEFAULT_PREFS, ...res.preferences };
+      prefSaveMessage = "Preferences saved";
+    } else {
+      prefSaveMessage = "Saved on this device";
+    }
+    if (isOpen) renderDropdown();
   }
 
   async function handleMarkAllRead() {
@@ -796,8 +983,9 @@ export function mountNotificationCenter({
       try {
         const headers = await buildAuthHeaders();
         if (!headers) return;
+        const querySuffix = activeView === "history" ? "&includeHistory=1" : "";
         const [notifRes, meetingsRes] = await Promise.all([
-          fetch("/api/notifications?limit=40", { method: "GET", headers }),
+          fetch(`/api/notifications?limit=40${querySuffix}`, { method: "GET", headers }),
           fetch("/api/meetings", { method: "GET", headers }).catch(() => null),
         ]);
 
@@ -811,6 +999,12 @@ export function mountNotificationCenter({
         const data = notifRes.ok ? await notifRes.json().catch(() => ({})) : {};
         if (notifRes.ok) {
           const rows = Array.isArray(data.notifications) ? data.notifications : [];
+          if (Array.isArray(data.history)) {
+            historyItems = data.history.map(normalizeNotification).filter(Boolean);
+          }
+          if (data.preferences && typeof data.preferences === "object") {
+            preferences = { ...DEFAULT_PREFS, ...data.preferences };
+          }
           const { newlyDiscovered } = store.setItems(rows);
 
           const candidates = initial ? store.getItems() : newlyDiscovered;
@@ -992,6 +1186,29 @@ export function mountNotificationCenter({
   }
 
   function onDropdownClick(event) {
+    const viewBtn = event.target.closest("[data-notif-view]");
+    if (viewBtn) {
+      event.preventDefault();
+      activeView = viewBtn.dataset.notifView || "all";
+      prefSaveMessage = "";
+      renderDropdown();
+      if (activeView === "history") {
+        syncNow().catch(() => {});
+      }
+      return;
+    }
+    const openTabBtn = event.target.closest("[data-notif-open-tab]");
+    if (openTabBtn) {
+      event.preventDefault();
+      const targetTab = openTabBtn.dataset.notifOpenTab || "";
+      const notifId = openTabBtn.dataset.notifOpenId || "";
+      if (notifId) handleMarkRead(notifId).catch(() => {});
+      closeDropdown();
+      if (targetTab && typeof onNavigateTab === "function") {
+        onNavigateTab(targetTab);
+      }
+      return;
+    }
     const joinBtn = event.target.closest("[data-notif-join], [data-notif-join-meeting]");
     if (joinBtn) {
       event.preventDefault();
@@ -1005,6 +1222,12 @@ export function mountNotificationCenter({
     if (readBtn) {
       event.preventDefault();
       handleMarkRead(readBtn.dataset.notifRead).catch(() => {});
+      return;
+    }
+    const unreadBtn = event.target.closest("[data-notif-unread]");
+    if (unreadBtn) {
+      event.preventDefault();
+      handleMarkUnread(unreadBtn.dataset.notifUnread).catch(() => {});
       return;
     }
     const dismissBtn = event.target.closest("[data-notif-dismiss]");
@@ -1029,6 +1252,19 @@ export function mountNotificationCenter({
       event.preventDefault();
       closeDropdown();
       onExtraItemAction?.(extraBtn.dataset.notifExtraAction);
+    }
+  }
+
+  function onDropdownChange(event) {
+    const catSelect = event.target.closest("[data-notif-cat-select]");
+    if (catSelect) {
+      activeCategory = catSelect.value || "all";
+      renderDropdown();
+      return;
+    }
+    const prefToggle = event.target.closest("[data-notif-pref-key]");
+    if (prefToggle) {
+      handleSavePreference(prefToggle.dataset.notifPrefKey, prefToggle.checked).catch(() => {});
     }
   }
 
@@ -1069,6 +1305,7 @@ export function mountNotificationCenter({
 
   bellBtnEl?.addEventListener("click", onBellClick);
   dropdownEl?.addEventListener("click", onDropdownClick);
+  dropdownEl?.addEventListener("change", onDropdownChange);
   if (typeof document !== "undefined") {
     document.addEventListener("click", onDocumentClick);
     document.addEventListener("keydown", onDocumentKeyDown);

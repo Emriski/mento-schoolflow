@@ -12,6 +12,7 @@ import {
 } from "./auth.js";
 import { readJsonBody, sendJson } from "./gemini.js";
 import { enforceRateLimit, getClientIp } from "./rate-limit.js";
+import { dispatchSchoolNotifications } from "./notifications.js";
 import {
   DEFAULT_GRADE_WEIGHTING,
   validateGradeWeighting,
@@ -957,6 +958,21 @@ export async function handleAcademicsBoardRequest(req, res) {
       if (dbRes.ok) {
         const rows = await dbRes.json().catch(() => []);
         if (Array.isArray(rows) && rows[0]) {
+          dispatchSchoolNotifications({
+            req,
+            schoolId: actor.schoolId,
+            actorUserId: auth.userId,
+            eventType: "timetable_change",
+            entityType: "class_timetable",
+            entityId: rows[0].id || id,
+            title: isUpdate ? `Timetable updated: ${subject}` : `New class period: ${subject}`,
+            body: `${dayOfWeek} · ${startTime}–${endTime}${room ? ` · Room ${room}` : ""}`,
+            priority: "normal",
+            actionTab: "academics",
+            audience: "class",
+            classId,
+            metadata: { dayOfWeek, startTime, endTime, subject },
+          }).catch(() => {});
           return sendJson(res, isUpdate ? 200 : 201, { item: rows[0], storage: "supabase" });
         }
       }
@@ -1059,6 +1075,23 @@ export async function handleAcademicsBoardRequest(req, res) {
       if (dbRes.ok) {
         const rows = await dbRes.json().catch(() => []);
         if (Array.isArray(rows) && rows[0]) {
+          if (!isUpdate) {
+            dispatchSchoolNotifications({
+              req,
+              schoolId: actor.schoolId,
+              actorUserId: auth.userId,
+              eventType: "assignment",
+              entityType: "class_homework",
+              entityId: rows[0].id || id,
+              title: `New assignment: ${subject} — ${title}`,
+              body: `Due ${dueDate}${instructions ? ` · ${instructions.slice(0, 140)}` : ""}`,
+              priority: "normal",
+              actionTab: "academics",
+              audience: "class",
+              classId,
+              metadata: { subject, dueDate },
+            }).catch(() => {});
+          }
           return sendJson(res, isUpdate ? 200 : 201, { item: rows[0], storage: "supabase" });
         }
       } else {

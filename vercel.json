@@ -21,6 +21,8 @@
     { "source": "/api/notifications", "destination": "/api/roadmap?route=notifications" },
     { "source": "/api/radio", "destination": "/api/roadmap?route=radio" },
     { "source": "/api/daily-planner", "destination": "/api/roadmap?route=daily-planner" },
+    { "source": "/api/calendar", "destination": "/api/roadmap?route=calendar" },
+    { "source": "/api/report-cards", "destination": "/api/roadmap?route=report-cards" },
     { "source": "/api/ai/academic", "destination": "/api/roadmap?route=ai-academic" }
   ],
   "headers": [

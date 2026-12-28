@@ -14,6 +14,7 @@ import {
 } from "./auth.js";
 import { sendJson } from "./gemini.js";
 import { getFallbackInvitationsForUser, getFallbackMeetingsForSchool } from "./meetings.js";
+import { getPublishedReportCardsForStudentServer } from "./report-cards.js";
 
 function buildHeaders(req, { useServiceRole = false } = {}) {
   const { url, anonKey } = getSupabaseServerConfig(req);
@@ -127,6 +128,8 @@ export async function handleStudentDashboardRequest(req, res) {
     meetingsOut,
     guardiansOut,
     meetingInvitesOut,
+    gradingScaleOut,
+    publishedReportCards,
   ] = await Promise.all([
     safeSelect(
       `${url}/rest/v1/schools?select=id,name,logo_url,motto,phone,email,address&id=eq.${encodeURIComponent(
@@ -165,7 +168,7 @@ export async function handleStudentDashboardRequest(req, res) {
       headers
     ),
     safeSelect(
-      `${url}/rest/v1/student_results?select=id,student_id,class_id,subject,academic_year,term,ca_score,exam_score,total_score,total_max,percentage,grade,remark,created_at&${schoolFilter}&${studentFilter}&order=created_at.desc&limit=120`,
+      `${url}/rest/v1/student_results?select=id,student_id,class_id,subject,academic_year,term,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remark,remarks,created_at&${schoolFilter}&${studentFilter}&order=created_at.desc&limit=120`,
       headers
     ),
     safeSelect(
@@ -190,6 +193,11 @@ export async function handleStudentDashboardRequest(req, res) {
       )}&status=eq.active&limit=100`,
       headers
     ),
+    safeSelect(
+      `${url}/rest/v1/school_grading_scales?select=scale_name,bands_json,updated_at&${schoolFilter}&limit=1`,
+      headers
+    ),
+    getPublishedReportCardsForStudentServer(req, auth.schoolId, auth.studentId),
   ]);
 
   const schoolRow = schoolOut.rows[0] || null;
@@ -300,6 +308,8 @@ export async function handleStudentDashboardRequest(req, res) {
     homework: homeworkOut.rows,
     homeworkSubmissions: submissionsOut.rows,
     results: resultsOut.rows,
+    gradingScale: gradingScaleOut?.rows?.[0] || null,
+    reportCards: Array.isArray(publishedReportCards) ? publishedReportCards : [],
     attendance: attendanceOut.rows,
     announcements,
     meetings,

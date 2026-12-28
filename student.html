@@ -107,6 +107,10 @@
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
             <span>Home Dashboard</span>
           </button>
+          <button type="button" class="nav-btn" data-student-tab="planner">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="M8 14h.01"/><path d="M12 14h4"/><path d="M8 18h.01"/><path d="M12 18h4"/></svg>
+            <span>Daily Planner</span>
+          </button>
           <button type="button" class="nav-btn" data-student-tab="timetable">
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
             <span>Timetable</span>
@@ -150,6 +154,9 @@
 
       <div class="sf-student-stage">
         <section id="student-tab-home" class="sf-student-panel" aria-label="Student Home Dashboard"></section>
+        <section id="student-tab-planner" class="sf-student-panel hidden" aria-label="Student Daily Planner">
+          <div id="studentDailyPlannerMount"></div>
+        </section>
         <section id="student-tab-timetable" class="sf-student-panel hidden" aria-label="Class Timetable"></section>
         <section id="student-tab-assignments" class="sf-student-panel hidden" aria-label="Assignments and Homework"></section>
         <section id="student-tab-results" class="sf-student-panel hidden" aria-label="Published Results"></section>

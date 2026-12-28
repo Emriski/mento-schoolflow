@@ -40,6 +40,7 @@ import { handleLearnRequest } from "./api/_lib/learn.js";
 import { handleStudentDashboardRequest } from "./api/_lib/student-dashboard.js";
 import { handleNotificationsRequest } from "./api/_lib/notifications.js";
 import { handleRadioRequest } from "./api/_lib/radio.js";
+import { handleDailyPlannerRequest } from "./api/_lib/daily-planner.js";
 import { blockReadOnlyPreviewMutation } from "./api/_lib/preview-guard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -141,7 +142,8 @@ async function handleRequest(req, res) {
       reqUrl.pathname === "/api/learn" ||
       reqUrl.pathname === "/api/student/dashboard" ||
       reqUrl.pathname === "/api/notifications" ||
-      reqUrl.pathname === "/api/radio";
+      reqUrl.pathname === "/api/radio" ||
+      reqUrl.pathname === "/api/daily-planner";
     if (blockReadOnlyPreviewMutation(req, res, { allowReadMethods })) {
       return;
     }
@@ -225,6 +227,9 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/radio") {
       return await handleRadioRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/daily-planner") {
+      return await handleDailyPlannerRequest(req, res);
     }
     return sendJson(res, 404, { error: "API route not found." });
   }

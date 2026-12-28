@@ -74,6 +74,20 @@ import {
   initThemeToggle,
 } from "../src/theme-toggle.js";
 import {
+  getDefaultCategoriesForRole,
+  getDefaultPresetsForRole,
+  sanitizeCategoryList,
+  sanitizePresetList,
+  validatePlannerBlockInput,
+  detectScheduleOverlaps,
+  isAnnouncementVisibleToPortal,
+  filterStudentOverlayData,
+} from "../src/daily-planner-utils.js";
+import {
+  handleDailyPlannerRequest,
+  __resetFallbackDailyPlannerForTests,
+} from "../api/_lib/daily-planner.js";
+import {
   sanitizeStudentPhotoUrl,
   getStudentInitials,
   scopeRecordsToChild,
@@ -9621,6 +9635,461 @@ test("71. Dark mode theme toggle: persistence, system fallback, ARIA accessibili
   assert.ok(schoolflowCss.includes(':root.dark') && schoolflowCss.includes('.sf-theme-toggle'));
   assert.ok(landingCss.includes(':root.dark') && landingCss.includes('.sf-theme-toggle'));
 });
+
+// ---------------------------------------------------------------------------
+// 72. Daily Planner: Role-based defaults, presets, validation, overlap & strict student scoping
+// ---------------------------------------------------------------------------
+test("Daily Planner utilities: role defaults, automatic presets, validation, overlaps, and strict student scoping", () => {
+  // 1) Role-based default categories and automatic meal/break presets for Student, Staff, and Parent
+  const studentCats = getDefaultCategoriesForRole("student", "student");
+  const staffCats = getDefaultCategoriesForRole("staff", "teacher");
+  const parentCats = getDefaultCategoriesForRole("parent", "parent");
+  assert.ok(studentCats.some((c) => c.key === "study"));
+  assert.ok(studentCats.some((c) => c.key === "assignment"));
+  assert.ok(!studentCats.some((c) => c.key === "staff_ops"), "Students must never get staff-only categories");
+  assert.ok(staffCats.some((c) => c.key === "staff_ops"));
+  assert.ok(parentCats.some((c) => c.key === "family"));
+
+  for (const [portal, role] of [["student", "student"], ["staff", "teacher"], ["staff", "admin"], ["parent", "parent"]]) {
+    const presets = getDefaultPresetsForRole(portal, role);
+    const keys = presets.map((p) => p.key);
+    assert.ok(keys.includes("breakfast"), `${portal}/${role} must include breakfast preset`);
+    assert.ok(keys.includes("lunch"), `${portal}/${role} must include lunch preset`);
+    assert.ok(keys.includes("dinner"), `${portal}/${role} must include dinner preset`);
+    assert.ok(keys.some((k) => k.includes("break")), `${portal}/${role} must include break preset`);
+    assert.ok(keys.includes("evening_review"), `${portal}/${role} must include evening review preset`);
+  }
+
+  // 2) Sanitization prevents malicious color strings and invalid time windows
+  const cleanedCats = sanitizeCategoryList(
+    [{ key: "custom_1", label: "Revision", color: "javascript:alert(1)" }, { key: "valid_2", label: "Math", color: "#0f766e" }],
+    "student"
+  );
+  assert.equal(cleanedCats[0].color.startsWith("#"), true);
+  assert.equal(cleanedCats[1].color, "#0f766e");
+
+  const cleanedPresets = sanitizePresetList(
+    [
+      { key: "bad_time", title: "Broken", start_time: "14:00", end_time: "13:00", category_key: "meals", color_hex: "#b45309" },
+      { key: "lunch", title: "Family Lunch", start_time: "12:30", end_time: "13:15", category_key: "meals", color_hex: "#b45309" },
+    ],
+    "parent"
+  );
+  assert.equal(cleanedPresets.length, 1);
+  assert.equal(cleanedPresets[0].title, "Family Lunch");
+
+  // 3) Block validation (timed block vs unscheduled task) & overlap detection
+  const invalidEnd = validatePlannerBlockInput({
+    plan_date: "2026-12-28",
+    title: "Study Algebra",
+    start_time: "15:00",
+    end_time: "14:30",
+  });
+  assert.equal(invalidEnd.ok, false);
+
+  const validTask = validatePlannerBlockInput({
+    plan_date: "2026-12-28",
+    title: "Pack geometry set",
+    start_time: null,
+    end_time: null,
+  });
+  assert.equal(validTask.ok, true);
+  assert.equal(validTask.value.start_time, null);
+
+  const overlaps = detectScheduleOverlaps([
+    { id: "a", start_time: "09:00", end_time: "10:00" },
+    { id: "b", start_time: "09:30", end_time: "10:30" },
+    { id: "c", start_time: "11:00", end_time: "12:00" },
+  ]);
+  assert.equal(overlaps.has("a"), true);
+  assert.equal(overlaps.has("b"), true);
+  assert.equal(overlaps.has("c"), false);
+
+  // 4) Strict announcement & student overlay scoping (ZERO staff-only leakage)
+  assert.equal(isAnnouncementVisibleToPortal({ audience: "all", active: true }, "student"), true);
+  assert.equal(isAnnouncementVisibleToPortal({ audience: "students", active: true }, "student"), true);
+  assert.equal(isAnnouncementVisibleToPortal({ audience: "staff", active: true }, "student"), false);
+  assert.equal(isAnnouncementVisibleToPortal({ audience: "teachers", active: true }, "student"), false);
+  assert.equal(isAnnouncementVisibleToPortal({ audience: "parents", active: true }, "student"), false);
+
+  const overlay = filterStudentOverlayData({
+    schoolId: "sch-1",
+    classId: "cls-jss2",
+    studentId: "stu-1",
+    userId: "user-stu-1",
+    dateKey: "2026-12-28", // Monday (ISO weekday 1)
+    timetables: [
+      { id: "tt-1", school_id: "sch-1", class_id: "cls-jss2", day_of_week: 1, start_time: "08:00", end_time: "09:00", subject: "Mathematics", teacher_name: "Mr. Ade" },
+      { id: "tt-other-class", school_id: "sch-1", class_id: "cls-ss3", day_of_week: 1, start_time: "08:00", end_time: "09:00", subject: "Physics", teacher_name: "Dr. Bello" },
+      { id: "tt-other-school", school_id: "sch-2", class_id: "cls-jss2", day_of_week: 1, start_time: "09:00", end_time: "10:00", subject: "Secret School Class" },
+    ],
+    homework: [
+      { id: "hw-1", school_id: "sch-1", class_id: "cls-jss2", subject: "Mathematics", title: "Fractions Worksheet", due_date: "2026-12-28" },
+      { id: "hw-2", school_id: "sch-1", class_id: "cls-jss2", subject: "Science", title: "Mid-Term Quiz on Cells", due_date: "2026-12-29" },
+      { id: "hw-other", school_id: "sch-1", class_id: "cls-ss3", subject: "Chemistry", title: "Other Class Homework", due_date: "2026-12-28" },
+    ],
+    submissions: [{ id: "sub-1", school_id: "sch-1", homework_id: "hw-1", student_id: "stu-1", status: "submitted" }],
+    announcements: [
+      { id: "ann-all", school_id: "sch-1", title: "Assembly at 8 AM", audience: "all", active: true },
+      { id: "ann-stu", school_id: "sch-1", title: "Science Fair Registration", audience: "students", active: true },
+      { id: "ann-staff", school_id: "sch-1", title: "Confidential Staff Salary Review", audience: "staff", active: true },
+      { id: "ann-teachers", school_id: "sch-1", title: "Teacher Grading Calibration", audience: "teachers", active: true },
+      { id: "ann-parents", school_id: "sch-1", title: "PTA Fee Notice", audience: "parents", active: true },
+      { id: "ann-other-sch", school_id: "sch-2", title: "Other School Notice", audience: "all", active: true },
+    ],
+    meetings: [
+      { id: "mtg-staff", school_id: "sch-1", title: "Staff Disciplinary Review", audience_type: "staff_only", status: "scheduled", scheduled_for: "2026-12-28T10:00:00Z" },
+      { id: "mtg-class", school_id: "sch-1", title: "JSS2 Live Revision Session", audience_type: "class_parents", class_id: "cls-jss2", status: "scheduled", scheduled_for: "2026-12-28T11:00:00Z" },
+      { id: "mtg-other-class", school_id: "sch-1", title: "SS3 Live Revision", audience_type: "class_parents", class_id: "cls-ss3", status: "scheduled", scheduled_for: "2026-12-28T11:00:00Z" },
+    ],
+  });
+
+  assert.equal(overlay.scheduledSchoolBlocks.length, 2, "Should include only student's Monday timetable + own class session");
+  assert.ok(overlay.scheduledSchoolBlocks.some((b) => b.title === "Mathematics"));
+  assert.ok(overlay.scheduledSchoolBlocks.some((b) => b.title === "JSS2 Live Revision Session"));
+  assert.ok(!overlay.scheduledSchoolBlocks.some((b) => b.title.includes("Staff Disciplinary")));
+  assert.ok(!overlay.scheduledSchoolBlocks.some((b) => b.title.includes("Physics")));
+  assert.ok(!overlay.scheduledSchoolBlocks.some((b) => b.title.includes("Secret School")));
+
+  assert.equal(overlay.assignments.length, 1);
+  assert.equal(overlay.assignments[0].status, "submitted");
+  assert.equal(overlay.assessments.length, 1);
+  assert.equal(overlay.assessments[0].title, "Mid-Term Quiz on Cells");
+
+  assert.equal(overlay.announcements.length, 2);
+  assert.ok(overlay.announcements.every((a) => ["all", "students"].includes(a.audience)));
+});
+
+// ---------------------------------------------------------------------------
+// 73. Daily Planner API E2E: Auth, Auto-Presets, CRUD, Student Scoping & Cross-Tenant/User Isolation
+// ---------------------------------------------------------------------------
+test("Daily Planner API: enforces auth, auto-applies role presets, supports CRUD, blocks staff-only leakage to students, and isolates users/schools", async () => {
+  __resetFallbackDailyPlannerForTests();
+
+  const TOKENS = {
+    stuA: { token: "token-student-a1-1234567890123456", userId: "user-stu-a1", email: "ada@school1.edu", portal: "student", schoolId: "sch-1", studentId: "stu-a1", classId: "cls-1a" },
+    staffA: { token: "token-staff-a1-1234567890123456", userId: "user-staff-a1", email: "teacher@school1.edu", portal: "staff", role: "teacher", schoolId: "sch-1" },
+    parentA: { token: "token-parent-a1-1234567890123456", userId: "user-parent-a1", email: "parent@school1.edu", portal: "parent", schoolId: "sch-1" },
+    staffB: { token: "token-staff-b1-1234567890123456", userId: "user-staff-b1", email: "admin@school2.edu", portal: "staff", role: "admin", schoolId: "sch-2" },
+  };
+
+  const resolveActor = (authHeader = "") => {
+    const bearer = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+    return Object.values(TOKENS).find((t) => t.token === bearer) || null;
+  };
+
+  await withMockFetch(async (rawUrl, init = {}) => {
+    const urlStr = String(rawUrl);
+    const actor = resolveActor(init?.headers?.Authorization || init?.headers?.authorization);
+
+    // 1) Supabase Auth verification
+    if (urlStr.includes("/auth/v1/user")) {
+      if (!actor) return new Response(JSON.stringify({ message: "Invalid JWT" }), { status: 401 });
+      return new Response(JSON.stringify({ id: actor.userId, email: actor.email }), { status: 200 });
+    }
+
+    // 2) Student auth resolution
+    if (urlStr.includes("/rest/v1/student_user_links")) {
+      if (actor?.portal === "student") {
+        return new Response(JSON.stringify([{ school_id: actor.schoolId, student_id: actor.studentId, status: "active" }]), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+      if (actor?.portal === "student") {
+        return new Response(JSON.stringify([{ school_id: actor.schoolId, role_key: "student", school_role: "student" }]), { status: 200 });
+      }
+      if (actor?.portal === "staff") {
+        return new Response(JSON.stringify([{ school_id: actor.schoolId, role_key: actor.role, school_role: actor.role }]), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/rpc/schoolflow_my_school_id")) {
+      return new Response(JSON.stringify(actor?.schoolId || null), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/profiles")) {
+      if (actor?.portal === "staff") {
+        return new Response(JSON.stringify([{ id: actor.userId, school_id: actor.schoolId, role: actor.role, full_name: actor.email }]), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/student_guardians")) {
+      if (actor?.portal === "parent") {
+        return new Response(JSON.stringify([{ student_id: "stu-a1", school_id: "sch-1", guardian_user_id: actor.userId }]), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/students")) {
+      if (urlStr.includes("id=eq.stu-a1") || urlStr.includes("stu-a1")) {
+        return new Response(JSON.stringify([{ id: "stu-a1", school_id: "sch-1", class_id: "cls-1a", full_name: "Ada Okafor", student_code: "SF/2026/001", active: true, admission_status: "admitted" }]), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+
+    // 3) Simulate unmigrated planner tables (42P01) so fallback partitioned storage is exercised end-to-end
+    if (urlStr.includes("/rest/v1/daily_planner_")) {
+      return new Response(JSON.stringify({ code: "42P01", message: 'relation "public.daily_planner_blocks" does not exist' }), { status: 404 });
+    }
+
+    // 4) School overlay tables (include both student-valid and staff-only rows to prove strict filtering)
+    if (urlStr.includes("/rest/v1/class_timetables")) {
+      return new Response(JSON.stringify([
+        { id: "tt-a", school_id: "sch-1", class_id: "cls-1a", day_of_week: 1, start_time: "08:30", end_time: "09:30", subject: "English Language", teacher_name: "Mrs. Obi", room: "Room 4" },
+        { id: "tt-other", school_id: "sch-1", class_id: "cls-99", day_of_week: 1, start_time: "08:30", end_time: "09:30", subject: "Unauthorized Class" },
+      ]), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/class_homework")) {
+      return new Response(JSON.stringify([
+        { id: "hw-a", school_id: "sch-1", class_id: "cls-1a", subject: "English Language", title: "Essay Outline", due_date: "2026-12-28", posted_by_name: "Mrs. Obi" },
+        { id: "hw-exam", school_id: "sch-1", class_id: "cls-1a", subject: "Mathematics", title: "Unit Test 2", due_date: "2026-12-29", posted_by_name: "Mr. Ade" },
+      ]), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/homework_submissions")) {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/school_announcements")) {
+      return new Response(JSON.stringify([
+        { id: "ann-1", school_id: "sch-1", title: "Inter-House Sports Day", audience: "all", active: true, priority: "normal" },
+        { id: "ann-2", school_id: "sch-1", title: "Staff Payroll Audit", audience: "staff", active: true, priority: "urgent" },
+        { id: "ann-3", school_id: "sch-1", title: "Parents Evening Reminder", audience: "parents", active: true, priority: "normal" },
+      ]), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/school_meetings")) {
+      return new Response(JSON.stringify([
+        { id: "m-staff", school_id: "sch-1", title: "Confidential Staff Briefing", audience_type: "staff_only", status: "scheduled", scheduled_for: "2026-12-28T07:45:00Z" },
+        { id: "m-class", school_id: "sch-1", title: "Class 1A Reading Circle", audience_type: "class_parents", class_id: "cls-1a", status: "scheduled", scheduled_for: "2026-12-28T11:00:00Z" },
+      ]), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/classes")) {
+      return new Response(JSON.stringify([{ id: "cls-1a", name: "JSS 1A", teacher_id: "user-staff-a1" }]), { status: 200 });
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  }, async () => {
+    // 1) Unauthenticated rejected with 401
+    const unauthRes = makeRes();
+    await handleDailyPlannerRequest(makeReq({ method: "GET", url: "/api/daily-planner?date=2026-12-28", token: "" }), unauthRes);
+    assert.equal(unauthRes.out.statusCode, 401);
+
+    // 2) Student GET auto-applies student routine presets (breakfast, lunch, dinner, breaks) and strips staff-only items
+    const stuGet = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({
+        method: "GET",
+        url: "/api/daily-planner?date=2026-12-28&childId=stu-other",
+        token: TOKENS.stuA.token,
+        headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-1" },
+      }),
+      stuGet
+    );
+    assert.equal(stuGet.out.statusCode, 200);
+    assert.equal(stuGet.out.json.portal, "student");
+    assert.ok(stuGet.out.json.blocks.some((b) => b.preset_key === "breakfast"));
+    assert.ok(stuGet.out.json.blocks.some((b) => b.preset_key === "lunch"));
+    assert.ok(stuGet.out.json.blocks.some((b) => b.preset_key === "dinner"));
+    assert.ok(stuGet.out.json.overlays.scheduledSchoolBlocks.some((b) => b.title === "English Language"));
+    assert.ok(!stuGet.out.json.overlays.scheduledSchoolBlocks.some((b) => b.title.includes("Staff Briefing")), "Student must never see staff_only meetings");
+    assert.ok(!stuGet.out.json.overlays.scheduledSchoolBlocks.some((b) => b.title.includes("Unauthorized Class")));
+    assert.ok(stuGet.out.json.overlays.announcements.some((a) => a.title === "Inter-House Sports Day"));
+    assert.ok(!stuGet.out.json.overlays.announcements.some((a) => a.title.includes("Staff Payroll")), "Student must never see staff announcements");
+    assert.ok(!stuGet.out.json.overlays.announcements.some((a) => a.title.includes("Parents Evening")), "Student must not see parent-only announcements");
+    assert.equal(stuGet.out.json.overlays.assignments.length, 1);
+    assert.equal(stuGet.out.json.overlays.assessments.length, 1);
+
+    // 3) Student creates a custom color-coded time block, updates it, marks it complete, and saves evening reflection
+    const createRes = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/daily-planner",
+        token: TOKENS.stuA.token,
+        headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-1" },
+        body: {
+          action: "create_block",
+          plan_date: "2026-12-28",
+          title: "Practice Fractions Problems",
+          start_time: "16:30",
+          end_time: "17:15",
+          category_key: "study",
+          color_hex: "#0f766e",
+          notes: "Focus on word problems",
+        },
+      }),
+      createRes
+    );
+    assert.equal(createRes.out.statusCode, 201);
+    const createdBlockId = createRes.out.json.block.id;
+    assert.equal(createRes.out.json.block.color_hex, "#0f766e");
+
+    const toggleRes = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/daily-planner",
+        token: TOKENS.stuA.token,
+        headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-1" },
+        body: { action: "toggle_complete", id: createdBlockId, is_completed: true },
+      }),
+      toggleRes
+    );
+    assert.equal(toggleRes.out.statusCode, 200);
+    assert.equal(toggleRes.out.json.block.is_completed, true);
+
+    const journalRes = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/daily-planner",
+        token: TOKENS.stuA.token,
+        headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-1" },
+        body: {
+          action: "save_day_journal",
+          plan_date: "2026-12-28",
+          daily_focus: "Finish English essay outline",
+          goals: [{ id: "g1", text: "Read chapter 3", done: true }],
+          reflection: "Felt focused after lunch break.",
+        },
+      }),
+      journalRes
+    );
+    assert.equal(journalRes.out.statusCode, 200);
+    assert.equal(journalRes.out.json.day.daily_focus, "Finish English essay outline");
+    assert.equal(journalRes.out.json.day.goals.length, 1);
+
+    // 4) Staff member in same school sees staff briefings & staff announcements, AND CANNOT edit/delete Student's personal block
+    const staffGet = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({
+        method: "GET",
+        url: "/api/daily-planner?date=2026-12-28",
+        token: TOKENS.staffA.token,
+        headers: { "x-schoolflow-portal": "staff", "x-schoolflow-school-id": "sch-1" },
+      }),
+      staffGet
+    );
+    assert.equal(staffGet.out.statusCode, 200);
+    assert.equal(staffGet.out.json.portal, "staff");
+    assert.ok(staffGet.out.json.overlays.announcements.some((a) => a.title === "Staff Payroll Audit"));
+    assert.ok(staffGet.out.json.overlays.scheduledSchoolBlocks.some((b) => b.title === "Confidential Staff Briefing"));
+    assert.ok(!staffGet.out.json.blocks.some((b) => b.id === createdBlockId), "Staff must never see student's personal planner blocks");
+
+    const crossUserDelete = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/daily-planner",
+        token: TOKENS.staffA.token,
+        headers: { "x-schoolflow-portal": "staff", "x-schoolflow-school-id": "sch-1" },
+        body: { action: "delete_block", id: createdBlockId },
+      }),
+      crossUserDelete
+    );
+    assert.equal(crossUserDelete.out.statusCode, 404, "Cross-user delete must be denied");
+
+    // 5) Parent sees linked child's class overlay + parent notices, never staff-only briefings
+    const parentGet = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({
+        method: "GET",
+        url: "/api/daily-planner?date=2026-12-28",
+        token: TOKENS.parentA.token,
+        headers: { "x-schoolflow-portal": "parent", "x-schoolflow-school-id": "sch-1" },
+      }),
+      parentGet
+    );
+    assert.equal(parentGet.out.statusCode, 200);
+    assert.equal(parentGet.out.json.portal, "parent");
+    assert.ok(parentGet.out.json.overlays.announcements.some((a) => a.title === "Parents Evening Reminder"));
+    assert.ok(!parentGet.out.json.overlays.announcements.some((a) => a.title.includes("Staff Payroll")));
+    assert.ok(!parentGet.out.json.overlays.scheduledSchoolBlocks.some((b) => b.title.includes("Staff Briefing")));
+
+    // 6) School 2 user cannot access School 1 data or Student's block
+    const crossTenantDel = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/daily-planner",
+        token: TOKENS.staffB.token,
+        headers: { "x-schoolflow-portal": "staff", "x-schoolflow-school-id": "sch-2" },
+        body: { action: "delete_block", id: createdBlockId },
+      }),
+      crossTenantDel
+    );
+    assert.equal(crossTenantDel.out.statusCode, 404, "Cross-school delete must be denied");
+
+    // 7) Student can customize category colors & presets and delete their own block
+    const prefRes = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/daily-planner",
+        token: TOKENS.stuA.token,
+        headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-1" },
+        body: {
+          action: "save_preferences",
+          auto_apply_presets: true,
+          day_start_hour: 6,
+          day_end_hour: 22,
+          categories: [{ key: "study", label: "Deep Study", color: "#4338ca" }],
+          presets: [{ key: "breakfast", title: "Early Breakfast", start_time: "06:15", end_time: "06:45", category_key: "meals", color_hex: "#b45309", enabled: true }],
+        },
+      }),
+      prefRes
+    );
+    assert.equal(prefRes.out.statusCode, 200);
+    assert.equal(prefRes.out.json.preferences.categories[0].label, "Deep Study");
+
+    const ownDel = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/daily-planner",
+        token: TOKENS.stuA.token,
+        headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-1" },
+        body: { action: "delete_block", id: createdBlockId },
+      }),
+      ownDel
+    );
+    assert.equal(ownDel.out.statusCode, 200);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 74. Daily Planner: SQL migration RLS, Vercel routing, and Student/Staff/Parent portal wiring
+// ---------------------------------------------------------------------------
+test("Daily Planner: SQL migration RLS, Vercel 12-function compliance, and all 3 portal integrations", () => {
+  const migrationPath = path.resolve("supabase/migrations/20261228100000_schoolflow_daily_planner.sql");
+  assert.ok(fs.existsSync(migrationPath), "Daily Planner additive SQL migration must exist");
+  const sql = fs.readFileSync(migrationPath, "utf8");
+  for (const tbl of ["daily_planner_blocks", "daily_planner_days", "daily_planner_preferences"]) {
+    assert.ok(sql.includes(`public.${tbl}`), `Migration must define ${tbl}`);
+  }
+  assert.ok(sql.includes("ENABLE ROW LEVEL SECURITY"), "Migration must enable RLS");
+  assert.ok(sql.includes("auth.uid() = user_id"), "RLS must enforce strict per-user ownership");
+  assert.ok(sql.includes("schoolflow_planner_user_in_school"), "RLS must enforce school tenant membership");
+  assert.ok(sql.includes("SET search_path = public"), "SECURITY DEFINER helper must lock search_path");
+  assert.ok(sql.includes("NOTIFY pgrst, 'reload schema'"), "Migration must reload PostgREST schema");
+
+  const vercelJson = JSON.parse(fs.readFileSync(path.resolve("vercel.json"), "utf8"));
+  assert.ok(
+    vercelJson.rewrites.some((r) => r.source === "/api/daily-planner" && r.destination === "/api/roadmap?route=daily-planner"),
+    "vercel.json must route /api/daily-planner through /api/roadmap"
+  );
+  const roadmapSrc = fs.readFileSync(path.resolve("api/roadmap.js"), "utf8");
+  assert.ok(roadmapSrc.includes('route === "daily-planner"'));
+  const serverSrc = fs.readFileSync(path.resolve("server.mjs"), "utf8");
+  assert.ok(serverSrc.includes("/api/daily-planner"));
+
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('data-tab="planner"') && portalHtml.includes('id="staffDailyPlannerMount"'));
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  assert.ok(parentHtml.includes('data-tab="planner"') && parentHtml.includes('id="parentDailyPlannerMount"'));
+  const studentHtml = fs.readFileSync(path.resolve("student.html"), "utf8");
+  assert.ok(studentHtml.includes('data-student-tab="planner"') && studentHtml.includes('id="studentDailyPlannerMount"'));
+
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.ok(css.includes(".sf-dp-shell") && css.includes(".sf-dp-spread") && css.includes(":root.dark .sf-dp-"));
+});
+
 
 
 

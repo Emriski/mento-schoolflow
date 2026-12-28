@@ -16,6 +16,8 @@ import {
 } from "./student-dashboard-utils.js";
 import { openMeetingRoom, closeActiveMeetingRoom } from "./webrtc-meetings.js";
 import { mountNotificationCenter, sanitizeMeetingExternalUrl } from "./notifications-center.js";
+import { mountDailyPlanner } from "./daily-planner-ui.js";
+import { filterStudentOverlayData } from "./daily-planner-utils.js";
 import { initThemeToggle } from "./theme-toggle.js";
 
 initThemeToggle();
@@ -56,6 +58,7 @@ const esc = (v) =>
 
 const STUDENT_TAB_LABELS = {
   home: "Home Dashboard",
+  planner: "Daily Planner",
   timetable: "Class Timetable",
   assignments: "Assignments",
   results: "Published Results",
@@ -174,6 +177,9 @@ function showWorkspace(signedIn) {
     if (typeof studentNotificationCenter !== "undefined") {
       studentNotificationCenter.stop();
     }
+    if (typeof studentDailyPlannerController !== "undefined") {
+      studentDailyPlannerController.reset();
+    }
     $("studentSchoolSwitcher")?.classList.add("hidden");
     dashboardData = null;
     learnBootstrapResources = [];
@@ -226,6 +232,10 @@ function setStudentTab(tab) {
 
   if (nextTab === "learn") {
     ensureLearnMounted();
+  } else if (nextTab === "planner") {
+    if (typeof studentDailyPlannerController !== "undefined") {
+      studentDailyPlannerController.refresh().catch(() => {});
+    }
   } else if (nextTab === "home") {
     renderStudentHome();
   }
@@ -996,8 +1006,35 @@ async function loadStudentWorkspace() {
   ]);
   if (activeStudentTab === "learn") {
     ensureLearnMounted(true);
+  } else if (activeStudentTab === "planner" && typeof studentDailyPlannerController !== "undefined") {
+    studentDailyPlannerController.refresh().catch(() => {});
   }
 }
+
+const studentDailyPlannerController = mountDailyPlanner({
+  containerEl: $("studentDailyPlannerMount"),
+  portal: "student",
+  getRole: () => "student",
+  getSchoolId: () => activeSchoolId || "",
+  getUserId: () => currentUser?.id || "",
+  getAccessToken,
+  getFallbackOverlays: (dateKey) => {
+    if (!dashboardData?.student) return null;
+    return filterStudentOverlayData({
+      dateKey,
+      schoolId: activeSchoolId || dashboardData.school?.id || "",
+      classId: dashboardData.student.classId || "",
+      studentId: dashboardData.student.id || "",
+      userId: currentUser?.id || "",
+      timetables: dashboardData.timetable || [],
+      homework: dashboardData.homework || [],
+      submissions: dashboardData.submissions || [],
+      announcements: dashboardData.announcements || [],
+      meetings: dashboardData.meetings || [],
+    });
+  },
+  onToast: (text, opts) => showToast(text, opts),
+});
 
 document.addEventListener("click", (e) => {
   const tabBtn = e.target.closest("[data-student-tab]");
@@ -1066,8 +1103,13 @@ $("studentSchoolSwitcher")?.addEventListener("change", async (e) => {
       fetchStudentDashboardData(),
       prefetchLearnResourcesForContinueShelf(),
     ]);
+    if (typeof studentDailyPlannerController !== "undefined") {
+      studentDailyPlannerController.reset();
+    }
     if (activeStudentTab === "learn") {
       ensureLearnMounted(true);
+    } else if (activeStudentTab === "planner" && typeof studentDailyPlannerController !== "undefined") {
+      studentDailyPlannerController.refresh().catch(() => {});
     }
     showToast(`Switched to ${match?.school_name || "selected school"}.`, { type: "info" });
   } catch (err) {

@@ -55,6 +55,7 @@ import {
 } from "./meeting-scheduler.js";
 import { mountAnnouncementTicker } from "./announcement-ticker.js";
 import { mountNotificationCenter, sanitizeMeetingExternalUrl } from "./notifications-center.js";
+import { mountDailyPlanner } from "./daily-planner-ui.js";
 import { initPhotoShowcases } from "./photo-showcase.js";
 import {
  installMapsQuotaDefense,
@@ -146,7 +147,7 @@ $('newPassword')?.addEventListener('input',()=>{
  if(fill)fill.style.width=pct+'%';
  if(lbl)lbl.textContent=text;
 });
-const PARENT_TAB_LABELS={overview:'Dashboard',children:'My Children',attendance:'Attendance',results:'Academic Results',academics:'Timetable & Homework',learn:'SchoolFlow Learn',fees:'School Fees & Receipts',announcements:'Announcements',messages:'Teacher Messages',meetings:'School Meetings',campus:'School Information'};
+const PARENT_TAB_LABELS={overview:'Dashboard',planner:'Family Daily Planner',children:'My Children',attendance:'Attendance',results:'Academic Results',academics:'Timetable & Homework',learn:'SchoolFlow Learn',fees:'School Fees & Receipts',announcements:'Announcements',messages:'Teacher Messages',meetings:'School Meetings',campus:'School Information'};
 let unmountParentLearn=null,parentLearnMountedSchoolId='';
 async function syncParentLearnAvailability(){
  const navBtn=$('parentLearnNavBtn');
@@ -226,9 +227,10 @@ function setParentTab(tab){
  closeParentMobileSidebar();
  document.querySelectorAll('[data-tab]').forEach(x=>{const isCur=x.dataset.tab===targetTab;x.classList.toggle('active',isCur);if(isCur)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current');});
  document.querySelectorAll('[data-mobile-tab]').forEach(x=>{const isCur=x.dataset.mobileTab===targetTab;x.classList.toggle('active',isCur);if(isCur)x.setAttribute('aria-current','page');else x.removeAttribute('aria-current');});
- ['overview','children','results','attendance','academics','learn','fees','announcements','messages','meetings','campus'].forEach(id=>$(id)?.classList.toggle('hidden',id!==targetTab));
+ ['overview','planner','children','results','attendance','academics','learn','fees','announcements','messages','meetings','campus'].forEach(id=>$(id)?.classList.toggle('hidden',id!==targetTab));
  const crumb=$('parentActiveCrumb');
  if(crumb){const strong=crumb.querySelector('strong');if(strong)strong.textContent=PARENT_TAB_LABELS[targetTab]||'Parent Portal';}
+ if(targetTab==='planner'){if(typeof parentDailyPlannerController!=='undefined')parentDailyPlannerController.refresh().catch(()=>{});}
  if(targetTab==='learn'){mountParentLearnLibrary();}
  if(targetTab==='meetings'){prepareParentBookForm();loadParentMeetings().catch(e=>message(e.message||'Could not load meetings.','error'));}
  if(targetTab==='announcements'){loadParentAnnouncements().then(()=>render()).catch(()=>{});}
@@ -462,8 +464,14 @@ $('parentWorkspaceSwitcher')?.addEventListener('change',async()=>{
  const next=parentSchools.find(s=>s.school_id===select.value);
  if(!next||next.school_id===schoolId)return;
  preferredParentSchoolId=next.school_id;
+ if(typeof parentDailyPlannerController!=='undefined')parentDailyPlannerController.reset();
  select.disabled=true;
- try{await load();}
+ try{
+  await load();
+  if(!$('planner')?.classList.contains('hidden')&&typeof parentDailyPlannerController!=='undefined'){
+   parentDailyPlannerController.refresh().catch(()=>{});
+  }
+ }
  catch(error){message(error.message||'Could not switch school workspace.','error');}
  finally{select.disabled=false;}
 });
@@ -1279,6 +1287,9 @@ $('parentChildSwitcherBar')?.addEventListener('click',e=>{
  activeProofFeeId=null;
  pendingPaymentBreakdown=null;
  render();
+ if(!$('planner')?.classList.contains('hidden')&&typeof parentDailyPlannerController!=='undefined'){
+  parentDailyPlannerController.refresh().catch(()=>{});
+ }
 });
 function renderParentSchoolInfo(){
  const el=$('parentSchoolInfoSummary');
@@ -2137,7 +2148,7 @@ $('forgotPasswordBtn').addEventListener('click',async()=>{const email=$('email')
 $('recoveryForm').addEventListener('submit',async e=>{e.preventDefault();const b=e.currentTarget.querySelector('button[type="submit"]');b.disabled=true;try{const password=$('recoveryPassword').value;if(password.length<8)throw new Error('Use at least 8 characters for your new password.');const {error}=await db.auth.updateUser({password});if(error)throw error;recoveryMode=false;$('recoveryView').classList.add('hidden');$('recoveryForm').reset();message('Your password has been updated. You can now use it to sign in.','success');await load()}catch(e){message(e.message||'Could not update your password. Please reopen the reset link and try again.','error')}finally{b.disabled=false}});
 $('login').addEventListener('submit',async e=>{e.preventDefault();try{const {error}=await db.auth.signInWithPassword({email:$('email').value.trim().toLowerCase(),password:$('password').value});if(error)throw error;message('Signed in successfully.','success');await load()}catch(e){message(e.message||'Unable to sign in.','error')}});
 $('signup').addEventListener('submit',async e=>{e.preventDefault();try{const email=$('newEmail').value.trim().toLowerCase();const {data,error}=await db.auth.signUp({email,password:$('newPassword').value,options:{emailRedirectTo:parentPortalRedirectUrl()}});if(error)throw error;if(data.session){message('Account created. Loading your dashboard.','success');await load()}else message('Account created for '+email+'. Check your email to verify your address, then sign in so the school can link your account.','success')}catch(e){message(e.message||'Unable to create account.','error')}});
-$('signOut').addEventListener('click',async()=>{closeParentUserMenu();closeChatChannel();closeParentAttendanceChannel();parentNotificationCenter.stop();resetMapsAvailabilityCache();await db.auth.signOut();user=null;applySchoolBrandLogo({logoDataUrl:'',defaultName:'SchoolFlow',updateBrandName:true});showApp(false);applyParentFeatureFlags().catch(()=>{});message('You have signed out.')});
+$('signOut').addEventListener('click',async()=>{closeParentUserMenu();closeChatChannel();closeParentAttendanceChannel();parentNotificationCenter.stop();if(typeof parentDailyPlannerController!=='undefined')parentDailyPlannerController.reset();resetMapsAvailabilityCache();await db.auth.signOut();user=null;applySchoolBrandLogo({logoDataUrl:'',defaultName:'SchoolFlow',updateBrandName:true});showApp(false);applyParentFeatureFlags().catch(()=>{});message('You have signed out.')});
 document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener('click',()=>setParentTab(b.dataset.tab)));
 
 /* Gemini voice dictation for Parent Messages */
@@ -2460,7 +2471,18 @@ const parentAnnouncementTicker=mountAnnouncementTicker({
  onToast:(text,opts)=>showToast(text,opts)
 });
 
-db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(recoveryMode)return;if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else{closeParentAttendanceChannel();closeChatChannel();closeActiveMeetingRoom();parentReminderEngine.stop();parentNotificationCenter.stop();parentAnnouncementTicker.clear();resetMapsAvailabilityCache();user=null;parentMeetings=[];$('parentBookedNotifyBanner')?.classList.add('hidden');showApp(false);applyParentFeatureFlags().catch(()=>{})}});
+const parentDailyPlannerController=mountDailyPlanner({
+ containerEl:$('parentDailyPlannerMount'),
+ portal:'parent',
+ getRole:()=>'parent',
+ getSchoolId:()=>schoolId||'',
+ getUserId:()=>user?.id||'',
+ getAccessToken:getSessionAccessToken,
+ getSelectedChildId:()=>selectedChildId==='all'?'':selectedChildId,
+ onToast:(text,opts)=>showToast(text,opts)
+});
+
+db.auth.onAuthStateChange((event,session)=>{if(event==='PASSWORD_RECOVERY'){recoveryMode=true;$('auth').classList.add('hidden');$('dashboard').classList.add('hidden');$('recoveryView').classList.remove('hidden');message('Choose a new password to finish recovering your account.');return}if(recoveryMode)return;if(session)setTimeout(()=>load().catch(e=>message(e.message||'Unable to load parent data. Check database permissions.','error')),0);else{closeParentAttendanceChannel();closeChatChannel();closeActiveMeetingRoom();parentReminderEngine.stop();parentNotificationCenter.stop();parentAnnouncementTicker.clear();if(typeof parentDailyPlannerController!=='undefined')parentDailyPlannerController.reset();resetMapsAvailabilityCache();user=null;parentMeetings=[];$('parentBookedNotifyBanner')?.classList.add('hidden');showApp(false);applyParentFeatureFlags().catch(()=>{})}});
 mountPwaInstallPrompt($('installParentPwaBtn'),{onInstalled:()=>message('SchoolFlow Parent App installed on your device.','success')});
 applyParentFeatureFlags().catch(()=>{});
 load().catch(e=>message(e.message||'Unable to load parent data. Database permissions may not be configured yet.','error'))

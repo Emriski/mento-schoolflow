@@ -20,6 +20,7 @@ import { handleLearnRequest } from "./_lib/learn.js";
 import { handleStudentDashboardRequest } from "./_lib/student-dashboard.js";
 import { handleNotificationsRequest } from "./_lib/notifications.js";
 import { handleRadioRequest } from "./_lib/radio.js";
+import { handleDailyPlannerRequest } from "./_lib/daily-planner.js";
 import { handleAcademicAiToolRequest, sendJson } from "./_lib/gemini.js";
 
 export default async function handler(req, res) {
@@ -48,6 +49,7 @@ export default async function handler(req, res) {
   if (route === "student-dashboard") return handleStudentDashboardRequest(req, res);
   if (route === "notifications") return handleNotificationsRequest(req, res);
   if (route === "radio") return handleRadioRequest(req, res);
+  if (route === "daily-planner") return handleDailyPlannerRequest(req, res);
   if (route === "ai-academic") return handleAcademicAiToolRequest(req, res);
   return sendJson(res, 404, { error: "Roadmap API route not found." });
 }

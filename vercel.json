@@ -20,6 +20,7 @@
     { "source": "/api/student/dashboard", "destination": "/api/roadmap?route=student-dashboard" },
     { "source": "/api/notifications", "destination": "/api/roadmap?route=notifications" },
     { "source": "/api/radio", "destination": "/api/roadmap?route=radio" },
+    { "source": "/api/daily-planner", "destination": "/api/roadmap?route=daily-planner" },
     { "source": "/api/ai/academic", "destination": "/api/roadmap?route=ai-academic" }
   ],
   "headers": [

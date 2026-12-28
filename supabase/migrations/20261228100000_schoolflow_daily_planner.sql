@@ -1,4 +1,4 @@
--- SchoolFlow Daily Planner (Preach My Gospel-inspired daily schedule, goals, presets, and reflections)
+-- SchoolFlow Daily Planner (structured daily schedule, all-day items, goals, presets, and reflections)
 -- Additive migration: preserves all existing authentication, roles, tables, and multi-tenant isolation.
 -- Every planner row is strictly private to (school_id, user_id) and verified via school membership/guardian/student link.
 
@@ -83,9 +83,10 @@ CREATE TABLE IF NOT EXISTS public.daily_planner_blocks (
   notes text NOT NULL DEFAULT '' CHECK (char_length(notes) <= 1000),
   start_time text NULL CHECK (start_time IS NULL OR start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
   end_time text NULL CHECK (end_time IS NULL OR end_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
+  is_all_day boolean NOT NULL DEFAULT false,
   category_key text NOT NULL DEFAULT 'study' CHECK (char_length(trim(category_key)) BETWEEN 1 AND 40),
   color_hex text NOT NULL DEFAULT '#2563eb' CHECK (color_hex ~ '^#[0-9a-fA-F]{6}$'),
-  block_kind text NOT NULL DEFAULT 'custom' CHECK (block_kind IN ('custom', 'preset', 'task', 'linked_school_item')),
+  block_kind text NOT NULL DEFAULT 'custom' CHECK (block_kind IN ('custom', 'preset', 'task', 'linked_school_item', 'all_day')),
   preset_key text NULL CHECK (preset_key IS NULL OR char_length(preset_key) <= 48),
   priority text NOT NULL DEFAULT 'normal' CHECK (priority IN ('low', 'normal', 'high')),
   is_completed boolean NOT NULL DEFAULT false,
@@ -94,8 +95,13 @@ CREATE TABLE IF NOT EXISTS public.daily_planner_blocks (
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT daily_planner_blocks_time_order_chk CHECK (
-    (start_time IS NULL AND end_time IS NULL)
-    OR (start_time IS NOT NULL AND end_time IS NOT NULL AND start_time < end_time)
+    (is_all_day = true AND start_time IS NULL AND end_time IS NULL)
+    OR (
+      is_all_day = false AND (
+        (start_time IS NULL AND end_time IS NULL)
+        OR (start_time IS NOT NULL AND end_time IS NOT NULL AND start_time < end_time)
+      )
+    )
   )
 );
 

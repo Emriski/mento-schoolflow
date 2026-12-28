@@ -25128,7 +25128,7 @@ body.sf-call-open {
 }
 
 /* =========================================================================
- * SchoolFlow Daily Planner (Preach My Gospel-inspired Daily Spread)
+ * SchoolFlow Daily Planner (Structured Daily Spread)
  * Single-elevation surfaces, hairline 1px time rules, color-coded tint washes
  * paired with explicit category labels (zero thick left borders, zero pills)
  * ========================================================================= */
@@ -25217,6 +25217,11 @@ body.sf-call-open {
   font-weight: 600;
 }
 
+.sf-dp-metrics-line .is-warning {
+  color: var(--sf-amber, #b45309);
+  font-weight: 600;
+}
+
 .sf-dp-metrics-line .is-urgent {
   color: var(--sf-red, #dc2626);
   font-weight: 600;
@@ -25290,7 +25295,7 @@ body.sf-call-open {
   font-size: 14px;
 }
 
-/* Classic Preach My Gospel 2-Column Daily Spread */
+/* Structured 2-Column Daily Spread */
 .sf-dp-spread {
   display: grid;
   grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
@@ -25346,11 +25351,152 @@ body.sf-call-open {
   flex-shrink: 0;
 }
 
+.sf-dp-overlap-banner {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.sf-dp-overlap-banner--compact {
+  padding: 8px 11px;
+  font-size: 12px;
+}
+
+.sf-dp-overlap-banner-title {
+  font-weight: 700;
+  color: #78350f;
+}
+
+.sf-dp-allday-band {
+  border: 1px solid var(--sf-border);
+  border-radius: 12px;
+  background: var(--sf-surface);
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.sf-dp-allday-band.is-drop-target {
+  border-color: var(--sf-accent, #2563eb);
+  background: var(--sf-accent-soft, #eff6ff);
+}
+
+.sf-dp-allday-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.sf-dp-allday-label-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.sf-dp-allday-heading {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--sf-ink);
+  letter-spacing: 0.01em;
+}
+
+.sf-dp-allday-add-btn {
+  min-height: 30px;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+.sf-dp-allday-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sf-dp-allday-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--sf-muted);
+}
+
+.sf-dp-allday-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--dp-color, #2563eb) 34%, var(--sf-border));
+  background: color-mix(in srgb, var(--dp-color, #2563eb) 9%, var(--sf-surface));
+  color: var(--sf-ink);
+}
+
+.sf-dp-allday-item.is-done {
+  opacity: 0.72;
+}
+
+.sf-dp-allday-item.is-done .sf-dp-allday-title {
+  text-decoration: line-through;
+}
+
+.sf-dp-allday-item.is-dragging {
+  opacity: 0.55;
+  outline: 2px dashed var(--sf-accent, #2563eb);
+}
+
+.sf-dp-allday-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sf-dp-allday-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sf-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sf-dp-allday-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--sf-muted);
+}
+
+.sf-dp-drag-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--sf-muted);
+  line-height: 1.4;
+}
+
 .sf-dp-timeline-wrap {
   border: 1px solid var(--sf-border);
   border-radius: 12px;
   background: var(--sf-surface);
   overflow: hidden;
+}
+
+.sf-dp-timeline-wrap.is-drag-active {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  overscroll-behavior: contain;
 }
 
 .sf-dp-timeline-canvas {
@@ -25441,6 +25587,49 @@ body.sf-call-open {
   font-variant-numeric: tabular-nums;
 }
 
+.sf-dp-drop-ghost {
+  position: absolute;
+  left: 2px;
+  right: 4px;
+  z-index: 4;
+  border-radius: 9px;
+  border: 1.5px dashed var(--sf-accent, #2563eb);
+  background: color-mix(in srgb, var(--sf-accent, #2563eb) 10%, transparent);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.sf-dp-drop-ghost.is-conflict {
+  border-color: #d97706;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.sf-dp-drag-hud {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  z-index: 30;
+  width: fit-content;
+  max-width: calc(100% - 12px);
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.28);
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sf-dp-drag-hud.is-conflict {
+  background: #b45309;
+  color: #ffffff;
+}
+
 /* Color-coded time blocks: soft color wash + subtle hairline border + dot + explicit label */
 .sf-dp-block {
   position: absolute;
@@ -25448,7 +25637,7 @@ body.sf-call-open {
   pointer-events: auto;
   box-sizing: border-box;
   border-radius: 9px;
-  padding: 7px 10px;
+  padding: 9px 10px;
   border: 1px solid color-mix(in srgb, var(--dp-color, #2563eb) 34%, var(--sf-border));
   background: color-mix(in srgb, var(--dp-color, #2563eb) 10%, var(--sf-surface));
   color: var(--sf-ink);
@@ -25457,6 +25646,19 @@ body.sf-call-open {
   gap: 3px;
   overflow: hidden;
   transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.sf-dp-block.is-editable {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.sf-dp-block.is-editable:focus-visible {
+  outline: 2px solid var(--sf-accent, #2563eb);
+  outline-offset: 1px;
+  z-index: 8;
 }
 
 .sf-dp-block:hover {
@@ -25468,6 +25670,23 @@ body.sf-call-open {
   background: color-mix(in srgb, var(--dp-color, #2563eb) 14%, var(--sf-surface));
 }
 
+.sf-dp-block.is-overlap {
+  border-color: #d97706;
+  box-shadow: inset 0 0 0 1px rgba(217, 119, 6, 0.35);
+}
+
+.sf-dp-block.is-dragging {
+  z-index: 26;
+  cursor: grabbing;
+  outline: 2px solid var(--sf-accent, #2563eb);
+  box-shadow: 0 12px 26px rgba(15, 23, 42, 0.22);
+  transition: none;
+}
+
+.sf-dp-block.is-conflict-live {
+  outline: 2px solid #d97706;
+}
+
 .sf-dp-block.is-done {
   opacity: 0.72;
 }
@@ -25477,7 +25696,76 @@ body.sf-call-open {
 }
 
 .sf-dp-block.is-compact {
-  padding: 4px 8px;
+  padding: 5px 8px;
+}
+
+.sf-dp-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  min-height: 22px;
+  padding: 0 2px;
+  border-radius: 5px;
+  color: var(--sf-muted);
+  font-size: 13px;
+  line-height: 1;
+  letter-spacing: -1px;
+  cursor: grab;
+  flex-shrink: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.sf-dp-drag-grip:hover {
+  background: color-mix(in srgb, var(--sf-ink) 8%, transparent);
+  color: var(--sf-ink);
+}
+
+.sf-dp-drag-grip:active {
+  cursor: grabbing;
+}
+
+.sf-dp-resize-handle {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 10px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.sf-dp-resize-handle--top {
+  top: 0;
+}
+
+.sf-dp-resize-handle--bottom {
+  bottom: 0;
+}
+
+.sf-dp-resize-bar {
+  width: 30px;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dp-color, #2563eb) 45%, var(--sf-border-strong));
+  opacity: 0.4;
+  transition: opacity 120ms ease, width 120ms ease;
+}
+
+.sf-dp-block:hover .sf-dp-resize-bar,
+.sf-dp-block:focus-within .sf-dp-resize-bar,
+.sf-dp-block.is-dragging .sf-dp-resize-bar {
+  opacity: 0.95;
+  width: 40px;
 }
 
 .sf-dp-block-head {
@@ -25606,7 +25894,7 @@ body.sf-call-open {
   color: var(--sf-muted);
 }
 
-/* Right Column: PMG Planning & Review Panel */
+/* Right Column: Daily Planning & Review Panel */
 .sf-dp-sidebar {
   display: flex;
   flex-direction: column;
@@ -25665,6 +25953,12 @@ body.sf-call-open {
   border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.sf-dp-seg--full {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
 }
 
 .sf-dp-seg button.active {
@@ -26106,10 +26400,54 @@ body.sf-call-open {
   background: color-mix(in srgb, var(--dp-color, #3b82f6) 24%, var(--sf-surface));
 }
 
+:root.dark .sf-dp-block.is-overlap {
+  border-color: #f59e0b;
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.45);
+}
+
+:root.dark .sf-dp-allday-item {
+  background: color-mix(in srgb, var(--dp-color, #3b82f6) 18%, var(--sf-surface));
+  border-color: color-mix(in srgb, var(--dp-color, #3b82f6) 46%, var(--sf-border));
+}
+
+:root.dark .sf-dp-overlap-banner {
+  background: rgba(180, 83, 9, 0.22);
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fde68a;
+}
+
+:root.dark .sf-dp-overlap-banner-title {
+  color: #fef3c7;
+}
+
 :root.dark .sf-dp-week-day.is-active {
   background: #2563eb;
   border-color: #2563eb;
   color: #ffffff;
+}
+
+/* Android / coarse touch devices: generous grab zones and visible resize edge cues */
+@media (pointer: coarse) {
+  .sf-dp-drag-grip {
+    min-width: 32px;
+    min-height: 34px;
+    font-size: 15px;
+    background: color-mix(in srgb, var(--sf-ink) 6%, transparent);
+  }
+  .sf-dp-resize-handle {
+    height: 16px;
+  }
+  .sf-dp-resize-bar {
+    opacity: 0.78;
+    width: 44px;
+    height: 3.5px;
+  }
+  .sf-dp-check-btn {
+    width: 26px;
+    height: 26px;
+    min-width: 26px;
+    min-height: 26px;
+  }
 }
 
 @media (max-width: 1024px) {
@@ -26136,6 +26474,14 @@ body.sf-call-open {
   .sf-dp-header-actions button,
   .sf-dp-week-day {
     min-height: 44px;
+  }
+  .sf-dp-seg button {
+    min-height: 36px;
+    padding: 5px 8px;
+  }
+  .sf-dp-icon-btn {
+    min-height: 32px;
+    padding: 4px 8px;
   }
 }
 

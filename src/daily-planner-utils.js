@@ -1,6 +1,6 @@
 // SchoolFlow Daily Planner — Pure Shared Utilities (Isomorphic: Client + Server + Tests)
-// Inspired by the Preach My Gospel missionary daily planner:
-// - Structured half-hour time blocks with automatic routine presets (breakfast, lunch, dinner, breaks, study/planning)
+// Structured daily time-block & all-day schedule:
+// - 15-minute snapped time blocks with automatic neutral routine presets (breakfast, lunch, dinner, breaks, study/planning)
 // - Accessible, customizable color-coded activity categories (always paired with explicit text labels)
 // - Strict role-based defaults & isolation for Student, Staff, and Parent portals
 
@@ -171,7 +171,7 @@ export function getDefaultCategoriesForRole(portal, role = "") {
   if (scope === "student") {
     return [
       { key: "classes", label: "Classes", color: "#2563eb" },
-      { key: "study", label: "Personal Study", color: "#4338ca" },
+      { key: "study", label: "Focused Study", color: "#4338ca" },
       { key: "assignment", label: "Assignments & Prep", color: "#be123c" },
       { key: "meals", label: "Meals", color: "#b45309" },
       { key: "break", label: "Rest & Breaks", color: "#0f766e" },
@@ -504,6 +504,94 @@ export function sanitizeDailyGoals(raw) {
   return out;
 }
 
+export const PLANNER_SNAP_MINUTES = 15;
+export const PLANNER_MIN_DURATION_MINUTES = 15;
+
+export function isBlockAllDay(block) {
+  if (!block || typeof block !== "object") return false;
+  return Boolean(block.is_all_day || block.isAllDay || String(block.block_kind || "").toLowerCase() === "all_day");
+}
+
+export function snapMinutes(mins, step = PLANNER_SNAP_MINUTES) {
+  const safeStep = Math.max(1, Number(step) || PLANNER_SNAP_MINUTES);
+  return Math.round(Number(mins || 0) / safeStep) * safeStep;
+}
+
+export function computeMovedBlockTimes({
+  startMins,
+  endMins,
+  deltaMinutes = 0,
+  minStartMins = 0,
+  maxEndMins = 24 * 60,
+  step = PLANNER_SNAP_MINUTES,
+} = {}) {
+  const s0 = Number(startMins);
+  const e0 = Number(endMins);
+  if (!Number.isFinite(s0) || !Number.isFinite(e0) || e0 <= s0) return null;
+
+  const safeStep = Math.max(1, Number(step) || PLANNER_SNAP_MINUTES);
+  const lo = Math.max(0, Number(minStartMins) || 0);
+  const hi = Math.min(23 * 60 + 59, Number(maxEndMins) || 24 * 60);
+  const maxSpan = Math.max(safeStep, hi - lo);
+  const duration = Math.min(maxSpan, Math.max(PLANNER_MIN_DURATION_MINUTES, e0 - s0));
+
+  let nextStart = snapMinutes(s0 + Number(deltaMinutes || 0), safeStep);
+  if (nextStart < lo) nextStart = lo;
+  if (nextStart + duration > hi) {
+    nextStart = Math.max(lo, hi - duration);
+    // Keep snapped if within bounds
+    const snappedBack = Math.floor(nextStart / safeStep) * safeStep;
+    if (snappedBack >= lo && snappedBack + duration <= hi) nextStart = snappedBack;
+  }
+  const nextEnd = Math.min(hi, nextStart + duration);
+  return {
+    startMins: nextStart,
+    endMins: nextEnd,
+    durationMinutes: nextEnd - nextStart,
+    start_time: minutesToTime(nextStart),
+    end_time: minutesToTime(nextEnd),
+  };
+}
+
+export function computeResizedBlockTimes({
+  startMins,
+  endMins,
+  edge = "bottom",
+  deltaMinutes = 0,
+  minStartMins = 0,
+  maxEndMins = 24 * 60,
+  step = PLANNER_SNAP_MINUTES,
+  minDuration = PLANNER_MIN_DURATION_MINUTES,
+} = {}) {
+  const s0 = Number(startMins);
+  const e0 = Number(endMins);
+  if (!Number.isFinite(s0) || !Number.isFinite(e0) || e0 <= s0) return null;
+
+  const safeStep = Math.max(1, Number(step) || PLANNER_SNAP_MINUTES);
+  const safeMinDur = Math.max(safeStep, Number(minDuration) || PLANNER_MIN_DURATION_MINUTES);
+  const lo = Math.max(0, Number(minStartMins) || 0);
+  const hi = Math.min(23 * 60 + 59, Number(maxEndMins) || 24 * 60);
+
+  let nextStart = s0;
+  let nextEnd = e0;
+
+  if (edge === "top") {
+    nextStart = snapMinutes(s0 + Number(deltaMinutes || 0), safeStep);
+    nextStart = Math.max(lo, Math.min(e0 - safeMinDur, nextStart));
+  } else {
+    nextEnd = snapMinutes(e0 + Number(deltaMinutes || 0), safeStep);
+    nextEnd = Math.min(hi, Math.max(s0 + safeMinDur, nextEnd));
+  }
+
+  return {
+    startMins: nextStart,
+    endMins: nextEnd,
+    durationMinutes: nextEnd - nextStart,
+    start_time: minutesToTime(nextStart),
+    end_time: minutesToTime(nextEnd),
+  };
+}
+
 export function validatePlannerBlockInput(payload, { fallbackCategory = "study", fallbackColor = "#2563eb" } = {}) {
   if (!payload || typeof payload !== "object") {
     return { ok: false, error: "Planner block payload is required." };
@@ -517,11 +605,14 @@ export function validatePlannerBlockInput(payload, { fallbackCategory = "study",
     return { ok: false, error: "Valid plan_date (YYYY-MM-DD) is required." };
   }
 
+  const rawKindInput = String(payload.block_kind || payload.blockKind || "").trim().toLowerCase();
+  const isAllDay = Boolean(payload.is_all_day ?? payload.isAllDay ?? rawKindInput === "all_day");
+
   const rawStart = payload.start_time ?? payload.startTime ?? null;
   const rawEnd = payload.end_time ?? payload.endTime ?? null;
   let startTime = null;
   let endTime = null;
-  if (rawStart || rawEnd) {
+  if (!isAllDay && (rawStart || rawEnd)) {
     startTime = normalizeTimeStr(rawStart);
     endTime = normalizeTimeStr(rawEnd);
     if (!startTime || !endTime) {
@@ -532,14 +623,14 @@ export function validatePlannerBlockInput(payload, { fallbackCategory = "study",
     }
   }
 
-  const rawKind = String(payload.block_kind || payload.blockKind || (startTime ? "custom" : "task"))
-    .trim()
-    .toLowerCase();
-  const blockKind = ["custom", "preset", "task", "linked_school_item"].includes(rawKind)
-    ? rawKind
-    : startTime
-      ? "custom"
-      : "task";
+  const rawKind = rawKindInput || (isAllDay ? "all_day" : startTime ? "custom" : "task");
+  const blockKind = isAllDay
+    ? "all_day"
+    : ["custom", "preset", "task", "linked_school_item"].includes(rawKind)
+      ? rawKind
+      : startTime
+        ? "custom"
+        : "task";
 
   const rawPriority = String(payload.priority || "normal").trim().toLowerCase();
   const priority = ["low", "normal", "high"].includes(rawPriority) ? rawPriority : "normal";
@@ -564,8 +655,9 @@ export function validatePlannerBlockInput(payload, { fallbackCategory = "study",
       plan_date: planDate,
       title,
       notes: String(payload.notes || "").trim().slice(0, 1000),
-      start_time: startTime,
-      end_time: endTime,
+      start_time: isAllDay ? null : startTime,
+      end_time: isAllDay ? null : endTime,
+      is_all_day: isAllDay,
       category_key: categoryKey,
       color_hex: sanitizeHexColor(payload.color_hex || payload.colorHex, fallbackColor),
       block_kind: blockKind,
@@ -578,6 +670,56 @@ export function validatePlannerBlockInput(payload, { fallbackCategory = "study",
   };
 }
 
+export function validateRepositionBlockInput(payload) {
+  if (!payload || typeof payload !== "object") {
+    return { ok: false, error: "Reposition payload is required." };
+  }
+  const id = String(payload.id || "").trim();
+  if (!id) return { ok: false, error: "Activity id is required." };
+
+  const isAllDay = Boolean(payload.is_all_day ?? payload.isAllDay);
+  const rawPlanDate = String(payload.plan_date || payload.planDate || "").trim();
+  if (rawPlanDate && !isValidDateKey(rawPlanDate)) {
+    return { ok: false, error: "Valid plan_date (YYYY-MM-DD) is required." };
+  }
+
+  if (isAllDay) {
+    const out = {
+      is_all_day: true,
+      start_time: null,
+      end_time: null,
+      block_kind: "all_day",
+    };
+    if (rawPlanDate) out.plan_date = rawPlanDate;
+    return { ok: true, id, value: out };
+  }
+
+  const startTime = normalizeTimeStr(payload.start_time ?? payload.startTime);
+  const endTime = normalizeTimeStr(payload.end_time ?? payload.endTime);
+  if (!startTime || !endTime) {
+    return { ok: false, error: "Start time and end time must use HH:MM (24-hour) format." };
+  }
+  const sMins = timeToMinutes(startTime);
+  const eMins = timeToMinutes(endTime);
+  if (eMins - sMins < PLANNER_MIN_DURATION_MINUTES) {
+    return { ok: false, error: `Activity duration must be at least ${PLANNER_MIN_DURATION_MINUTES} minutes.` };
+  }
+
+  const rawKind = String(payload.block_kind || payload.blockKind || "").trim().toLowerCase();
+  const out = {
+    is_all_day: false,
+    start_time: startTime,
+    end_time: endTime,
+  };
+  if (["custom", "preset", "linked_school_item"].includes(rawKind)) {
+    out.block_kind = rawKind;
+  } else if (rawKind === "all_day" || rawKind === "task") {
+    out.block_kind = "custom";
+  }
+  if (rawPlanDate) out.plan_date = rawPlanDate;
+  return { ok: true, id, value: out };
+}
+
 export function isAssessmentLikeText(title = "", instructions = "") {
   const hay = `${title || ""} ${instructions || ""}`.toLowerCase();
   return /\b(exam|exams|test|quiz|midterm|mid-term|assessment|ca\s*1|ca\s*2|c\.a\.|practical|mock|viva|evaluation)\b/.test(
@@ -587,6 +729,10 @@ export function isAssessmentLikeText(title = "", instructions = "") {
 
 export function sortTimeBlocks(blocks = []) {
   return [...blocks].sort((a, b) => {
+    const aAllDay = isBlockAllDay(a);
+    const bAllDay = isBlockAllDay(b);
+    if (aAllDay && !bAllDay) return -1;
+    if (!aAllDay && bAllDay) return 1;
     const as = timeToMinutes(a?.start_time);
     const bs = timeToMinutes(b?.start_time);
     if (as === null && bs === null) return String(a?.title || "").localeCompare(String(b?.title || ""));
@@ -602,7 +748,7 @@ export function sortTimeBlocks(blocks = []) {
 
 export function detectScheduleOverlaps(blocks = []) {
   const timed = sortTimeBlocks(blocks).filter(
-    (b) => timeToMinutes(b?.start_time) !== null && timeToMinutes(b?.end_time) !== null
+    (b) => !isBlockAllDay(b) && timeToMinutes(b?.start_time) !== null && timeToMinutes(b?.end_time) !== null
   );
   const overlappingIds = new Set();
   for (let i = 0; i < timed.length; i += 1) {
@@ -619,6 +765,65 @@ export function detectScheduleOverlaps(blocks = []) {
     }
   }
   return overlappingIds;
+}
+
+export function findBlockConflicts(candidate, otherBlocks = []) {
+  if (!candidate || isBlockAllDay(candidate)) return [];
+  const cStart = timeToMinutes(candidate.start_time);
+  const cEnd = timeToMinutes(candidate.end_time);
+  if (cStart === null || cEnd === null || cEnd <= cStart) return [];
+  const candidateId = candidate.id !== undefined && candidate.id !== null ? String(candidate.id) : "";
+
+  const conflicts = [];
+  for (const other of Array.isArray(otherBlocks) ? otherBlocks : []) {
+    if (!other || isBlockAllDay(other)) continue;
+    if (candidateId && String(other.id || "") === candidateId) continue;
+    const oStart = timeToMinutes(other.start_time);
+    const oEnd = timeToMinutes(other.end_time);
+    if (oStart === null || oEnd === null || oEnd <= oStart) continue;
+    if (cStart < oEnd && oStart < cEnd) {
+      conflicts.push({
+        id: String(other.id || ""),
+        title: String(other.title || "Scheduled Activity"),
+        start_time: other.start_time,
+        end_time: other.end_time,
+        isSchool: Boolean(other._isSchoolOverlay || other.readonly),
+      });
+    }
+  }
+  return conflicts;
+}
+
+export function summarizeScheduleOverlaps(blocks = []) {
+  const timed = sortTimeBlocks(blocks).filter(
+    (b) => !isBlockAllDay(b) && timeToMinutes(b?.start_time) !== null && timeToMinutes(b?.end_time) !== null
+  );
+  const pairs = [];
+  const seenPairs = new Set();
+  for (let i = 0; i < timed.length; i += 1) {
+    const a = timed[i];
+    const aStart = timeToMinutes(a.start_time);
+    const aEnd = timeToMinutes(a.end_time);
+    for (let j = i + 1; j < timed.length; j += 1) {
+      const b = timed[j];
+      const bStart = timeToMinutes(b.start_time);
+      if (bStart >= aEnd) break;
+      const bEnd = timeToMinutes(b.end_time);
+      if (aStart < bEnd && bStart < aEnd) {
+        const pairKey = [String(a.id || i), String(b.id || j)].sort().join("::");
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
+        pairs.push({
+          aId: String(a.id || i),
+          bId: String(b.id || j),
+          aTitle: String(a.title || "Activity"),
+          bTitle: String(b.title || "Activity"),
+          involvesSchool: Boolean(a._isSchoolOverlay || a.readonly || b._isSchoolOverlay || b.readonly),
+        });
+      }
+    }
+  }
+  return pairs;
 }
 
 export function isAnnouncementVisibleToPortal(row, portal) {

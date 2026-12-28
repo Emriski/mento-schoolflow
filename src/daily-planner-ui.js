@@ -1,23 +1,30 @@
 // SchoolFlow Daily Planner UI Component
-// Preach My Gospel-inspired daily planner for Student, Staff, and Parent portals.
+// Structured daily time-block & all-day planner for Student, Staff, and Parent portals.
 // Features:
-// - Structured half-hour time-block schedule (06:00–22:00) with click-to-schedule slots
-// - Quick add bar for both timed blocks and flexible checklist tasks
+// - Structured 15-minute snapped time-block schedule (06:00–22:00) with drag-and-drop move & edge resize
+// - Dedicated All-day band plus Quick Add bar for time blocks, all-day activities, and checklist tasks
 // - Customizable color-coded activity categories (always paired with explicit text labels)
-// - Automatic daily routine presets (Breakfast, Lunch, Dinner, Breaks, Prep, Evening Review)
+// - Automatic neutral daily routine presets (Breakfast, Lunch, Dinner, Breaks, Prep, Evening Review)
+// - Live and persistent overlap conflict warnings across personal blocks and school periods
 // - Daily Focus, Top Goals, and Evening Reflection journal
 // - Strict role-based school overlays (Students only see their class timetable, assignments,
 //   assessments, due dates, and relevant announcements — never staff-only blocks)
 
 import {
   PLANNER_COLOR_SWATCHES,
+  PLANNER_MIN_DURATION_MINUTES,
+  PLANNER_SNAP_MINUTES,
   buildWeekDateKeys,
+  computeMovedBlockTimes,
+  computeResizedBlockTimes,
   detectScheduleOverlaps,
+  findBlockConflicts,
   formatDurationMinutes,
   formatPlannerDateHeading,
   formatTimeDisplay,
   getDefaultCategoriesForRole,
   getDefaultPresetsForRole,
+  isBlockAllDay,
   minutesToTime,
   normalizePlannerPortal,
   sanitizeCategoryList,
@@ -25,7 +32,9 @@ import {
   sanitizeHexColor,
   sanitizePresetList,
   shiftDateKey,
+  snapMinutes,
   sortTimeBlocks,
+  summarizeScheduleOverlaps,
   timeToMinutes,
   toLocalDateKey,
 } from "./daily-planner-utils.js";
@@ -110,14 +119,18 @@ export function mountDailyPlanner({
     announcements: [],
   };
 
+  const PX_PER_HOUR = 66;
+
   let blockModalState = null; // { mode: 'create'|'edit', draft: {...} }
   let customizeModalOpen = false;
   let customizeTab = "categories"; // 'categories' | 'presets'
   let customizeDraft = null;
-  let quickAddMode = "timed"; // 'timed' | 'task'
+  let quickAddMode = "timed"; // 'timed' | 'all_day' | 'task'
   let quickAddColor = "";
   let quickAddCategory = "";
   let activeSchoolIdentity = "";
+  let dragSession = null;
+  let suppressNextClickUntil = 0;
 
   function notify(msg, type = "info") {
     if (typeof onToast === "function") {
@@ -267,6 +280,38 @@ export function mountDailyPlanner({
     }
   }
 
+  function getScheduleBounds() {
+    const startHour = Math.max(4, Math.min(9, Number(preferences.day_start_hour) || 6));
+    const endHour = Math.max(18, Math.min(23, Number(preferences.day_end_hour) || 22));
+    const totalHours = endHour - startHour + 1;
+    return {
+      startHour,
+      endHour,
+      totalHours,
+      pxPerHour: PX_PER_HOUR,
+      totalHeight: totalHours * PX_PER_HOUR,
+      startMins: startHour * 60,
+      endMins: (endHour + 1) * 60,
+    };
+  }
+
+  function getAllTimedBlocksForConflictCheck() {
+    const schoolTimed = (overlays.scheduledSchoolBlocks || []).map((b) => ({
+      ...b,
+      _isSchoolOverlay: true,
+    }));
+    const personalTimed = blocks
+      .filter((b) => !isBlockAllDay(b) && b.start_time && b.end_time)
+      .map((b) => ({ ...b, _isSchoolOverlay: false }));
+    return [...schoolTimed, ...personalTimed];
+  }
+
+  function describeConflicts(conflicts = []) {
+    if (!conflicts.length) return "";
+    if (conflicts.length === 1) return `Overlaps ${conflicts[0].title}`;
+    return `Overlaps ${conflicts[0].title} + ${conflicts.length - 1} more`;
+  }
+
   async function createBlock(draft) {
     const res = await apiRequest("POST", {
       date: activeDate,
@@ -279,7 +324,14 @@ export function mountDailyPlanner({
     if (res?.block) {
       blocks = sortTimeBlocks([...blocks, res.block]);
       render();
-      notify(`Added "${res.block.title}" to your planner.`, "success");
+      const conflicts = !isBlockAllDay(res.block)
+        ? findBlockConflicts(res.block, getAllTimedBlocksForConflictCheck())
+        : [];
+      if (conflicts.length) {
+        notify(`Added "${res.block.title}" (${describeConflicts(conflicts)}).`, "warning");
+      } else {
+        notify(`Added "${res.block.title}" to your planner.`, "success");
+      }
     }
   }
 
@@ -296,7 +348,67 @@ export function mountDailyPlanner({
     if (res?.block) {
       blocks = sortTimeBlocks(blocks.map((b) => (b.id === blockId ? res.block : b)));
       render();
-      notify(`Updated "${res.block.title}".`, "success");
+      const conflicts = !isBlockAllDay(res.block)
+        ? findBlockConflicts(res.block, getAllTimedBlocksForConflictCheck())
+        : [];
+      if (conflicts.length) {
+        notify(`Updated "${res.block.title}" (${describeConflicts(conflicts)}).`, "warning");
+      } else {
+        notify(`Updated "${res.block.title}".`, "success");
+      }
+    }
+  }
+
+  async function repositionBlock(blockId, patch, { actionLabel = "Updated" } = {}) {
+    const target = blocks.find((b) => b.id === blockId);
+    if (!target) return;
+    const prevBlocks = blocks;
+    const optimistic = {
+      ...target,
+      is_all_day: Boolean(patch.is_all_day),
+      start_time: patch.is_all_day ? null : patch.start_time,
+      end_time: patch.is_all_day ? null : patch.end_time,
+      block_kind: patch.is_all_day
+        ? "all_day"
+        : target.block_kind === "all_day" || target.block_kind === "task"
+          ? "custom"
+          : target.block_kind || "custom",
+    };
+    blocks = sortTimeBlocks(blocks.map((b) => (b.id === blockId ? optimistic : b)));
+    render();
+
+    try {
+      const res = await apiRequest("PATCH", {
+        date: activeDate,
+        body: {
+          action: "reposition_block",
+          id: blockId,
+          is_all_day: Boolean(patch.is_all_day),
+          start_time: patch.is_all_day ? null : patch.start_time,
+          end_time: patch.is_all_day ? null : patch.end_time,
+          block_kind: optimistic.block_kind,
+          plan_date: patch.plan_date || activeDate,
+        },
+      });
+      const saved = res?.block || optimistic;
+      blocks = sortTimeBlocks(blocks.map((b) => (b.id === blockId ? saved : b)));
+      render();
+
+      if (isBlockAllDay(saved)) {
+        notify(`Moved "${saved.title}" to All-day.`, "success");
+      } else {
+        const conflicts = findBlockConflicts(saved, getAllTimedBlocksForConflictCheck());
+        const rangeText = `${formatTimeDisplay(saved.start_time)} – ${formatTimeDisplay(saved.end_time)}`;
+        if (conflicts.length) {
+          notify(`${actionLabel} "${saved.title}" (${rangeText}) — ${describeConflicts(conflicts)}.`, "warning");
+        } else {
+          notify(`${actionLabel} "${saved.title}" to ${rangeText}.`, "success");
+        }
+      }
+    } catch (err) {
+      blocks = prevBlocks;
+      render();
+      notify(err?.message || "Could not update activity time.", "error");
     }
   }
 
@@ -426,13 +538,24 @@ export function mountDailyPlanner({
     ensureQuickAddDefaults();
     const cats = preferences.categories || [];
     const defaultCat = cats.find((c) => c.key === initial.category_key) || cats[0] || { key: "study", color: "#2563eb" };
+    const inferredScheduleType =
+      initial.scheduleType ||
+      (isBlockAllDay(initial)
+        ? "all_day"
+        : initial.isTimed !== undefined
+          ? initial.isTimed
+            ? "timed"
+            : "task"
+          : initial.start_time || mode === "create"
+            ? "timed"
+            : "task");
     blockModalState = {
       mode,
       id: initial.id || "",
       draft: {
         title: initial.title || "",
         plan_date: initial.plan_date || activeDate,
-        isTimed: initial.isTimed !== undefined ? Boolean(initial.isTimed) : Boolean(initial.start_time || mode === "create"),
+        scheduleType: inferredScheduleType,
         start_time: initial.start_time || "09:00",
         end_time: initial.end_time || "10:00",
         category_key: initial.category_key || defaultCat.key,
@@ -461,8 +584,13 @@ export function mountDailyPlanner({
   }
 
   function computeSummaryMetrics() {
-    const schoolTimed = Array.isArray(overlays.scheduledSchoolBlocks) ? overlays.scheduledSchoolBlocks : [];
-    const personalTimed = blocks.filter((b) => b.start_time && b.end_time);
+    const schoolTimed = (Array.isArray(overlays.scheduledSchoolBlocks) ? overlays.scheduledSchoolBlocks : []).map(
+      (b) => ({ ...b, _isSchoolOverlay: true })
+    );
+    const allDayBlocks = blocks.filter((b) => isBlockAllDay(b));
+    const personalTimed = blocks
+      .filter((b) => !isBlockAllDay(b) && b.start_time && b.end_time)
+      .map((b) => ({ ...b, _isSchoolOverlay: false }));
     const allTimed = [...schoolTimed, ...personalTimed];
 
     let totalMinutes = 0;
@@ -479,33 +607,112 @@ export function mountDailyPlanner({
     const dueTodayCount = (overlays.dueItems || []).filter((i) => i.is_due_today).length;
     const overdueCount = (overlays.dueItems || []).filter((i) => i.is_overdue).length;
     const overlaps = detectScheduleOverlaps(allTimed);
+    const overlapPairs = summarizeScheduleOverlaps(allTimed);
 
     return {
       plannedHoursText: `${(totalMinutes / 60).toFixed(totalMinutes % 60 === 0 ? 0 : 1)}h planned`,
       completedText: `${completedCheckable}/${totalCheckable} done`,
       schoolEventsCount: schoolTimed.length,
+      allDayCount: allDayBlocks.length,
       dueTodayCount,
       overdueCount,
       overlapCount: overlaps.size,
       overlaps,
+      overlapPairs,
     };
   }
 
+  function renderAllDayBand() {
+    let allDayItems = blocks.filter((b) => isBlockAllDay(b));
+    if (categoryFilter === "school") {
+      allDayItems = [];
+    } else if (categoryFilter !== "all" && categoryFilter !== "personal") {
+      allDayItems = allDayItems.filter((b) => b.category_key === categoryFilter);
+    }
+
+    const itemsHtml = allDayItems.length
+      ? allDayItems
+          .map((item) => {
+            const safeColor = sanitizeHexColor(item.color_hex, "#2563eb");
+            const catLabel = resolveCategoryLabel(item.category_key);
+            return `
+              <div
+                class="sf-dp-allday-item${item.is_completed ? " is-done" : ""}"
+                style="--dp-color:${safeColor}"
+                data-dp-allday-id="${esc(item.id)}"
+              >
+                <span
+                  class="sf-dp-drag-grip sf-dp-drag-grip--allday"
+                  data-dp-allday-drag="${esc(item.id)}"
+                  title="Drag onto the timeline to assign a 15-min time slot"
+                  aria-label="Drag ${esc(item.title)} onto timeline"
+                >⋮⋮</span>
+                <button
+                  type="button"
+                  class="sf-dp-check-btn${item.is_completed ? " is-checked" : ""}"
+                  data-dp-toggle="${esc(item.id)}"
+                  aria-label="${item.is_completed ? "Mark incomplete" : "Mark complete"}"
+                  aria-pressed="${item.is_completed ? "true" : "false"}"
+                >${item.is_completed ? "✓" : ""}</button>
+                <div class="sf-dp-allday-main">
+                  <strong class="sf-dp-allday-title">${esc(item.title)}</strong>
+                  <span class="sf-dp-allday-meta">
+                    <span class="sf-dp-color-dot" style="background:${safeColor}" aria-hidden="true"></span>
+                    <span>All-day</span>
+                    <span aria-hidden="true">·</span>
+                    <span>${esc(catLabel)}</span>
+                  </span>
+                </div>
+                <div class="sf-dp-block-actions">
+                  <button type="button" class="sf-dp-icon-btn" data-dp-edit="${esc(item.id)}" aria-label="Edit ${esc(item.title)}" title="Edit">Edit</button>
+                  <button type="button" class="sf-dp-icon-btn is-danger" data-dp-delete="${esc(item.id)}" aria-label="Delete ${esc(item.title)}" title="Remove">×</button>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<p class="sf-dp-allday-empty">No all-day items yet. Add one or drag a timed block here.</p>`;
+
+    return `
+      <section class="sf-dp-allday-band" data-dp-allday-zone aria-label="All-day activities">
+        <div class="sf-dp-allday-head">
+          <div class="sf-dp-allday-label-group">
+            <span class="sf-dp-allday-heading">All-day</span>
+            <span class="sf-dp-count-text">${allDayItems.length}</span>
+          </div>
+          <button type="button" class="secondary btn-sm sf-dp-allday-add-btn" data-dp-action="new-all-day">+ All-day</button>
+        </div>
+        <div class="sf-dp-allday-list">${itemsHtml}</div>
+      </section>
+    `;
+  }
+
+  function renderOverlapBanner(summary) {
+    const pairs = summary?.overlapPairs || [];
+    if (!pairs.length) return "";
+    const first = pairs[0];
+    const extraCount = pairs.length - 1;
+    return `
+      <div class="sf-dp-overlap-banner" role="status" aria-live="polite" data-dp-overlap-banner>
+        <strong class="sf-dp-overlap-banner-title">Schedule overlap detected:</strong>
+        <span class="sf-dp-overlap-banner-text">
+          ${esc(first.aTitle)} overlaps with ${esc(first.bTitle)}${
+            extraCount > 0 ? ` (+ ${extraCount} more conflict${extraCount === 1 ? "" : "s"})` : ""
+          }. Drag any personal block or its top/bottom edge to adjust.
+        </span>
+      </div>
+    `;
+  }
+
   function renderScheduleGrid(summary) {
-    const startHour = Math.max(4, Math.min(9, Number(preferences.day_start_hour) || 6));
-    const endHour = Math.max(18, Math.min(23, Number(preferences.day_end_hour) || 22));
-    const totalHours = endHour - startHour + 1;
-    const pxPerHour = 66;
-    const totalHeight = totalHours * pxPerHour;
-    const startMins = startHour * 60;
-    const endMins = (endHour + 1) * 60;
+    const { startHour, totalHours, pxPerHour, totalHeight, startMins, endMins } = getScheduleBounds();
 
     const schoolBlocks = (overlays.scheduledSchoolBlocks || []).map((b) => ({
       ...b,
       _isSchoolOverlay: true,
     }));
     const personalTimed = blocks
-      .filter((b) => b.start_time && b.end_time)
+      .filter((b) => !isBlockAllDay(b) && b.start_time && b.end_time)
       .map((b) => ({
         ...b,
         _isSchoolOverlay: false,
@@ -527,7 +734,6 @@ export function mountDailyPlanner({
       const s = timeToMinutes(block.start_time);
       const e = timeToMinutes(block.end_time);
       if (s === null || e === null || e <= s) continue;
-      // Release finished columns
       for (let i = activeColumns.length - 1; i >= 0; i -= 1) {
         if (activeColumns[i].end <= s) activeColumns.splice(i, 1);
       }
@@ -538,7 +744,6 @@ export function mountDailyPlanner({
       activeColumns.push(entry);
       positioned.push(entry);
     }
-    // Compute max simultaneous columns per overlapping cluster
     for (const item of positioned) {
       let maxCol = item.col;
       for (const other of positioned) {
@@ -587,10 +792,10 @@ export function mountDailyPlanner({
 
     const blocksHtml = positioned
       .map(({ block, start, end, col, colCount }) => {
-        const clampedStart = Math.max(startMins, Math.min(endMins - 15, start));
-        const clampedEnd = Math.max(clampedStart + 25, Math.min(endMins, end));
+        const clampedStart = Math.max(startMins, Math.min(endMins - PLANNER_MIN_DURATION_MINUTES, start));
+        const clampedEnd = Math.max(clampedStart + PLANNER_MIN_DURATION_MINUTES, Math.min(endMins, end));
         const top = ((clampedStart - startMins) / 60) * pxPerHour;
-        const height = Math.max(38, ((clampedEnd - clampedStart) / 60) * pxPerHour - 3);
+        const height = Math.max(36, ((clampedEnd - clampedStart) / 60) * pxPerHour - 3);
         const widthPct = 100 / colCount;
         const leftPct = Math.min(col, colCount - 1) * widthPct;
         const safeColor = sanitizeHexColor(block.color_hex, "#2563eb");
@@ -598,6 +803,7 @@ export function mountDailyPlanner({
         const durLabel = formatDurationMinutes(block.start_time, block.end_time);
         const isOverlap = summary.overlaps.has(String(block.id));
         const isCompact = height < 56;
+        const isEditable = !block._isSchoolOverlay;
         const kindLabel = block._isSchoolOverlay
           ? catLabel
           : block.block_kind === "preset"
@@ -606,25 +812,51 @@ export function mountDailyPlanner({
 
         return `
           <article
-            class="sf-dp-block${block.is_completed ? " is-done" : ""}${block._isSchoolOverlay ? " is-school" : ""}${isCompact ? " is-compact" : ""}"
-            style="--dp-color:${safeColor};top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${leftPct.toFixed(2)}% + 2px);width:calc(${widthPct.toFixed(2)}% - 6px);"
+            class="sf-dp-block${block.is_completed ? " is-done" : ""}${block._isSchoolOverlay ? " is-school" : " is-editable"}${
+              isCompact ? " is-compact" : ""
+            }${isOverlap ? " is-overlap" : ""}"
+            style="--dp-color:${safeColor};top:${top.toFixed(1)}px;height:${height.toFixed(1)}px;left:calc(${leftPct.toFixed(
+              2
+            )}% + 2px);width:calc(${widthPct.toFixed(2)}% - 6px);"
             data-dp-block-id="${esc(block.id)}"
+            ${isEditable ? 'data-dp-editable="true" tabindex="0"' : ""}
+            aria-label="${esc(block.title)}, ${esc(formatTimeDisplay(block.start_time))} to ${esc(
+              formatTimeDisplay(block.end_time)
+            )}${isOverlap ? ", overlaps another activity" : ""}${
+              isEditable ? ". Drag to move or drag edges to resize in 15-minute steps." : ""
+            }"
           >
+            ${
+              isEditable
+                ? `<div class="sf-dp-resize-handle sf-dp-resize-handle--top" data-dp-resize="top" data-dp-block-id="${esc(
+                    block.id
+                  )}" role="separator" aria-orientation="horizontal" aria-label="Resize start time of ${esc(
+                    block.title
+                  )}" title="Drag top edge to adjust start time (15-min steps)">
+                    <span class="sf-dp-resize-bar" aria-hidden="true"></span>
+                  </div>`
+                : ""
+            }
             <div class="sf-dp-block-head">
               ${
                 block._isSchoolOverlay
                   ? `<span class="sf-dp-color-dot" style="background:${safeColor}" aria-hidden="true"></span>`
-                  : `<button type="button" class="sf-dp-check-btn${block.is_completed ? " is-checked" : ""}" data-dp-toggle="${esc(
+                  : `<span class="sf-dp-drag-grip" data-dp-drag-handle="${esc(
                       block.id
-                    )}" aria-label="${block.is_completed ? "Mark incomplete" : "Mark complete"}" aria-pressed="${
-                      block.is_completed ? "true" : "false"
-                    }">${block.is_completed ? "✓" : ""}</button>`
+                    )}" title="Drag to move in 15-min steps" aria-label="Drag ${esc(block.title)} to move">⋮⋮</span>
+                     <button type="button" class="sf-dp-check-btn${block.is_completed ? " is-checked" : ""}" data-dp-toggle="${esc(
+                       block.id
+                     )}" aria-label="${block.is_completed ? "Mark incomplete" : "Mark complete"}" aria-pressed="${
+                       block.is_completed ? "true" : "false"
+                     }">${block.is_completed ? "✓" : ""}</button>`
               }
               <div class="sf-dp-block-title-wrap">
                 <strong class="sf-dp-block-title">${esc(block.title)}</strong>
                 <div class="sf-dp-block-meta">
-                  <span>${esc(formatTimeDisplay(block.start_time))} – ${esc(formatTimeDisplay(block.end_time))}</span>
-                  ${durLabel ? `<span aria-hidden="true">·</span><span>${esc(durLabel)}</span>` : ""}
+                  <span data-dp-block-time>${esc(formatTimeDisplay(block.start_time))} – ${esc(
+                    formatTimeDisplay(block.end_time)
+                  )}</span>
+                  ${durLabel ? `<span aria-hidden="true">·</span><span data-dp-block-dur>${esc(durLabel)}</span>` : ""}
                   <span aria-hidden="true">·</span>
                   <span>${esc(kindLabel)}</span>
                   ${isOverlap ? `<span aria-hidden="true">·</span><span class="sf-dp-overlap-flag">Overlap</span>` : ""}
@@ -634,14 +866,25 @@ export function mountDailyPlanner({
                 block._isSchoolOverlay
                   ? `<span class="sf-dp-readonly-tag">School</span>`
                   : `<div class="sf-dp-block-actions">
-                      <button type="button" class="sf-dp-icon-btn" data-dp-edit="${esc(block.id)}" aria-label="Edit ${esc(block.title)}" title="Edit">Edit</button>
-                      <button type="button" class="sf-dp-icon-btn is-danger" data-dp-delete="${esc(block.id)}" aria-label="Delete ${esc(block.title)}" title="Remove">×</button>
+                      <button type="button" class="sf-dp-icon-btn" data-dp-edit="${esc(block.id)}" aria-label="Edit ${esc(
+                        block.title
+                      )}" title="Edit details">Edit</button>
+                      <button type="button" class="sf-dp-icon-btn is-danger" data-dp-delete="${esc(
+                        block.id
+                      )}" aria-label="Delete ${esc(block.title)}" title="Remove">×</button>
                     </div>`
               }
             </div>
+            ${!isCompact && block.notes ? `<p class="sf-dp-block-notes">${esc(block.notes)}</p>` : ""}
             ${
-              !isCompact && block.notes
-                ? `<p class="sf-dp-block-notes">${esc(block.notes)}</p>`
+              isEditable
+                ? `<div class="sf-dp-resize-handle sf-dp-resize-handle--bottom" data-dp-resize="bottom" data-dp-block-id="${esc(
+                    block.id
+                  )}" role="separator" aria-orientation="horizontal" aria-label="Resize end time of ${esc(
+                    block.title
+                  )}" title="Drag bottom edge to adjust end time (15-min steps)">
+                    <span class="sf-dp-resize-bar" aria-hidden="true"></span>
+                  </div>`
                 : ""
             }
           </article>
@@ -650,11 +893,16 @@ export function mountDailyPlanner({
       .join("");
 
     return `
-      <div class="sf-dp-timeline-wrap">
-        <div class="sf-dp-timeline-canvas" style="height:${totalHeight}px">
+      ${renderOverlapBanner(summary)}
+      ${renderAllDayBand()}
+      <p class="sf-dp-drag-hint">Drag blocks or top/bottom edges to reposition in 15-min steps (on touch: drag the grip handle or press &amp; hold a block).</p>
+      <div class="sf-dp-timeline-wrap" data-dp-timeline-wrap>
+        <div class="sf-dp-timeline-canvas" data-dp-timeline-canvas style="height:${totalHeight}px">
           ${hourRowsHtml}
-          <div class="sf-dp-blocks-layer">
+          <div class="sf-dp-blocks-layer" data-dp-blocks-layer>
             ${nowLineHtml}
+            <div class="sf-dp-drop-ghost" data-dp-drop-ghost hidden aria-hidden="true"></div>
+            <div class="sf-dp-drag-hud" data-dp-drag-hud hidden role="status" aria-live="polite"></div>
             ${blocksHtml}
           </div>
         </div>
@@ -673,7 +921,7 @@ export function mountDailyPlanner({
   function renderRightPanel() {
     ensureQuickAddDefaults();
     const cats = preferences.categories || [];
-    const flexibleTasks = blocks.filter((b) => !b.start_time || !b.end_time);
+    const flexibleTasks = blocks.filter((b) => !isBlockAllDay(b) && (!b.start_time || !b.end_time));
     const dueItems = Array.isArray(overlays.dueItems) ? overlays.dueItems : [];
     const announcements = Array.isArray(overlays.announcements) ? overlays.announcements : [];
 
@@ -778,6 +1026,13 @@ export function mountDailyPlanner({
           .join("")
       : `<li class="sf-dp-muted-line">No active school announcements for you right now.</li>`;
 
+    const quickPlaceholder =
+      quickAddMode === "all_day"
+        ? "Add all-day item (e.g., Sports Day, Project Deadline)"
+        : quickAddMode === "task"
+          ? "Add flexible task for today"
+          : "Add activity (e.g., Revise Algebra)";
+
     return `
       <aside class="sf-dp-sidebar" aria-label="Daily focus, goals, quick add, and school items">
         <!-- Quick Add -->
@@ -786,6 +1041,7 @@ export function mountDailyPlanner({
             <h3>Quick Add</h3>
             <div class="sf-dp-seg" role="group" aria-label="Quick add mode">
               <button type="button" class="${quickAddMode === "timed" ? "active" : ""}" data-dp-quick-mode="timed">Time Block</button>
+              <button type="button" class="${quickAddMode === "all_day" ? "active" : ""}" data-dp-quick-mode="all_day">All-day</button>
               <button type="button" class="${quickAddMode === "task" ? "active" : ""}" data-dp-quick-mode="task">Task Only</button>
             </div>
           </div>
@@ -795,7 +1051,7 @@ export function mountDailyPlanner({
               name="title"
               maxlength="160"
               required
-              placeholder="${quickAddMode === "timed" ? "Add activity (e.g., Revise Algebra)" : "Add flexible task for today"}"
+              placeholder="${esc(quickPlaceholder)}"
               aria-label="Activity title"
             />
             ${
@@ -803,11 +1059,11 @@ export function mountDailyPlanner({
                 ? `<div class="sf-dp-time-pair">
                     <label>
                       <span>Start</span>
-                      <input type="time" name="start_time" value="15:00" required />
+                      <input type="time" name="start_time" value="15:00" step="900" required />
                     </label>
                     <label>
                       <span>End</span>
-                      <input type="time" name="end_time" value="16:00" required />
+                      <input type="time" name="end_time" value="16:00" step="900" required />
                     </label>
                   </div>`
                 : ""
@@ -844,7 +1100,7 @@ export function mountDailyPlanner({
           </form>
         </section>
 
-        <!-- Preach My Gospel: Daily Focus & Top Goals -->
+        <!-- Daily Focus & Top Goals -->
         <section class="sf-dp-side-section">
           <div class="sf-dp-side-head">
             <h3>Daily Focus &amp; Goals</h3>
@@ -919,6 +1175,14 @@ export function mountDailyPlanner({
     if (!blockModalState) return "";
     const { mode, draft, id } = blockModalState;
     const cats = preferences.categories || [];
+    const scheduleType = draft.scheduleType || "timed";
+    const modalConflicts =
+      scheduleType === "timed" && draft.plan_date === activeDate
+        ? findBlockConflicts(
+            { id: id || "__draft__", start_time: draft.start_time, end_time: draft.end_time, is_all_day: false },
+            getAllTimedBlocksForConflictCheck()
+          )
+        : [];
     return `
       <div class="sf-dp-modal-backdrop" data-dp-modal-close="block">
         <div class="sf-dp-modal" role="dialog" aria-modal="true" aria-labelledby="sfDpBlockModalTitle">
@@ -927,9 +1191,10 @@ export function mountDailyPlanner({
             <button type="button" class="sf-dp-icon-btn" data-dp-modal-close="block" aria-label="Close modal">×</button>
           </div>
           <form class="sf-dp-modal-form" data-dp-form="block-modal">
+            <input type="hidden" name="schedule_type" value="${esc(scheduleType)}" />
             <label class="sf-dp-field-label">
               <span>Activity title</span>
-              <input type="text" name="title" maxlength="160" required value="${esc(draft.title)}" placeholder="e.g., Personal Scripture & Study / Lesson Prep" />
+              <input type="text" name="title" maxlength="160" required value="${esc(draft.title)}" placeholder="e.g., Focused Reading &amp; Study / Lesson Prep" />
             </label>
             <div class="sf-dp-modal-row">
               <label class="sf-dp-field-label">
@@ -945,23 +1210,37 @@ export function mountDailyPlanner({
                 </select>
               </label>
             </div>
-            <label class="sf-dp-checkbox-line">
-              <input type="checkbox" name="is_timed" ${draft.isTimed ? "checked" : ""} data-dp-modal-toggle-timed />
-              <span>Schedule in a specific time block</span>
-            </label>
+            <div class="sf-dp-field-label">
+              <span>Schedule placement</span>
+              <div class="sf-dp-seg sf-dp-seg--full" role="group" aria-label="Schedule placement">
+                <button type="button" class="${scheduleType === "timed" ? "active" : ""}" data-dp-modal-schedule-type="timed">Time Block</button>
+                <button type="button" class="${scheduleType === "all_day" ? "active" : ""}" data-dp-modal-schedule-type="all_day">All-day</button>
+                <button type="button" class="${scheduleType === "task" ? "active" : ""}" data-dp-modal-schedule-type="task">Unscheduled Task</button>
+              </div>
+            </div>
             ${
-              draft.isTimed
+              scheduleType === "timed"
                 ? `<div class="sf-dp-modal-row">
                     <label class="sf-dp-field-label">
                       <span>Start time</span>
-                      <input type="time" name="start_time" required value="${esc(draft.start_time)}" />
+                      <input type="time" name="start_time" step="900" required value="${esc(draft.start_time)}" data-dp-modal-time="start_time" />
                     </label>
                     <label class="sf-dp-field-label">
                       <span>End time</span>
-                      <input type="time" name="end_time" required value="${esc(draft.end_time)}" />
+                      <input type="time" name="end_time" step="900" required value="${esc(draft.end_time)}" data-dp-modal-time="end_time" />
                     </label>
-                  </div>`
-                : ""
+                  </div>
+                  ${
+                    modalConflicts.length
+                      ? `<div class="sf-dp-overlap-banner sf-dp-overlap-banner--compact" role="status">
+                          <strong class="sf-dp-overlap-banner-title">Overlap warning:</strong>
+                          <span class="sf-dp-overlap-banner-text">${esc(describeConflicts(modalConflicts))}. You can still save or pick a different time.</span>
+                        </div>`
+                      : ""
+                  }`
+                : scheduleType === "all_day"
+                  ? `<p class="sf-dp-muted-line">Appears in the All-day band above the hourly timeline without blocking specific hours.</p>`
+                  : `<p class="sf-dp-muted-line">Appears in your Unscheduled Tasks checklist for this day.</p>`
             }
             <div class="sf-dp-modal-row">
               <label class="sf-dp-field-label">
@@ -1171,6 +1450,18 @@ export function mountDailyPlanner({
             <span aria-hidden="true">·</span>
             <span>${summary.schoolEventsCount} school period${summary.schoolEventsCount === 1 ? "" : "s"}</span>
             ${
+              summary.allDayCount
+                ? `<span aria-hidden="true">·</span><span>${summary.allDayCount} all-day</span>`
+                : ""
+            }
+            ${
+              summary.overlapPairs.length
+                ? `<span aria-hidden="true">·</span><span class="is-warning">${summary.overlapPairs.length} overlap${
+                    summary.overlapPairs.length === 1 ? "" : "s"
+                  }</span>`
+                : ""
+            }
+            ${
               summary.dueTodayCount
                 ? `<span aria-hidden="true">·</span><span class="is-accent">${summary.dueTodayCount} due today</span>`
                 : ""
@@ -1226,8 +1517,483 @@ export function mountDailyPlanner({
     `;
   }
 
+  // =========================================================================
+  // Direct Drag-and-Drop Move & Top/Bottom Edge Resize (Mouse + Android Touch)
+  // Uses Pointer Events + setPointerCapture + 15-minute snapping + live HUD
+  // =========================================================================
+
+  function clearDragVisuals() {
+    if (!containerEl) return;
+    const wrap = containerEl.querySelector("[data-dp-timeline-wrap]");
+    wrap?.classList.remove("is-drag-active");
+    const zone = containerEl.querySelector("[data-dp-allday-zone]");
+    zone?.classList.remove("is-drop-target");
+    const ghost = containerEl.querySelector("[data-dp-drop-ghost]");
+    if (ghost) {
+      ghost.hidden = true;
+      ghost.classList.remove("is-conflict");
+    }
+    const hud = containerEl.querySelector("[data-dp-drag-hud]");
+    if (hud) {
+      hud.hidden = true;
+      hud.classList.remove("is-conflict");
+    }
+    containerEl.querySelectorAll(".sf-dp-block.is-dragging, .sf-dp-allday-item.is-dragging").forEach((el) => {
+      el.classList.remove("is-dragging", "is-conflict-live");
+    });
+  }
+
+  function cancelDragSession({ restoreDom = true } = {}) {
+    if (!dragSession) return;
+    if (dragSession.holdTimer) clearTimeout(dragSession.holdTimer);
+    try {
+      dragSession.captureEl?.releasePointerCapture?.(dragSession.pointerId);
+    } catch {
+      // Ignore if pointer capture already released
+    }
+    const wasActive = dragSession.active;
+    const origEl = dragSession.blockEl;
+    const origStyle = dragSession.origStyle;
+    dragSession = null;
+    clearDragVisuals();
+    if (restoreDom && wasActive && origEl && origStyle) {
+      origEl.style.top = origStyle.top;
+      origEl.style.height = origStyle.height;
+    }
+  }
+
+  function activateDragSession(session) {
+    if (!session || session.active) return;
+    session.active = true;
+    try {
+      session.captureEl?.setPointerCapture?.(session.pointerId);
+    } catch {
+      // Some synthetic or touch targets may not allow capture; document listeners remain active
+    }
+    if (session.pointerType === "touch" && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      try {
+        navigator.vibrate(12);
+      } catch {
+        // Vibration optional
+      }
+    }
+    const wrap = containerEl?.querySelector("[data-dp-timeline-wrap]");
+    wrap?.classList.add("is-drag-active");
+    session.blockEl?.classList.add("is-dragging");
+    updateDragPreview(session.lastClientX, session.lastClientY);
+  }
+
+  function isPointerOverElement(el, clientX, clientY, pad = 10) {
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    return (
+      clientX >= rect.left - pad &&
+      clientX <= rect.right + pad &&
+      clientY >= rect.top - pad &&
+      clientY <= rect.bottom + pad
+    );
+  }
+
+  function updateDragPreview(clientX, clientY) {
+    if (!dragSession || !dragSession.active || !containerEl) return;
+    const bounds = dragSession.bounds;
+    const ghost = containerEl.querySelector("[data-dp-drop-ghost]");
+    const hud = containerEl.querySelector("[data-dp-drag-hud]");
+    const allDayZone = containerEl.querySelector("[data-dp-allday-zone]");
+    const canvas = containerEl.querySelector("[data-dp-timeline-canvas]");
+    const otherTimed = dragSession.otherTimed;
+
+    if (dragSession.mode === "allday-to-timed") {
+      const overCanvas = isPointerOverElement(canvas, clientX, clientY, 8);
+      dragSession.dropToTimed = overCanvas;
+      if (!overCanvas || !canvas) {
+        if (ghost) ghost.hidden = true;
+        if (hud) {
+          hud.hidden = false;
+          hud.style.top = "8px";
+          hud.classList.remove("is-conflict");
+          hud.textContent = "Drag down onto the timeline to assign a time slot";
+        }
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      const relY = Math.max(0, Math.min(rect.height - 16, clientY - rect.top));
+      const rawStart = bounds.startMins + (relY / bounds.pxPerHour) * 60;
+      const snappedStart = Math.max(
+        bounds.startMins,
+        Math.min(bounds.endMins - 60, snapMinutes(rawStart, PLANNER_SNAP_MINUTES))
+      );
+      const snappedEnd = Math.min(bounds.endMins, snappedStart + 60);
+      const next = {
+        startMins: snappedStart,
+        endMins: snappedEnd,
+        start_time: minutesToTime(snappedStart),
+        end_time: minutesToTime(snappedEnd),
+      };
+      dragSession.preview = { is_all_day: false, ...next };
+      const conflicts = findBlockConflicts({ id: dragSession.blockId, ...next }, otherTimed);
+      dragSession.conflicts = conflicts;
+
+      const topPx = ((next.startMins - bounds.startMins) / 60) * bounds.pxPerHour;
+      const heightPx = Math.max(36, ((next.endMins - next.startMins) / 60) * bounds.pxPerHour - 3);
+      if (ghost) {
+        ghost.hidden = false;
+        ghost.style.top = `${topPx.toFixed(1)}px`;
+        ghost.style.height = `${heightPx.toFixed(1)}px`;
+        ghost.classList.toggle("is-conflict", conflicts.length > 0);
+      }
+      if (hud) {
+        hud.hidden = false;
+        hud.style.top = `${Math.max(4, topPx - 32).toFixed(1)}px`;
+        hud.classList.toggle("is-conflict", conflicts.length > 0);
+        const dur = formatDurationMinutes(next.start_time, next.end_time);
+        const conflictNote = conflicts.length ? ` · ${describeConflicts(conflicts)}` : "";
+        hud.textContent = `${formatTimeDisplay(next.start_time)} – ${formatTimeDisplay(next.end_time)} (${dur})${conflictNote}`;
+      }
+      return;
+    }
+
+    // Moving a timed block upward over the All-day band converts it to All-day
+    if (dragSession.mode === "move" && allDayZone && isPointerOverElement(allDayZone, clientX, clientY, 6)) {
+      dragSession.dropToAllDay = true;
+      dragSession.preview = { is_all_day: true, start_time: null, end_time: null };
+      dragSession.conflicts = [];
+      allDayZone.classList.add("is-drop-target");
+      if (ghost) ghost.hidden = true;
+      if (hud) {
+        hud.hidden = false;
+        hud.style.top = "6px";
+        hud.classList.remove("is-conflict");
+        hud.textContent = `Drop to make "${dragSession.title}" All-day`;
+      }
+      return;
+    }
+
+    dragSession.dropToAllDay = false;
+    allDayZone?.classList.remove("is-drop-target");
+
+    const deltaPx = clientY - dragSession.startClientY;
+    const deltaMinutes = (deltaPx / bounds.pxPerHour) * 60;
+    let next = null;
+    if (dragSession.mode === "move") {
+      next = computeMovedBlockTimes({
+        startMins: dragSession.origStartMins,
+        endMins: dragSession.origEndMins,
+        deltaMinutes,
+        minStartMins: bounds.startMins,
+        maxEndMins: bounds.endMins,
+        step: PLANNER_SNAP_MINUTES,
+      });
+    } else {
+      next = computeResizedBlockTimes({
+        startMins: dragSession.origStartMins,
+        endMins: dragSession.origEndMins,
+        edge: dragSession.mode === "resize-top" ? "top" : "bottom",
+        deltaMinutes,
+        minStartMins: bounds.startMins,
+        maxEndMins: bounds.endMins,
+        step: PLANNER_SNAP_MINUTES,
+        minDuration: PLANNER_MIN_DURATION_MINUTES,
+      });
+    }
+    if (!next) return;
+
+    dragSession.preview = { is_all_day: false, ...next };
+    const conflicts = findBlockConflicts({ id: dragSession.blockId, ...next }, otherTimed);
+    dragSession.conflicts = conflicts;
+
+    const topPx = ((next.startMins - bounds.startMins) / 60) * bounds.pxPerHour;
+    const heightPx = Math.max(36, ((next.endMins - next.startMins) / 60) * bounds.pxPerHour - 3);
+
+    if (dragSession.blockEl) {
+      dragSession.blockEl.style.top = `${topPx.toFixed(1)}px`;
+      dragSession.blockEl.style.height = `${heightPx.toFixed(1)}px`;
+      dragSession.blockEl.classList.toggle("is-conflict-live", conflicts.length > 0);
+      const timeEl = dragSession.blockEl.querySelector("[data-dp-block-time]");
+      if (timeEl) timeEl.textContent = `${formatTimeDisplay(next.start_time)} – ${formatTimeDisplay(next.end_time)}`;
+      const durEl = dragSession.blockEl.querySelector("[data-dp-block-dur]");
+      if (durEl) durEl.textContent = formatDurationMinutes(next.start_time, next.end_time);
+    }
+
+    if (ghost) {
+      ghost.hidden = false;
+      ghost.style.top = `${topPx.toFixed(1)}px`;
+      ghost.style.height = `${heightPx.toFixed(1)}px`;
+      ghost.classList.toggle("is-conflict", conflicts.length > 0);
+    }
+
+    if (hud) {
+      hud.hidden = false;
+      const hudTop = topPx > 38 ? topPx - 34 : Math.min(bounds.totalHeight - 32, topPx + heightPx + 6);
+      hud.style.top = `${hudTop.toFixed(1)}px`;
+      hud.classList.toggle("is-conflict", conflicts.length > 0);
+      const dur = formatDurationMinutes(next.start_time, next.end_time);
+      const conflictNote = conflicts.length ? ` · ${describeConflicts(conflicts)}` : "";
+      hud.textContent = `${formatTimeDisplay(next.start_time)} – ${formatTimeDisplay(next.end_time)} (${dur})${conflictNote}`;
+    }
+  }
+
+  function onPointerDown(event) {
+    if (!containerEl || !containerEl.contains(event.target)) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (blockModalState || customizeModalOpen) return;
+
+    // 1. Top or bottom resize edge handle
+    const resizeHandle = event.target.closest("[data-dp-resize]");
+    if (resizeHandle) {
+      const blockId = resizeHandle.dataset.dpBlockId;
+      const edge = resizeHandle.dataset.dpResize === "top" ? "top" : "bottom";
+      const existing = blocks.find((b) => b.id === blockId);
+      const blockEl = resizeHandle.closest("[data-dp-block-id]");
+      if (!existing || !blockEl || isBlockAllDay(existing)) return;
+      const sMins = timeToMinutes(existing.start_time);
+      const eMins = timeToMinutes(existing.end_time);
+      if (sMins === null || eMins === null) return;
+      event.preventDefault();
+      dragSession = {
+        mode: edge === "top" ? "resize-top" : "resize-bottom",
+        blockId,
+        title: existing.title,
+        pointerId: event.pointerId,
+        pointerType: event.pointerType || "mouse",
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        lastClientX: event.clientX,
+        lastClientY: event.clientY,
+        origStartMins: sMins,
+        origEndMins: eMins,
+        origStyle: { top: blockEl.style.top, height: blockEl.style.height },
+        blockEl,
+        captureEl: resizeHandle,
+        bounds: getScheduleBounds(),
+        otherTimed: getAllTimedBlocksForConflictCheck().filter((b) => String(b.id) !== String(blockId)),
+        active: false,
+        preview: null,
+        conflicts: [],
+        holdTimer: null,
+      };
+      activateDragSession(dragSession);
+      return;
+    }
+
+    // 2. All-day drag handle -> drag down onto timeline
+    const allDayGrip = event.target.closest("[data-dp-allday-drag]");
+    if (allDayGrip) {
+      const blockId = allDayGrip.dataset.dpAlldayDrag;
+      const existing = blocks.find((b) => b.id === blockId);
+      const itemEl = allDayGrip.closest("[data-dp-allday-id]");
+      if (!existing || !itemEl) return;
+      event.preventDefault();
+      dragSession = {
+        mode: "allday-to-timed",
+        blockId,
+        title: existing.title,
+        pointerId: event.pointerId,
+        pointerType: event.pointerType || "mouse",
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        lastClientX: event.clientX,
+        lastClientY: event.clientY,
+        blockEl: itemEl,
+        captureEl: allDayGrip,
+        bounds: getScheduleBounds(),
+        otherTimed: getAllTimedBlocksForConflictCheck().filter((b) => String(b.id) !== String(blockId)),
+        active: false,
+        dropToTimed: false,
+        preview: null,
+        conflicts: [],
+        holdTimer: null,
+      };
+      activateDragSession(dragSession);
+      return;
+    }
+
+    // 3. Explicit drag grip on a timed block (immediate on mouse + Android touch)
+    const dragGrip = event.target.closest("[data-dp-drag-handle]");
+    if (dragGrip) {
+      const blockId = dragGrip.dataset.dpDragHandle;
+      const existing = blocks.find((b) => b.id === blockId);
+      const blockEl = dragGrip.closest("[data-dp-block-id]");
+      if (!existing || !blockEl || isBlockAllDay(existing)) return;
+      const sMins = timeToMinutes(existing.start_time);
+      const eMins = timeToMinutes(existing.end_time);
+      if (sMins === null || eMins === null) return;
+      event.preventDefault();
+      dragSession = {
+        mode: "move",
+        blockId,
+        title: existing.title,
+        pointerId: event.pointerId,
+        pointerType: event.pointerType || "mouse",
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        lastClientX: event.clientX,
+        lastClientY: event.clientY,
+        origStartMins: sMins,
+        origEndMins: eMins,
+        origStyle: { top: blockEl.style.top, height: blockEl.style.height },
+        blockEl,
+        captureEl: dragGrip,
+        bounds: getScheduleBounds(),
+        otherTimed: getAllTimedBlocksForConflictCheck().filter((b) => String(b.id) !== String(blockId)),
+        active: false,
+        dropToAllDay: false,
+        preview: null,
+        conflicts: [],
+        holdTimer: null,
+      };
+      activateDragSession(dragSession);
+      return;
+    }
+
+    // 4. Body of an editable timed block (mouse: drag > 5px; touch: 260ms long-press so scrolling works smoothly)
+    const editableBlock = event.target.closest('[data-dp-editable="true"]');
+    if (!editableBlock) return;
+    if (event.target.closest("button, a, input, select, textarea")) return;
+
+    const blockId = editableBlock.dataset.dpBlockId;
+    const existing = blocks.find((b) => b.id === blockId);
+    if (!existing || isBlockAllDay(existing)) return;
+    const sMins = timeToMinutes(existing.start_time);
+    const eMins = timeToMinutes(existing.end_time);
+    if (sMins === null || eMins === null) return;
+
+    const pointerType = event.pointerType || "mouse";
+    const session = {
+      mode: "move",
+      blockId,
+      title: existing.title,
+      pointerId: event.pointerId,
+      pointerType,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      lastClientX: event.clientX,
+      lastClientY: event.clientY,
+      origStartMins: sMins,
+      origEndMins: eMins,
+      origStyle: { top: editableBlock.style.top, height: editableBlock.style.height },
+      blockEl: editableBlock,
+      captureEl: editableBlock,
+      bounds: getScheduleBounds(),
+      otherTimed: getAllTimedBlocksForConflictCheck().filter((b) => String(b.id) !== String(blockId)),
+      active: false,
+      dropToAllDay: false,
+      preview: null,
+      conflicts: [],
+      holdTimer: null,
+    };
+
+    if (pointerType === "touch" || pointerType === "pen") {
+      session.holdTimer = setTimeout(() => {
+        if (dragSession === session && !session.active) {
+          activateDragSession(session);
+        }
+      }, 260);
+    }
+    dragSession = session;
+  }
+
+  function onPointerMove(event) {
+    if (!dragSession || event.pointerId !== dragSession.pointerId) return;
+    dragSession.lastClientX = event.clientX;
+    dragSession.lastClientY = event.clientY;
+
+    if (!dragSession.active) {
+      const dist = Math.hypot(event.clientX - dragSession.startClientX, event.clientY - dragSession.startClientY);
+      if (dragSession.pointerType === "touch" || dragSession.pointerType === "pen") {
+        // User is scrolling the page vertically before long-press completes -> cancel cleanly
+        if (dist > 9) {
+          cancelDragSession({ restoreDom: false });
+        }
+        return;
+      }
+      if (dist > 5) {
+        activateDragSession(dragSession);
+      } else {
+        return;
+      }
+    }
+
+    event.preventDefault();
+    updateDragPreview(event.clientX, event.clientY);
+  }
+
+  function onTouchMoveGuard(event) {
+    // Critical for Android Chrome: prevent native scroll/pull-to-refresh while an active drag or resize is in progress
+    if (dragSession?.active) {
+      event.preventDefault();
+    }
+  }
+
+  function onPointerUp(event) {
+    if (!dragSession || event.pointerId !== dragSession.pointerId) return;
+    const finished = dragSession;
+    if (finished.holdTimer) clearTimeout(finished.holdTimer);
+    try {
+      finished.captureEl?.releasePointerCapture?.(finished.pointerId);
+    } catch {
+      // Ignore
+    }
+    dragSession = null;
+    clearDragVisuals();
+
+    if (!finished.active) return;
+    suppressNextClickUntil = Date.now() + 260;
+
+    if (finished.mode === "allday-to-timed") {
+      if (finished.dropToTimed && finished.preview?.start_time && finished.preview?.end_time) {
+        repositionBlock(
+          finished.blockId,
+          {
+            is_all_day: false,
+            start_time: finished.preview.start_time,
+            end_time: finished.preview.end_time,
+          },
+          { actionLabel: "Scheduled" }
+        );
+      }
+      return;
+    }
+
+    if (finished.dropToAllDay) {
+      repositionBlock(finished.blockId, { is_all_day: true }, { actionLabel: "Moved" });
+      return;
+    }
+
+    const preview = finished.preview;
+    if (!preview || !preview.start_time || !preview.end_time) {
+      render();
+      return;
+    }
+    const changed = preview.startMins !== finished.origStartMins || preview.endMins !== finished.origEndMins;
+    if (!changed) {
+      render();
+      return;
+    }
+
+    repositionBlock(
+      finished.blockId,
+      {
+        is_all_day: false,
+        start_time: preview.start_time,
+        end_time: preview.end_time,
+      },
+      { actionLabel: finished.mode === "move" ? "Moved" : "Resized" }
+    );
+  }
+
+  function onPointerCancel(event) {
+    if (!dragSession || event.pointerId !== dragSession.pointerId) return;
+    cancelDragSession({ restoreDom: true });
+  }
+
   // Event delegation on containerEl
   function onClick(event) {
+    if (Date.now() < suppressNextClickUntil) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const target = event.target;
     if (!target || !containerEl.contains(target)) return;
 
@@ -1253,7 +2019,8 @@ export function mountDailyPlanner({
     }
     const quickModeBtn = target.closest("[data-dp-quick-mode]");
     if (quickModeBtn) {
-      quickAddMode = quickModeBtn.dataset.dpQuickMode === "task" ? "task" : "timed";
+      const m = quickModeBtn.dataset.dpQuickMode;
+      quickAddMode = m === "all_day" ? "all_day" : m === "task" ? "task" : "timed";
       render();
       return;
     }
@@ -1266,7 +2033,8 @@ export function mountDailyPlanner({
     const actionBtn = target.closest("[data-dp-action]");
     if (actionBtn) {
       const act = actionBtn.dataset.dpAction;
-      if (act === "new-block") openBlockModal("create");
+      if (act === "new-block") openBlockModal("create", { scheduleType: "timed" });
+      else if (act === "new-all-day") openBlockModal("create", { scheduleType: "all_day" });
       else if (act === "apply-presets") applyDailyRoutinePresets();
       else if (act === "customize") openCustomizeModal("categories");
       else if (act === "save-journal") saveDayJournal();
@@ -1275,7 +2043,7 @@ export function mountDailyPlanner({
     const slotBtn = target.closest("[data-dp-slot-start]");
     if (slotBtn) {
       openBlockModal("create", {
-        isTimed: true,
+        scheduleType: "timed",
         start_time: slotBtn.dataset.dpSlotStart,
         end_time: slotBtn.dataset.dpSlotEnd,
       });
@@ -1292,7 +2060,11 @@ export function mountDailyPlanner({
       if (existing) {
         openBlockModal("edit", {
           ...existing,
-          isTimed: Boolean(existing.start_time && existing.end_time),
+          scheduleType: isBlockAllDay(existing)
+            ? "all_day"
+            : existing.start_time && existing.end_time
+              ? "timed"
+              : "task",
         });
       }
       return;
@@ -1310,7 +2082,7 @@ export function mountDailyPlanner({
         const prefix = scope === "parent" ? "Check-in" : scope === "student" ? "Study" : "Prep";
         openBlockModal("create", {
           title: `${prefix}: ${item.title}`,
-          isTimed: true,
+          scheduleType: "timed",
           start_time: "16:30",
           end_time: "17:30",
           category_key: scope === "student" ? "assignment" : scope === "parent" ? "homework_support" : "prep",
@@ -1355,6 +2127,14 @@ export function mountDailyPlanner({
         customizeModalOpen = false;
         customizeDraft = null;
       }
+      render();
+      return;
+    }
+    const modalTypeBtn = target.closest("[data-dp-modal-schedule-type]");
+    if (modalTypeBtn && blockModalState) {
+      const nextType = modalTypeBtn.dataset.dpModalScheduleType;
+      blockModalState.draft.scheduleType =
+        nextType === "all_day" ? "all_day" : nextType === "task" ? "task" : "timed";
       render();
       return;
     }
@@ -1422,9 +2202,9 @@ export function mountDailyPlanner({
       dayState.reflection = target.value;
       return;
     }
-    if (target.hasAttribute("data-dp-modal-toggle-timed") && blockModalState) {
-      blockModalState.draft.isTimed = Boolean(target.checked);
-      render();
+    if (target.dataset?.dpModalTime && blockModalState) {
+      blockModalState.draft[target.dataset.dpModalTime] = target.value;
+      if (event.type === "change") render();
       return;
     }
     if (target.hasAttribute("data-dp-modal-category") && blockModalState) {
@@ -1487,17 +2267,20 @@ export function mountDailyPlanner({
       const title = String(fd.get("title") || "").trim();
       if (!title) return;
       const catKey = String(fd.get("category_key") || quickAddCategory || "study");
-      const startTime = quickAddMode === "timed" ? String(fd.get("start_time") || "") : null;
-      const endTime = quickAddMode === "timed" ? String(fd.get("end_time") || "") : null;
+      const isAllDay = quickAddMode === "all_day";
+      const isTimed = quickAddMode === "timed";
+      const startTime = isTimed ? String(fd.get("start_time") || "") : null;
+      const endTime = isTimed ? String(fd.get("end_time") || "") : null;
       try {
         await createBlock({
           title,
           plan_date: activeDate,
+          is_all_day: isAllDay,
           start_time: startTime,
           end_time: endTime,
           category_key: catKey,
           color_hex: quickAddColor || getCategoryMap().get(catKey)?.color || "#2563eb",
-          block_kind: quickAddMode === "timed" ? "custom" : "task",
+          block_kind: isAllDay ? "all_day" : isTimed ? "custom" : "task",
           priority: "normal",
         });
       } catch (err) {
@@ -1518,17 +2301,27 @@ export function mountDailyPlanner({
 
     if (formType === "block-modal" && blockModalState) {
       const fd = new FormData(form);
-      const isTimed = Boolean(fd.get("is_timed"));
+      const scheduleType = String(fd.get("schedule_type") || blockModalState.draft.scheduleType || "timed");
+      const isAllDay = scheduleType === "all_day";
+      const isTimed = scheduleType === "timed";
+      const prevKind = blockModalState.draft.block_kind || "custom";
       const payload = {
         title: String(fd.get("title") || "").trim(),
         plan_date: String(fd.get("plan_date") || activeDate),
+        is_all_day: isAllDay,
         start_time: isTimed ? String(fd.get("start_time") || "") : null,
         end_time: isTimed ? String(fd.get("end_time") || "") : null,
         category_key: String(fd.get("category_key") || "study"),
         color_hex: sanitizeHexColor(fd.get("color_hex"), blockModalState.draft.color_hex),
         priority: String(fd.get("priority") || "normal"),
         notes: String(fd.get("notes") || "").trim(),
-        block_kind: isTimed ? blockModalState.draft.block_kind || "custom" : "task",
+        block_kind: isAllDay
+          ? "all_day"
+          : isTimed
+            ? prevKind === "all_day" || prevKind === "task"
+              ? "custom"
+              : prevKind
+            : "task",
         source_ref_type: blockModalState.draft.source_ref_type || null,
         source_ref_id: blockModalState.draft.source_ref_id || null,
       };
@@ -1552,13 +2345,61 @@ export function mountDailyPlanner({
 
   function onKeyDown(event) {
     if (event.key === "Escape") {
+      if (dragSession) {
+        cancelDragSession({ restoreDom: true });
+        return;
+      }
       if (blockModalState || customizeModalOpen) {
         blockModalState = null;
         customizeModalOpen = false;
         customizeDraft = null;
         render();
       }
+      return;
     }
+
+    // Keyboard repositioning for focused editable time blocks: ArrowUp/Down moves ±15m; Shift+Arrow resizes end ±15m
+    const focusedBlock = event.target?.closest?.('[data-dp-editable="true"]');
+    if (!focusedBlock || !containerEl?.contains(focusedBlock)) return;
+    if (event.target.closest("button, input, select, textarea")) return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+
+    const blockId = focusedBlock.dataset.dpBlockId;
+    const existing = blocks.find((b) => b.id === blockId);
+    if (!existing || isBlockAllDay(existing)) return;
+    const sMins = timeToMinutes(existing.start_time);
+    const eMins = timeToMinutes(existing.end_time);
+    if (sMins === null || eMins === null) return;
+
+    event.preventDefault();
+    const bounds = getScheduleBounds();
+    const delta = event.key === "ArrowUp" ? -PLANNER_SNAP_MINUTES : PLANNER_SNAP_MINUTES;
+    const next = event.shiftKey
+      ? computeResizedBlockTimes({
+          startMins: sMins,
+          endMins: eMins,
+          edge: "bottom",
+          deltaMinutes: delta,
+          minStartMins: bounds.startMins,
+          maxEndMins: bounds.endMins,
+          step: PLANNER_SNAP_MINUTES,
+          minDuration: PLANNER_MIN_DURATION_MINUTES,
+        })
+      : computeMovedBlockTimes({
+          startMins: sMins,
+          endMins: eMins,
+          deltaMinutes: delta,
+          minStartMins: bounds.startMins,
+          maxEndMins: bounds.endMins,
+          step: PLANNER_SNAP_MINUTES,
+        });
+    if (!next) return;
+    if (next.startMins === sMins && next.endMins === eMins) return;
+    repositionBlock(
+      blockId,
+      { is_all_day: false, start_time: next.start_time, end_time: next.end_time },
+      { actionLabel: event.shiftKey ? "Resized" : "Moved" }
+    );
   }
 
   if (containerEl) {
@@ -1566,15 +2407,21 @@ export function mountDailyPlanner({
     containerEl.addEventListener("input", onInput);
     containerEl.addEventListener("change", onInput);
     containerEl.addEventListener("submit", onSubmit);
+    containerEl.addEventListener("pointerdown", onPointerDown);
   }
   if (typeof document !== "undefined") {
     document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointermove", onPointerMove);
+    document.addEventListener("pointerup", onPointerUp);
+    document.addEventListener("pointercancel", onPointerCancel);
+    document.addEventListener("touchmove", onTouchMoveGuard, { passive: false });
   }
 
   return {
     refresh: (opts = {}) => loadDate(opts.date || activeDate, opts),
     setDate: (dateKey) => loadDate(dateKey),
     reset: () => {
+      cancelDragSession({ restoreDom: false });
       activeSchoolIdentity = "";
       blocks = [];
       dayState = { plan_date: activeDate, daily_focus: "", goals: [], reflection: "", presets_applied: false };
@@ -1584,14 +2431,20 @@ export function mountDailyPlanner({
       if (containerEl) containerEl.innerHTML = "";
     },
     destroy: () => {
+      cancelDragSession({ restoreDom: false });
       if (containerEl) {
         containerEl.removeEventListener("click", onClick);
         containerEl.removeEventListener("input", onInput);
         containerEl.removeEventListener("change", onInput);
         containerEl.removeEventListener("submit", onSubmit);
+        containerEl.removeEventListener("pointerdown", onPointerDown);
       }
       if (typeof document !== "undefined") {
         document.removeEventListener("keydown", onKeyDown);
+        document.removeEventListener("pointermove", onPointerMove);
+        document.removeEventListener("pointerup", onPointerUp);
+        document.removeEventListener("pointercancel", onPointerCancel);
+        document.removeEventListener("touchmove", onTouchMoveGuard, { passive: false });
       }
     },
     getStorageMode: () => storageMode,

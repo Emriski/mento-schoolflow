@@ -10090,6 +10090,364 @@ test("Daily Planner: SQL migration RLS, Vercel 12-function compliance, and all 3
   assert.ok(css.includes(".sf-dp-shell") && css.includes(".sf-dp-spread") && css.includes(":root.dark .sf-dp-"));
 });
 
+// ---------------------------------------------------------------------------
+// 75. Daily Planner Enhancements: Neutral Defaults, All-day, 15-Min Drag/Resize, Android Touch & Overlap Warnings
+// ---------------------------------------------------------------------------
+test("Daily Planner: neutral defaults (no religious/scripture items), 15-min drag/resize, All-day & reposition_block API, Android touch & overlap warnings", async () => {
+  const {
+    PLANNER_MIN_DURATION_MINUTES,
+    PLANNER_SNAP_MINUTES,
+    computeMovedBlockTimes,
+    computeResizedBlockTimes,
+    findBlockConflicts,
+    getDefaultCategoriesForRole,
+    getDefaultPresetsForRole,
+    isBlockAllDay,
+    snapMinutes,
+    summarizeScheduleOverlaps,
+    validateRepositionBlockInput,
+  } = await import("../src/daily-planner-utils.js");
+
+  // 1) Strict neutral defaults audit across all Daily Planner files & role defaults (zero religious/scripture defaults)
+  const religiousTermsRe = /\b(scripture|preach\s+my\s+gospel|missionary|devotional|prayer|bible|gospel|sermon|worship)\b/i;
+  for (const relPath of [
+    "src/daily-planner-utils.js",
+    "src/daily-planner-ui.js",
+    "api/_lib/daily-planner.js",
+    "supabase/migrations/20261228100000_schoolflow_daily_planner.sql",
+    "supabase/migrations/20261228110000_daily_planner_all_day.sql",
+  ]) {
+    const content = fs.readFileSync(path.resolve(relPath), "utf8");
+    assert.ok(!religiousTermsRe.test(content), `${relPath} must not contain religious or scripture planner defaults/copy`);
+  }
+  const fullCss = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  const dpCssStart = fullCss.indexOf("/* =========================================================================\n * SchoolFlow Daily Planner");
+  assert.ok(dpCssStart > 0, "Daily Planner CSS section must exist");
+  const dpCssSlice = fullCss.slice(dpCssStart);
+  assert.ok(!religiousTermsRe.test(dpCssSlice), "Daily Planner CSS section must not contain religious references");
+
+  for (const [portal, role] of [
+    ["student", "student"],
+    ["parent", "parent"],
+    ["staff", "teacher"],
+    ["staff", "admin"],
+    ["staff", "bursar"],
+  ]) {
+    const cats = getDefaultCategoriesForRole(portal, role);
+    const presets = getDefaultPresetsForRole(portal, role);
+    assert.ok(cats.length >= 5, `${portal}/${role} must have neutral default categories`);
+    assert.ok(presets.length >= 5, `${portal}/${role} must have neutral default presets`);
+    for (const c of cats) {
+      assert.ok(!religiousTermsRe.test(`${c.key} ${c.label}`), `Category ${c.label} must be neutral`);
+    }
+    for (const p of presets) {
+      assert.ok(!religiousTermsRe.test(`${p.key} ${p.title} ${p.notes}`), `Preset ${p.title} must be neutral`);
+    }
+  }
+
+  // 2) 15-minute snapping, drag-move, and top/bottom edge resize math
+  assert.equal(PLANNER_SNAP_MINUTES, 15);
+  assert.equal(PLANNER_MIN_DURATION_MINUTES, 15);
+  assert.equal(snapMinutes(52), 45);
+  assert.equal(snapMinutes(53), 60);
+  assert.equal(snapMinutes(90), 90);
+
+  const moved = computeMovedBlockTimes({
+    startMins: 9 * 60,
+    endMins: 10 * 60,
+    deltaMinutes: 22,
+    minStartMins: 6 * 60,
+    maxEndMins: 22 * 60,
+  });
+  assert.equal(moved.start_time, "09:15");
+  assert.equal(moved.end_time, "10:15");
+  assert.equal(moved.durationMinutes, 60);
+
+  const clampedMove = computeMovedBlockTimes({
+    startMins: 21 * 60,
+    endMins: 22 * 60,
+    deltaMinutes: 180,
+    minStartMins: 6 * 60,
+    maxEndMins: 22 * 60,
+  });
+  assert.equal(clampedMove.start_time, "21:00");
+  assert.equal(clampedMove.end_time, "22:00");
+
+  const resizedBottom = computeResizedBlockTimes({
+    startMins: 9 * 60,
+    endMins: 10 * 60,
+    edge: "bottom",
+    deltaMinutes: 34,
+    minStartMins: 6 * 60,
+    maxEndMins: 22 * 60,
+  });
+  assert.equal(resizedBottom.start_time, "09:00");
+  assert.equal(resizedBottom.end_time, "10:30");
+
+  const resizedTopMin = computeResizedBlockTimes({
+    startMins: 9 * 60,
+    endMins: 10 * 60,
+    edge: "top",
+    deltaMinutes: 120, // tries to collapse past end -> must stop at min 15m duration
+    minStartMins: 6 * 60,
+    maxEndMins: 22 * 60,
+  });
+  assert.equal(resizedTopMin.start_time, "09:45");
+  assert.equal(resizedTopMin.end_time, "10:00");
+  assert.equal(resizedTopMin.durationMinutes, 15);
+
+  // 3) Overlap conflict detection & All-day exclusion
+  const allDaySample = { id: "ad-1", title: "Science Fair", is_all_day: true, start_time: null, end_time: null, block_kind: "all_day" };
+  assert.equal(isBlockAllDay(allDaySample), true);
+  const scheduleSample = [
+    allDaySample,
+    { id: "tt-1", title: "Mathematics", start_time: "09:00", end_time: "10:00", _isSchoolOverlay: true },
+    { id: "blk-1", title: "Focused Study", start_time: "09:30", end_time: "10:30", is_all_day: false },
+    { id: "blk-2", title: "Lunch", start_time: "13:00", end_time: "13:45", is_all_day: false },
+  ];
+  const conflicts = findBlockConflicts(scheduleSample[2], scheduleSample);
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].title, "Mathematics");
+  assert.equal(conflicts[0].isSchool, true);
+  assert.equal(findBlockConflicts(allDaySample, scheduleSample).length, 0, "All-day items must not conflict with timed blocks");
+
+  const pairs = summarizeScheduleOverlaps(scheduleSample);
+  assert.equal(pairs.length, 1);
+  assert.equal(pairs[0].involvesSchool, true);
+
+  // Validate reposition input guardrails
+  assert.equal(validateRepositionBlockInput({ id: "b1", start_time: "10:00", end_time: "10:10" }).ok, false);
+  assert.equal(validateRepositionBlockInput({ id: "b1", start_time: "10:00", end_time: "10:15" }).ok, true);
+  assert.equal(validateRepositionBlockInput({ id: "b1", is_all_day: true }).value.block_kind, "all_day");
+
+  // 4) E2E API test for All-day creation, reposition_block (timed <-> all-day, move, resize), and cross-user/cross-tenant isolation
+  __resetFallbackDailyPlannerForTests();
+
+  const TOKENS = {
+    stuA: { token: "tok-stu-v2-1234567890123456", userId: "user-stu-v2", email: "stu@school1.test", schoolId: "sch-v2-1", studentId: "stu-v2-1", role: "student", portal: "student" },
+    staffOther: { token: "tok-staff-v2-1234567890123456", userId: "user-staff-v2", email: "staff@school1.test", schoolId: "sch-v2-1", role: "teacher", portal: "staff" },
+    staffTenant2: { token: "tok-staff-t2-1234567890123456", userId: "user-staff-t2", email: "admin@school2.test", schoolId: "sch-v2-2", role: "admin", portal: "staff" },
+  };
+  const resolveActor = (authHeader = "") => {
+    const bearer = String(authHeader || "").replace(/^Bearer\s+/i, "").trim();
+    return Object.values(TOKENS).find((t) => t.token === bearer) || null;
+  };
+
+  await withMockFetch(async (url, init = {}) => {
+    const urlStr = String(url || "");
+    const actor = resolveActor(init?.headers?.Authorization || init?.headers?.authorization);
+
+    if (urlStr.includes("/auth/v1/user")) {
+      if (!actor) return new Response(JSON.stringify({ message: "Invalid JWT" }), { status: 401 });
+      return new Response(JSON.stringify({ id: actor.userId, email: actor.email, user_metadata: {} }), {
+        status: 200,
+      });
+    }
+    if (urlStr.includes("/rest/v1/student_user_links")) {
+      if (actor?.portal === "student") {
+        return new Response(JSON.stringify([{ school_id: actor.schoolId, student_id: actor.studentId, status: "active" }]), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+      if (!actor) return new Response(JSON.stringify([]), { status: 200 });
+      return new Response(
+        JSON.stringify([{ school_id: actor.schoolId, role_key: actor.role, school_role: actor.role }]),
+        { status: 200 }
+      );
+    }
+    if (urlStr.includes("/rest/v1/rpc/schoolflow_my_school_id")) {
+      return new Response(JSON.stringify(actor?.schoolId || null), { status: 200 });
+    }
+    if (urlStr.includes("/rest/v1/profiles")) {
+      return new Response(
+        JSON.stringify(actor?.portal === "staff" ? [{ id: actor.userId, school_id: actor.schoolId, role: actor.role }] : []),
+        { status: 200 }
+      );
+    }
+    if (urlStr.includes("/rest/v1/daily_planner_")) {
+      return new Response(JSON.stringify({ code: "42P01", message: "relation does not exist" }), { status: 404 });
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  }, async () => {
+      // Create an All-day activity
+      const createAllDay = makeRes();
+      await handleDailyPlannerRequest(
+        makeReq({
+          method: "POST",
+          url: "/api/daily-planner",
+          token: TOKENS.stuA.token,
+          headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-v2-1" },
+          body: {
+            action: "create_block",
+            plan_date: "2026-12-28",
+            title: "Inter-House Sports Day",
+            is_all_day: true,
+            category_key: "break",
+            color_hex: "#0f766e",
+          },
+        }),
+        createAllDay
+      );
+      assert.equal(createAllDay.out.statusCode, 201);
+      assert.equal(createAllDay.out.json.block.is_all_day, true);
+      assert.equal(createAllDay.out.json.block.start_time, null);
+      assert.equal(createAllDay.out.json.block.end_time, null);
+      assert.equal(createAllDay.out.json.block.block_kind, "all_day");
+      const blockId = createAllDay.out.json.block.id;
+
+      // Drag All-day -> timed slot (09:15–10:15) via reposition_block
+      const toTimed = makeRes();
+      await handleDailyPlannerRequest(
+        makeReq({
+          method: "PATCH",
+          url: "/api/daily-planner",
+          token: TOKENS.stuA.token,
+          headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-v2-1" },
+          body: {
+            action: "reposition_block",
+            id: blockId,
+            is_all_day: false,
+            start_time: "09:15",
+            end_time: "10:15",
+          },
+        }),
+        toTimed
+      );
+      assert.equal(toTimed.out.statusCode, 200);
+      assert.equal(toTimed.out.json.block.is_all_day, false);
+      assert.equal(toTimed.out.json.block.start_time, "09:15");
+      assert.equal(toTimed.out.json.block.end_time, "10:15");
+
+      // Resize bottom edge to 11:00
+      const resized = makeRes();
+      await handleDailyPlannerRequest(
+        makeReq({
+          method: "PATCH",
+          url: "/api/daily-planner",
+          token: TOKENS.stuA.token,
+          headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-v2-1" },
+          body: {
+            action: "reposition_block",
+            id: blockId,
+            is_all_day: false,
+            start_time: "09:15",
+            end_time: "11:00",
+          },
+        }),
+        resized
+      );
+      assert.equal(resized.out.statusCode, 200);
+      assert.equal(resized.out.json.block.end_time, "11:00");
+
+      // Reject < 15m duration
+      const tooShort = makeRes();
+      await handleDailyPlannerRequest(
+        makeReq({
+          method: "PATCH",
+          url: "/api/daily-planner",
+          token: TOKENS.stuA.token,
+          headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-v2-1" },
+          body: {
+            action: "reposition_block",
+            id: blockId,
+            is_all_day: false,
+            start_time: "09:15",
+            end_time: "09:20",
+          },
+        }),
+        tooShort
+      );
+      assert.equal(tooShort.out.statusCode, 400);
+
+      // Drag timed block back to All-day band
+      const backToAllDay = makeRes();
+      await handleDailyPlannerRequest(
+        makeReq({
+          method: "PATCH",
+          url: "/api/daily-planner",
+          token: TOKENS.stuA.token,
+          headers: { "x-schoolflow-portal": "student", "x-schoolflow-school-id": "sch-v2-1" },
+          body: { action: "reposition_block", id: blockId, is_all_day: true },
+        }),
+        backToAllDay
+      );
+      assert.equal(backToAllDay.out.statusCode, 200);
+      assert.equal(backToAllDay.out.json.block.is_all_day, true);
+      assert.equal(backToAllDay.out.json.block.start_time, null);
+
+      // Cross-user reposition_block in same school must be denied (404)
+      const crossUser = makeRes();
+      await handleDailyPlannerRequest(
+        makeReq({
+          method: "PATCH",
+          url: "/api/daily-planner",
+          token: TOKENS.staffOther.token,
+          headers: { "x-schoolflow-portal": "staff", "x-schoolflow-school-id": "sch-v2-1" },
+          body: { action: "reposition_block", id: blockId, is_all_day: false, start_time: "12:00", end_time: "13:00" },
+        }),
+        crossUser
+      );
+      assert.equal(crossUser.out.statusCode, 404);
+
+      // Cross-tenant reposition_block in another school must be denied (404)
+      const crossTenant = makeRes();
+      await handleDailyPlannerRequest(
+        makeReq({
+          method: "PATCH",
+          url: "/api/daily-planner",
+          token: TOKENS.staffTenant2.token,
+          headers: { "x-schoolflow-portal": "staff", "x-schoolflow-school-id": "sch-v2-2" },
+          body: { action: "reposition_block", id: blockId, is_all_day: false, start_time: "12:00", end_time: "13:00" },
+        }),
+        crossTenant
+      );
+      assert.equal(crossTenant.out.statusCode, 404);
+    });
+
+  // 5) UI, Android touch, overlap warning & additive SQL migration contracts
+  const upgradeSqlPath = path.resolve("supabase/migrations/20261228110000_daily_planner_all_day.sql");
+  assert.ok(fs.existsSync(upgradeSqlPath), "Additive All-day upgrade SQL migration must exist");
+  const upgradeSql = fs.readFileSync(upgradeSqlPath, "utf8");
+  assert.ok(upgradeSql.includes("is_all_day") && upgradeSql.includes("'all_day'") && upgradeSql.includes("NOTIFY pgrst, 'reload schema'"));
+
+  const uiSrc = fs.readFileSync(path.resolve("src/daily-planner-ui.js"), "utf8");
+  for (const token of [
+    "data-dp-resize",
+    "data-dp-drag-handle",
+    "data-dp-allday-zone",
+    "data-dp-allday-drag",
+    "data-dp-overlap-banner",
+    "data-dp-drop-ghost",
+    "data-dp-drag-hud",
+    "pointerdown",
+    "pointermove",
+    "pointerup",
+    "setPointerCapture",
+    "touchmove",
+    "passive: false",
+    'action: "reposition_block"',
+  ]) {
+    assert.ok(uiSrc.includes(token), `src/daily-planner-ui.js must include ${token}`);
+  }
+
+  for (const cssToken of [
+    ".sf-dp-allday-band",
+    ".sf-dp-overlap-banner",
+    ".sf-dp-resize-handle",
+    ".sf-dp-drag-grip",
+    ".sf-dp-drag-hud",
+    ".sf-dp-drop-ghost",
+    "touch-action: none",
+    "@media (pointer: coarse)",
+  ]) {
+    assert.ok(dpCssSlice.includes(cssToken), `Daily Planner CSS must include ${cssToken}`);
+  }
+});
+
+
 
 
 

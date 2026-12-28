@@ -32,6 +32,7 @@ import {
   sortTimeBlocks,
   toLocalDateKey,
   validatePlannerBlockInput,
+  validateRepositionBlockInput,
 } from "../../src/daily-planner-utils.js";
 
 // In-memory fallback store used ONLY when the additive planner tables have not yet been migrated on Supabase.
@@ -97,8 +98,20 @@ function isMissingPlannerRelation(status, bodyText = "") {
   return (
     text.includes("42p01") ||
     text.includes("pgrst205") ||
-    text.includes("daily_planner_") && (text.includes("does not exist") || text.includes("schema cache"))
+    (text.includes("daily_planner_") && (text.includes("does not exist") || text.includes("schema cache")))
   );
+}
+
+function isMissingAllDayColumn(bodyText = "") {
+  const text = String(bodyText || "").toLowerCase();
+  return text.includes("is_all_day") && (text.includes("42703") || text.includes("pgrst204") || text.includes("schema cache") || text.includes("does not exist"));
+}
+
+function stripLegacyAllDayFields(obj) {
+  const copy = { ...obj };
+  delete copy.is_all_day;
+  if (copy.block_kind === "all_day") copy.block_kind = "task";
+  return copy;
 }
 
 async function safeSelect(url, headers) {
@@ -747,7 +760,7 @@ export async function handleDailyPlannerRequest(req, res) {
       ...validated.value,
     };
 
-    const resPost = await fetch(`${url}/rest/v1/daily_planner_blocks`, {
+    let resPost = await fetch(`${url}/rest/v1/daily_planner_blocks`, {
       method: "POST",
       headers: { ...headers, Prefer: "return=representation" },
       body: JSON.stringify(row),
@@ -757,7 +770,20 @@ export async function handleDailyPlannerRequest(req, res) {
       const inserted = await resPost.json().catch(() => []);
       return sendJson(res, 201, { ok: true, storageMode: "supabase", block: inserted?.[0] || row });
     }
-    const errText = resPost ? await resPost.text().catch(() => "") : "network_error";
+    let errText = resPost ? await resPost.text().catch(() => "") : "network_error";
+    if (resPost && isMissingAllDayColumn(errText)) {
+      resPost = await fetch(`${url}/rest/v1/daily_planner_blocks`, {
+        method: "POST",
+        headers: { ...headers, Prefer: "return=representation" },
+        body: JSON.stringify(stripLegacyAllDayFields(row)),
+      }).catch(() => null);
+      if (resPost?.ok) {
+        const inserted = await resPost.json().catch(() => []);
+        const saved = inserted?.[0] ? { ...inserted[0], is_all_day: Boolean(row.is_all_day) } : row;
+        return sendJson(res, 201, { ok: true, storageMode: "supabase", block: saved });
+      }
+      errText = resPost ? await resPost.text().catch(() => "") : "network_error";
+    }
     if (!resPost || isMissingPlannerRelation(resPost.status, errText)) {
       const nowIso = new Date().toISOString();
       const created = { id: crypto.randomUUID(), ...row, created_at: nowIso, updated_at: nowIso };
@@ -768,21 +794,26 @@ export async function handleDailyPlannerRequest(req, res) {
     return sendJson(res, 400, { error: "Could not save planner activity." });
   }
 
-  // 2) UPDATE BLOCK (edit title/times/color/category or toggle completion)
-  if (action === "update_block" || action === "toggle_complete") {
-    const blockId = String(body?.id || "").trim();
+  // 2) UPDATE / REPOSITION BLOCK (full edit, drag-and-drop move/resize, or toggle completion)
+  if (action === "update_block" || action === "toggle_complete" || action === "reposition_block") {
+    let blockId = String(body?.id || "").trim();
     if (!blockId) return sendJson(res, 400, { error: "Activity id is required." });
 
     let patch = { updated_at: new Date().toISOString() };
     if (action === "toggle_complete") {
       patch.is_completed = Boolean(body?.is_completed);
+    } else if (action === "reposition_block") {
+      const validated = validateRepositionBlockInput(body);
+      if (!validated.ok) return sendJson(res, 400, { error: validated.error });
+      blockId = validated.id;
+      patch = { ...validated.value, updated_at: patch.updated_at };
     } else {
       const validated = validatePlannerBlockInput(body);
       if (!validated.ok) return sendJson(res, 400, { error: validated.error });
       patch = { ...validated.value, updated_at: patch.updated_at };
     }
 
-    const resPatch = await fetch(
+    let resPatch = await fetch(
       `${url}/rest/v1/daily_planner_blocks?id=eq.${encodeURIComponent(blockId)}&${schoolFilter}&${userFilter}`,
       {
         method: "PATCH",
@@ -796,7 +827,27 @@ export async function handleDailyPlannerRequest(req, res) {
       if (!updated?.length) return sendJson(res, 404, { error: "Planner activity not found." });
       return sendJson(res, 200, { ok: true, storageMode: "supabase", block: updated[0] });
     }
-    const errText = resPatch ? await resPatch.text().catch(() => "") : "network_error";
+    let errText = resPatch ? await resPatch.text().catch(() => "") : "network_error";
+    if (resPatch && isMissingAllDayColumn(errText)) {
+      resPatch = await fetch(
+        `${url}/rest/v1/daily_planner_blocks?id=eq.${encodeURIComponent(blockId)}&${schoolFilter}&${userFilter}`,
+        {
+          method: "PATCH",
+          headers: { ...headers, Prefer: "return=representation" },
+          body: JSON.stringify(stripLegacyAllDayFields(patch)),
+        }
+      ).catch(() => null);
+      if (resPatch?.ok) {
+        const updated = await resPatch.json().catch(() => []);
+        if (!updated?.length) return sendJson(res, 404, { error: "Planner activity not found." });
+        return sendJson(res, 200, {
+          ok: true,
+          storageMode: "supabase",
+          block: { ...updated[0], is_all_day: Boolean(patch.is_all_day) },
+        });
+      }
+      errText = resPatch ? await resPatch.text().catch(() => "") : "network_error";
+    }
     if (!resPatch || isMissingPlannerRelation(resPatch.status, errText)) {
       const list = [...(fallbackBlocksByKey.get(tuKey) || [])];
       const idx = list.findIndex((b) => b.id === blockId && b.user_id === auth.userId && b.school_id === auth.schoolId);

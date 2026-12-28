@@ -27283,8 +27283,147 @@ body.sf-call-open {
   }
 }
 
-
-
-
-
-
+/* =========================================================================
+ * Phase 5: Staff Finance Settings & Itemized Fee Structures
+ * ========================================================================= */
+.sf-finset-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sf-finset-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sf-finset-head h3 {
+  margin: 0 0 4px;
+}
+.sf-finset-head p {
+  margin: 0;
+  font-size: 13px;
+}
+.sf-finset-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sf-finset-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sf-finset-preview {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--border, #cbd5e1);
+  background: var(--surface-subtle, #f8fafc);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.sf-finset-preview-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted, #64748b);
+  margin-bottom: 4px;
+}
+.sf-finset-preview-bank {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink, #0f172a);
+}
+.sf-finset-preview-instr {
+  margin: 6px 0 0;
+  color: var(--ink-secondary, #334155);
+  white-space: pre-wrap;
+}
+.sf-finset-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sf-finset-categories {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--surface-subtle, #f8fafc);
+}
+.sf-finset-total-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--surface, #ffffff);
+}
+.sf-finset-total-bar strong {
+  display: block;
+  font-size: 20px;
+  line-height: 1.2;
+  color: var(--ink, #0f172a);
+}
+.sf-finset-struct-meta {
+  margin-top: 4px;
+  font-size: 13.5px;
+  color: var(--ink, #0f172a);
+}
+.sf-finset-struct-items {
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--muted, #475569);
+  line-height: 1.5;
+}
+.sf-finset-cat-line {
+  white-space: nowrap;
+}
+.sf-cal-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+:root.dark .sf-finset-preview,
+:root.dark .sf-finset-categories {
+  background: var(--sf-surface-2, #1e293b);
+  border-color: var(--sf-border, #334155);
+}
+:root.dark .sf-finset-total-bar {
+  background: var(--sf-surface, #0f172a);
+  border-color: var(--sf-border, #334155);
+}
+:root.dark .sf-finset-preview-bank,
+:root.dark .sf-finset-total-bar strong,
+:root.dark .sf-finset-struct-meta {
+  color: var(--sf-ink, #f1f5f9);
+}
+:root.dark .sf-finset-preview-instr,
+:root.dark .sf-finset-struct-items {
+  color: var(--sf-muted, #cbd5e1);
+}
+@media (max-width: 768px) {
+  .sf-finset-categories {
+    grid-template-columns: 1fr;
+  }
+  .sf-finset-actions button,
+  .sf-finset-total-bar button,
+  .sf-finset-struct-item button {
+    min-height: 44px;
+  }
+}

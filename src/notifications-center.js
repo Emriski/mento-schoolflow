@@ -65,11 +65,13 @@ export const NOTIFICATION_CATEGORY_META = {
   timetable: { label: "Timetable", defaultTab: "academics" },
   events: { label: "Calendar & Events", defaultTab: "calendar" },
   meetings: { label: "Live Meetings", defaultTab: "meetings" },
+  radio: { label: "SchoolFlow Radio", defaultTab: "radio" },
   general: { label: "School Notice", defaultTab: "" },
 };
 
 const EVENT_TYPE_TO_CATEGORY = {
   meeting_started: "meetings",
+  meeting_invited: "meetings",
   assignment: "assignments",
   exam_reminder: "exams",
   attendance: "attendance",
@@ -78,6 +80,7 @@ const EVENT_TYPE_TO_CATEGORY = {
   message: "messages",
   timetable_change: "timetable",
   calendar_event: "events",
+  radio_broadcast: "radio",
 };
 
 const DEFAULT_PREFS = {
@@ -544,6 +547,11 @@ export function mountNotificationCenter({
   function renderLiveBanners() {
     const host = ensureBannerHost();
     if (!host) return;
+    if (preferences.in_app_alerts === false) {
+      host.innerHTML = "";
+      host.classList.add("hidden");
+      return;
+    }
     const floatingEntries = computeFloatingLiveMeetings({
       meetings: [...knownMeetingsById.values()],
       notifications: store.getItems(),
@@ -891,6 +899,7 @@ export function mountNotificationCenter({
     } else {
       prefSaveMessage = "Saved on this device";
     }
+    renderLiveBanners();
     if (isOpen) renderDropdown();
   }
 

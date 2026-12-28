@@ -9,6 +9,8 @@
 
 BEGIN;
 
+CREATE SCHEMA IF NOT EXISTS private;
+
 CREATE TABLE IF NOT EXISTS public.school_calendar_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   school_id uuid NOT NULL REFERENCES public.schools(id) ON DELETE CASCADE,
@@ -68,15 +70,36 @@ CREATE INDEX IF NOT EXISTS idx_school_calendar_events_class
   ON public.school_calendar_events (school_id, class_id)
   WHERE class_id IS NOT NULL;
 
+CREATE OR REPLACE FUNCTION private.schoolflow_touch_calendar_updated_at()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_school_calendar_events_touch ON public.school_calendar_events;
+CREATE TRIGGER trg_school_calendar_events_touch
+  BEFORE UPDATE ON public.school_calendar_events
+  FOR EACH ROW
+  EXECUTE FUNCTION private.schoolflow_touch_calendar_updated_at();
+
 ALTER TABLE public.school_calendar_events ENABLE ROW LEVEL SECURITY;
 
--- 1. Staff members in the school can read all school calendar events for their school
+-- 1. All active staff members in the school can read all school calendar events for their school
 DROP POLICY IF EXISTS school_calendar_events_staff_read ON public.school_calendar_events;
 CREATE POLICY school_calendar_events_staff_read
   ON public.school_calendar_events
   FOR SELECT TO authenticated
   USING (
-    private.schoolflow_has_school_role(school_id, ARRAY['admin', 'head_teacher', 'teacher'])
+    private.schoolflow_has_school_role(
+      school_id,
+      ARRAY['admin', 'head_teacher', 'teacher', 'finance', 'bursar', 'security', 'front_desk', 'staff']
+    )
   );
 
 -- 2. Linked parents can read non-staff events for their school (and class events for their linked children)
@@ -127,7 +150,7 @@ CREATE POLICY school_calendar_events_student_read
   );
 
 -- 4. Admins & Head Teachers can insert/update/delete any event in their school;
---    Teachers can insert/update/delete class-scoped events for their assigned classes
+--    Teachers can insert/update/delete class-scoped events strictly for their assigned classes
 DROP POLICY IF EXISTS school_calendar_events_staff_insert ON public.school_calendar_events;
 CREATE POLICY school_calendar_events_staff_insert
   ON public.school_calendar_events
@@ -164,7 +187,14 @@ CREATE POLICY school_calendar_events_staff_update
     OR (
       private.schoolflow_has_school_role(school_id, ARRAY['teacher'])
       AND audience = 'class'
+      AND class_id IS NOT NULL
       AND created_by = (SELECT auth.uid())
+      AND EXISTS (
+        SELECT 1 FROM public.classes c
+        WHERE c.id = school_calendar_events.class_id
+          AND c.school_id = school_calendar_events.school_id
+          AND c.teacher_id = (SELECT auth.uid())
+      )
     )
   );
 

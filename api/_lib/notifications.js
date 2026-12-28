@@ -17,11 +17,22 @@ import {
   getSupabaseServerConfig,
 } from "./auth.js";
 import { readJsonBody, sendJson } from "./gemini.js";
+import { enforceRateLimit } from "./rate-limit.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export function normalizeNotificationEntityId(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return crypto.randomUUID();
+  if (UUID_RE.test(value)) return value.toLowerCase();
+  const hex = crypto.createHash("sha256").update(`schoolflow-notif:${value}`).digest("hex").slice(0, 32);
+  const variantNibble = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${variantNibble}${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
 export const NOTIFICATION_CATEGORY_MAP = {
   meeting_started: "meetings",
+  meeting_invited: "meetings",
   assignment: "assignments",
   exam_reminder: "exams",
   attendance: "attendance",
@@ -30,6 +41,7 @@ export const NOTIFICATION_CATEGORY_MAP = {
   message: "messages",
   timetable_change: "timetable",
   calendar_event: "events",
+  radio_broadcast: "radio",
 };
 
 export const DEFAULT_NOTIFICATION_PREFERENCES = {
@@ -666,19 +678,22 @@ export async function dispatchSchoolNotifications({
     const memPref = fallbackPreferencesByUser.get(`${schoolId}:${uid}`);
     if (memPref && memPref[category] === false) mutedUsers.add(uid);
   }
-  if (usingServiceRole && resolvedIds.size > 0) {
+  if (usingServiceRole && resolvedIds.size > 0 && Object.prototype.hasOwnProperty.call(DEFAULT_NOTIFICATION_PREFERENCES, category)) {
     try {
-      const idsParam = [...resolvedIds].slice(0, 200).map(encodeURIComponent).join(",");
-      const prefRes = await fetch(
-        `${url}/rest/v1/school_notification_preferences?select=user_id,${encodeURIComponent(
-          category
-        )}&school_id=eq.${encodeURIComponent(schoolId)}&user_id=in.(${idsParam})`,
-        { method: "GET", headers }
-      ).catch(() => null);
-      if (prefRes?.ok) {
-        const prefRows = await prefRes.json().catch(() => []);
-        for (const pr of Array.isArray(prefRows) ? prefRows : []) {
-          if (pr?.user_id && pr[category] === false) mutedUsers.add(pr.user_id);
+      const idList = [...resolvedIds];
+      for (let i = 0; i < idList.length; i += 200) {
+        const idsParam = idList.slice(i, i + 200).map(encodeURIComponent).join(",");
+        const prefRes = await fetch(
+          `${url}/rest/v1/school_notification_preferences?select=user_id,${encodeURIComponent(
+            category
+          )}&school_id=eq.${encodeURIComponent(schoolId)}&user_id=in.(${idsParam})`,
+          { method: "GET", headers }
+        ).catch(() => null);
+        if (prefRes?.ok) {
+          const prefRows = await prefRes.json().catch(() => []);
+          for (const pr of Array.isArray(prefRows) ? prefRows : []) {
+            if (pr?.user_id && pr[category] === false) mutedUsers.add(pr.user_id);
+          }
         }
       }
     } catch {
@@ -689,6 +704,7 @@ export async function dispatchSchoolNotifications({
   const finalRecipientIds = [...resolvedIds].filter((uid) => !mutedUsers.has(uid));
   if (!finalRecipientIds.length) return { recipientsNotified: 0, storage: "muted" };
 
+  const safeEntityId = normalizeNotificationEntityId(entityId);
   const nowIso = new Date().toISOString();
   const rows = finalRecipientIds.map((uid) => ({
     id: crypto.randomUUID(),
@@ -696,7 +712,7 @@ export async function dispatchSchoolNotifications({
     recipient_user_id: uid,
     event_type: safeEventType,
     entity_type: entityType,
-    entity_id: entityId,
+    entity_id: safeEntityId,
     category,
     priority: safePriority,
     action_tab: actionTab || null,
@@ -1031,12 +1047,23 @@ export async function handleNotificationsRequest(req, res) {
 
   // Staff-only authorized reminder dispatch (fee reminders, exam reminders, attendance notices)
   if (action === "send_reminder") {
-    if (auth.portal !== "staff" || !["admin", "head_teacher", "teacher"].includes(auth.role)) {
+    const role = String(auth.role || "").toLowerCase();
+    const isFinanceRole = role === "bursar" || role === "finance";
+    if (auth.portal !== "staff" || !["admin", "head_teacher", "teacher", "bursar", "finance"].includes(role)) {
       return sendJson(res, 403, { error: "Only authorized school staff can send school reminders." });
     }
     const eventType = String(body?.eventType || "announcement").trim().toLowerCase();
-    if (eventType === "fee_reminder" && !["admin", "head_teacher"].includes(auth.role)) {
-      return sendJson(res, 403, { error: "Only school administrators or head teachers can send fee payment reminders." });
+    if (eventType === "fee_reminder") {
+      if (!["admin", "head_teacher", "bursar", "finance"].includes(role)) {
+        return sendJson(res, 403, { error: "Only school administrators, head teachers, or finance staff can send fee payment reminders." });
+      }
+    } else if (isFinanceRole) {
+      return sendJson(res, 403, { error: "Finance staff can only dispatch fee payment reminders." });
+    }
+    try {
+      enforceRateLimit({ bucket: "notifications-reminder", key: `${auth.schoolId}:${auth.userId}`, limit: 20, windowMs: 60_000 });
+    } catch (err) {
+      return sendJson(res, err?.statusCode || 429, { error: err?.message || "Too many requests." });
     }
     const title = String(body?.title || "").trim().slice(0, 180);
     const text = String(body?.body || "").trim().slice(0, 500);
@@ -1049,6 +1076,9 @@ export async function handleNotificationsRequest(req, res) {
         ? "parents"
         : "all";
     const classId = UUID_RE.test(String(body?.classId || "")) ? String(body.classId) : null;
+    if (audience === "class" && !classId) {
+      return sendJson(res, 400, { error: "Select a valid class when sending a class-scoped reminder." });
+    }
     const entityTypeMap = {
       fee_reminder: "school_fee_record",
       exam_reminder: "school_calendar_event",

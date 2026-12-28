@@ -2,38 +2,69 @@
 -- Additive migration: preserves all existing authentication, roles, tables, and multi-tenant isolation.
 -- Every planner row is strictly private to (school_id, user_id) and verified via school membership/guardian/student link.
 
+BEGIN;
+
+CREATE SCHEMA IF NOT EXISTS private;
+
 CREATE OR REPLACE FUNCTION public.schoolflow_planner_user_in_school(p_school_id uuid)
 RETURNS boolean
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
-  v_uid uuid := auth.uid();
+  v_uid uuid := (SELECT auth.uid());
+  v_has_membership_row boolean := false;
 BEGIN
   IF v_uid IS NULL OR p_school_id IS NULL THEN
     RETURN false;
   END IF;
 
-  -- Active staff profile in this school
-  IF EXISTS (
-    SELECT 1
-    FROM public.profiles p
-    WHERE p.id = v_uid
-      AND p.school_id = p_school_id
-  ) THEN
-    RETURN true;
+  -- Active organization-level owner/admin covering this school
+  IF to_regclass('public.organization_memberships') IS NOT NULL
+     AND to_regclass('public.schools') IS NOT NULL THEN
+    IF EXISTS (
+      SELECT 1
+      FROM public.schools s
+      JOIN public.organization_memberships om
+        ON om.organization_id = s.organization_id
+      WHERE s.id = p_school_id
+        AND om.user_id = v_uid
+        AND COALESCE(om.status, 'active') = 'active'
+        AND om.role_key IN ('organization_owner', 'organization_admin')
+    ) THEN
+      RETURN true;
+    END IF;
   END IF;
 
-  -- Active multi-school membership (staff or student)
+  -- Authoritative multi-school membership (checked BEFORE legacy profiles so revoked memberships cannot bypass)
   IF to_regclass('public.school_memberships') IS NOT NULL THEN
-    IF EXISTS (
+    SELECT EXISTS (
       SELECT 1
       FROM public.school_memberships m
       WHERE m.user_id = v_uid
         AND m.school_id = p_school_id
-        AND COALESCE(m.status, 'active') = 'active'
+    ) INTO v_has_membership_row;
+
+    IF v_has_membership_row THEN
+      RETURN EXISTS (
+        SELECT 1
+        FROM public.school_memberships m
+        WHERE m.user_id = v_uid
+          AND m.school_id = p_school_id
+          AND COALESCE(m.status, 'active') = 'active'
+      );
+    END IF;
+  END IF;
+
+  -- Legacy single-school staff profile fallback (only when no school_memberships row exists for this school)
+  IF to_regclass('public.profiles') IS NOT NULL THEN
+    IF EXISTS (
+      SELECT 1
+      FROM public.profiles p
+      WHERE p.id = v_uid
+        AND p.school_id = p_school_id
     ) THEN
       RETURN true;
     END IF;
@@ -68,8 +99,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.schoolflow_planner_user_in_school(uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.schoolflow_planner_user_in_school(uuid) TO authenticated;
+REVOKE ALL ON FUNCTION public.schoolflow_planner_user_in_school(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.schoolflow_planner_user_in_school(uuid) TO authenticated, service_role;
 
 -- 1. Personal scheduled time blocks & daily checklist tasks
 CREATE TABLE IF NOT EXISTS public.daily_planner_blocks (
@@ -148,7 +179,7 @@ DROP POLICY IF EXISTS daily_planner_blocks_select_own ON public.daily_planner_bl
 CREATE POLICY daily_planner_blocks_select_own
   ON public.daily_planner_blocks FOR SELECT TO authenticated
   USING (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -156,7 +187,7 @@ DROP POLICY IF EXISTS daily_planner_blocks_insert_own ON public.daily_planner_bl
 CREATE POLICY daily_planner_blocks_insert_own
   ON public.daily_planner_blocks FOR INSERT TO authenticated
   WITH CHECK (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -164,11 +195,11 @@ DROP POLICY IF EXISTS daily_planner_blocks_update_own ON public.daily_planner_bl
 CREATE POLICY daily_planner_blocks_update_own
   ON public.daily_planner_blocks FOR UPDATE TO authenticated
   USING (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   )
   WITH CHECK (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -176,7 +207,7 @@ DROP POLICY IF EXISTS daily_planner_blocks_delete_own ON public.daily_planner_bl
 CREATE POLICY daily_planner_blocks_delete_own
   ON public.daily_planner_blocks FOR DELETE TO authenticated
   USING (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -185,7 +216,7 @@ DROP POLICY IF EXISTS daily_planner_days_select_own ON public.daily_planner_days
 CREATE POLICY daily_planner_days_select_own
   ON public.daily_planner_days FOR SELECT TO authenticated
   USING (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -193,7 +224,7 @@ DROP POLICY IF EXISTS daily_planner_days_insert_own ON public.daily_planner_days
 CREATE POLICY daily_planner_days_insert_own
   ON public.daily_planner_days FOR INSERT TO authenticated
   WITH CHECK (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -201,11 +232,11 @@ DROP POLICY IF EXISTS daily_planner_days_update_own ON public.daily_planner_days
 CREATE POLICY daily_planner_days_update_own
   ON public.daily_planner_days FOR UPDATE TO authenticated
   USING (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   )
   WITH CHECK (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -213,7 +244,7 @@ DROP POLICY IF EXISTS daily_planner_days_delete_own ON public.daily_planner_days
 CREATE POLICY daily_planner_days_delete_own
   ON public.daily_planner_days FOR DELETE TO authenticated
   USING (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -222,7 +253,7 @@ DROP POLICY IF EXISTS daily_planner_preferences_select_own ON public.daily_plann
 CREATE POLICY daily_planner_preferences_select_own
   ON public.daily_planner_preferences FOR SELECT TO authenticated
   USING (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -230,7 +261,7 @@ DROP POLICY IF EXISTS daily_planner_preferences_insert_own ON public.daily_plann
 CREATE POLICY daily_planner_preferences_insert_own
   ON public.daily_planner_preferences FOR INSERT TO authenticated
   WITH CHECK (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -238,11 +269,11 @@ DROP POLICY IF EXISTS daily_planner_preferences_update_own ON public.daily_plann
 CREATE POLICY daily_planner_preferences_update_own
   ON public.daily_planner_preferences FOR UPDATE TO authenticated
   USING (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   )
   WITH CHECK (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
 
@@ -250,9 +281,55 @@ DROP POLICY IF EXISTS daily_planner_preferences_delete_own ON public.daily_plann
 CREATE POLICY daily_planner_preferences_delete_own
   ON public.daily_planner_preferences FOR DELETE TO authenticated
   USING (
-    auth.uid() = user_id
+    (SELECT auth.uid()) = user_id
     AND public.schoolflow_planner_user_in_school(school_id)
   );
+
+-- Keep updated_at current on every update
+CREATE OR REPLACE FUNCTION private.schoolflow_touch_daily_planner_updated_at()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_daily_planner_blocks_touch ON public.daily_planner_blocks;
+CREATE TRIGGER trg_daily_planner_blocks_touch
+  BEFORE UPDATE ON public.daily_planner_blocks
+  FOR EACH ROW
+  EXECUTE FUNCTION private.schoolflow_touch_daily_planner_updated_at();
+
+DROP TRIGGER IF EXISTS trg_daily_planner_days_touch ON public.daily_planner_days;
+CREATE TRIGGER trg_daily_planner_days_touch
+  BEFORE UPDATE ON public.daily_planner_days
+  FOR EACH ROW
+  EXECUTE FUNCTION private.schoolflow_touch_daily_planner_updated_at();
+
+DROP TRIGGER IF EXISTS trg_daily_planner_preferences_touch ON public.daily_planner_preferences;
+CREATE TRIGGER trg_daily_planner_preferences_touch
+  BEFORE UPDATE ON public.daily_planner_preferences
+  FOR EACH ROW
+  EXECUTE FUNCTION private.schoolflow_touch_daily_planner_updated_at();
+
+-- Explicit least-privilege table grants
+REVOKE ALL ON public.daily_planner_blocks FROM PUBLIC, anon;
+REVOKE ALL ON public.daily_planner_days FROM PUBLIC, anon;
+REVOKE ALL ON public.daily_planner_preferences FROM PUBLIC, anon;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.daily_planner_blocks TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.daily_planner_days TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.daily_planner_preferences TO authenticated;
+
+GRANT ALL ON public.daily_planner_blocks TO service_role;
+GRANT ALL ON public.daily_planner_days TO service_role;
+GRANT ALL ON public.daily_planner_preferences TO service_role;
+
+COMMIT;
 
 NOTIFY pgrst, 'reload schema';
 

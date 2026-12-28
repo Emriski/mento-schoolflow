@@ -43,6 +43,7 @@ import { handleRadioRequest } from "./api/_lib/radio.js";
 import { handleDailyPlannerRequest } from "./api/_lib/daily-planner.js";
 import { handleCalendarRequest } from "./api/_lib/calendar.js";
 import { handleReportCardsRequest } from "./api/_lib/report-cards.js";
+import { handleFinanceSettingsRequest } from "./api/_lib/finance-settings.js";
 import { blockReadOnlyPreviewMutation } from "./api/_lib/preview-guard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -139,6 +140,7 @@ async function handleRequest(req, res) {
       reqUrl.pathname === "/api/school/branding" ||
       reqUrl.pathname === "/api/finance/reconciliation" ||
       reqUrl.pathname === "/api/finance/discounts" ||
+      reqUrl.pathname === "/api/finance/settings" ||
       reqUrl.pathname === "/api/settings/admission-numbers" ||
       reqUrl.pathname === "/api/attendance/absent-alerts" ||
       reqUrl.pathname === "/api/learn" ||
@@ -210,6 +212,9 @@ async function handleRequest(req, res) {
     }
     if (reqUrl.pathname === "/api/finance/discounts") {
       return await handleFinanceDiscountsRequest(req, res);
+    }
+    if (reqUrl.pathname === "/api/finance/settings") {
+      return await handleFinanceSettingsRequest(req, res);
     }
     if (reqUrl.pathname === "/api/settings/admission-numbers") {
       return await handleAdmissionNumberConfigRequest(req, res);

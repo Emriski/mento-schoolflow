@@ -181,17 +181,16 @@ export function buildStaffPhotoUploadCandidates(
   const tag = String(uniqueTag || "").trim();
   const validTag = tag && SAFE_UNIQUE_TAG_RE.test(tag) ? tag : "";
 
-  const existingFolder = getStaffPhotoFolderFromPath(cleanUid, existingPath, cleanSchoolId);
-  const folderSpecs = [];
-  if (existingFolder && hasSchool && existingFolder === `${cleanSchoolId}/${cleanUid}`) {
-    folderSpecs.push({ schoolId: cleanSchoolId, folder: `${cleanSchoolId}/${cleanUid}` });
-    folderSpecs.push({ schoolId: "", folder: cleanUid });
-  } else {
-    folderSpecs.push({ schoolId: "", folder: cleanUid });
-    if (hasSchool) {
-      folderSpecs.push({ schoolId: cleanSchoolId, folder: `${cleanSchoolId}/${cleanUid}` });
-    }
-  }
+  // Canonical multi-tenant storage layout is ALWAYS `{schoolId}/{userId}/{filename}`
+  // whenever an active school workspace ID is present. Legacy `{userId}/{filename}`
+  // paths are read/deleted for backward compatibility only, never used for new writes.
+  const folderSpecs = hasSchool
+    ? [{ schoolId: cleanSchoolId, folder: `${cleanSchoolId}/${cleanUid}` }]
+    : [{ schoolId: "", folder: cleanUid }];
+
+  // Keep existingPath parameter accepted for backwards compatibility (unused for write target
+  // because all new writes must target the canonical tenant-isolated school/user folder)
+  void existingPath;
 
   const seen = new Set();
   const candidates = [];
@@ -310,8 +309,19 @@ export function formatProfilePhotoError(
   return `${prefix}${metaTag}: ${cleanDetail}${extras ? ` (${extras})` : ""}`;
 }
 
+export const STAFF_PROFILE_PHOTO_ROLES = new Set([
+  "admin",
+  "head_teacher",
+  "teacher",
+  "bursar",
+  "finance",
+  "security",
+  "front_desk",
+  "staff",
+]);
+
 export function canManageOwnStaffPhoto(role, targetUserId, currentUserId) {
-  const allowedRole = ["admin", "head_teacher", "teacher"].includes(String(role || "").trim());
+  const allowedRole = STAFF_PROFILE_PHOTO_ROLES.has(String(role || "").trim().toLowerCase());
   const uid = String(currentUserId || "").trim();
   const target = String(targetUserId || "").trim();
   return Boolean(allowedRole && uid && target && uid === target);

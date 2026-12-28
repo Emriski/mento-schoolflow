@@ -15,6 +15,7 @@ import {
 } from "./auth.js";
 import { readJsonBody, sendJson } from "./gemini.js";
 import { dispatchSchoolNotifications } from "./notifications.js";
+import { enforceRateLimit } from "./rate-limit.js";
 import {
   eventOccursOnDate,
   filterCalendarEventsForRole,
@@ -22,6 +23,8 @@ import {
   isValidCalendarDateKey,
   validateCalendarEventInput,
 } from "../../src/school-calendar-utils.js";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const fallbackEventsBySchool = new Map();
 
@@ -255,6 +258,11 @@ export async function handleCalendarRequest(req, res) {
   }
 
   const action = String(body?.action || "").trim().toLowerCase();
+  try {
+    enforceRateLimit({ bucket: "calendar-write", key: `${auth.schoolId}:${auth.userId}`, limit: 40, windowMs: 60_000 });
+  } catch (err) {
+    return sendJson(res, err?.statusCode || 429, { error: err?.message || "Too many requests." });
+  }
   const teacherClassIds = canManageClass ? await resolveCallerClassIds(req, auth) : [];
 
   if (action === "create") {
@@ -305,7 +313,7 @@ export async function handleCalendarRequest(req, res) {
         schoolId: auth.schoolId,
         actorUserId: auth.userId,
         eventType: isExam ? "exam_reminder" : "calendar_event",
-        entityType: "calendar_event",
+        entityType: "school_calendar_event",
         entityId: savedEvent.id,
         title: `${typeMeta.shortLabel}: ${savedEvent.title}`,
         body: [
@@ -334,7 +342,7 @@ export async function handleCalendarRequest(req, res) {
 
   if (action === "update") {
     const eventId = String(body?.id || "").trim();
-    if (!eventId) return sendJson(res, 400, { error: "Event ID is required." });
+    if (!UUID_RE.test(eventId)) return sendJson(res, 400, { error: "Valid event ID is required." });
 
     const validated = validateCalendarEventInput(body, {
       role,
@@ -378,7 +386,7 @@ export async function handleCalendarRequest(req, res) {
 
   if (action === "delete") {
     const eventId = String(body?.id || "").trim();
-    if (!eventId) return sendJson(res, 400, { error: "Event ID is required." });
+    if (!UUID_RE.test(eventId)) return sendJson(res, 400, { error: "Valid event ID is required." });
 
     const ownerScope = canManageAll ? "" : `&created_by=eq.${encodeURIComponent(auth.userId)}`;
     const delRes = await fetch(

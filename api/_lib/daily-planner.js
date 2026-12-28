@@ -36,6 +36,9 @@ import {
 } from "../../src/daily-planner-utils.js";
 import { getEventTypeMeta } from "../../src/school-calendar-utils.js";
 import { getCalendarEventsForDateServer } from "./calendar.js";
+import { enforceRateLimit } from "./rate-limit.js";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // In-memory fallback store used ONLY when the additive planner tables have not yet been migrated on Supabase.
 // Strictly partitioned by `${schoolId}:${userId}` so cross-user & cross-school isolation still holds.
@@ -267,7 +270,7 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
     }
 
     const classInList = classIds.map((id) => encodeURIComponent(id)).join(",");
-    const [clsOut, ttOut, hwOut, annOut, mtgOut, calEvents] = await Promise.all([
+    const [clsOut, ttOut, hwOut, annOut, mtgOut, invOut, calEvents] = await Promise.all([
       classIds.length
         ? safeSelect(
             `${url}/rest/v1/classes?select=id,name&${schoolFilter}&id=in.(${classInList})&limit=25`,
@@ -294,10 +297,18 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
         `${url}/rest/v1/school_meetings?select=id,school_id,title,host_name,audience_type,class_id,student_id,target_user_id,status,scheduled_for,started_at&${schoolFilter}&order=scheduled_for.asc&limit=30`,
         headers
       ),
+      safeSelect(
+        `${url}/rest/v1/school_meeting_invitations?select=meeting_id&${schoolFilter}&recipient_user_id=eq.${encodeURIComponent(
+          auth.userId
+        )}&status=eq.active&limit=100`,
+        headers
+      ),
       getCalendarEventsForDateServer(req, auth, planDate, classIds),
     ]);
 
     for (const c of clsOut.rows) classNameById.set(c.id, c.name);
+    const invitedMeetingIds = new Set((invOut.rows || []).map((r) => r?.meeting_id).filter(Boolean));
+    const scopedStudentIdSet = new Set(scopedStudentIds);
 
     const ttBlocks = ttOut.rows
       .map((row) => {
@@ -326,9 +337,22 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
         const st = String(m.status || "").toLowerCase();
         if (st === "cancelled" || st === "ended") return false;
         const aud = String(m.audience_type || "").toLowerCase();
+        const isExplicitlyInvited = invitedMeetingIds.has(m.id);
         if (aud === "staff_only") return false;
-        if (aud === "class_parents" && m.class_id && !classIds.includes(m.class_id)) return false;
-        if (aud === "direct_parent" && m.target_user_id && m.target_user_id !== auth.userId) return false;
+        if (aud === "class_parents") {
+          if (!isExplicitlyInvited && (!m.class_id || !classIds.includes(m.class_id))) return false;
+        } else if (aud === "direct_parent") {
+          const matchesTarget = Boolean(m.target_user_id && m.target_user_id === auth.userId);
+          const matchesChild = Boolean(!m.target_user_id && m.student_id && scopedStudentIdSet.has(m.student_id));
+          if (!isExplicitlyInvited && !matchesTarget && !matchesChild) return false;
+        } else if (aud === "direct_student") {
+          const matchesChild = Boolean(m.student_id && scopedStudentIdSet.has(m.student_id));
+          if (!isExplicitlyInvited && !matchesChild) return false;
+        } else if (aud === "custom_invitees") {
+          if (!isExplicitlyInvited) return false;
+        } else if (aud !== "school_community") {
+          if (!isExplicitlyInvited) return false;
+        }
         const schedDate = String(m.scheduled_for || m.started_at || "").slice(0, 10);
         return !schedDate || schedDate === planDate || st === "live";
       })
@@ -435,11 +459,24 @@ async function loadSchoolOverlays(req, auth, planDate, requestedChildId = "") {
   const isTeacher = String(auth.role || "").toLowerCase() === "teacher";
   let teacherClassIds = [];
   if (isTeacher) {
-    const clsOut = await safeSelect(
-      `${url}/rest/v1/classes?select=id,name&${schoolFilter}&teacher_id=eq.${encodeURIComponent(auth.userId)}&limit=50`,
-      headers
-    );
-    teacherClassIds = clsOut.rows.map((c) => c.id).filter(Boolean);
+    const [clsOut, csaOut] = await Promise.all([
+      safeSelect(
+        `${url}/rest/v1/classes?select=id,name&${schoolFilter}&teacher_id=eq.${encodeURIComponent(auth.userId)}&limit=50`,
+        headers
+      ),
+      safeSelect(
+        `${url}/rest/v1/class_subject_assignments?select=class_id&${schoolFilter}&teacher_id=eq.${encodeURIComponent(
+          auth.userId
+        )}&limit=80`,
+        headers
+      ),
+    ]);
+    teacherClassIds = [
+      ...new Set([
+        ...clsOut.rows.map((c) => c.id).filter(Boolean),
+        ...csaOut.rows.map((a) => a.class_id).filter(Boolean),
+      ]),
+    ];
   }
   const teacherClassIn = teacherClassIds.map((id) => encodeURIComponent(id)).join(",");
 
@@ -850,6 +887,12 @@ export async function handleDailyPlannerRequest(req, res) {
     return sendJson(res, 405, { error: "Method not allowed on Daily Planner API." });
   }
 
+  try {
+    enforceRateLimit({ bucket: "daily-planner-write", key: `${auth.schoolId}:${auth.userId}`, limit: 120, windowMs: 60_000 });
+  } catch (err) {
+    return sendJson(res, err?.statusCode || 429, { error: err?.message || "Too many requests." });
+  }
+
   let body;
   try {
     body = await readJsonBody(req);
@@ -913,7 +956,7 @@ export async function handleDailyPlannerRequest(req, res) {
   // 2) UPDATE / REPOSITION BLOCK (full edit, drag-and-drop move/resize, or toggle completion)
   if (action === "update_block" || action === "toggle_complete" || action === "reposition_block") {
     let blockId = String(body?.id || "").trim();
-    if (!blockId) return sendJson(res, 400, { error: "Activity id is required." });
+    if (!UUID_RE.test(blockId)) return sendJson(res, 400, { error: "Valid activity id is required." });
 
     let patch = { updated_at: new Date().toISOString() };
     if (action === "toggle_complete") {
@@ -978,7 +1021,7 @@ export async function handleDailyPlannerRequest(req, res) {
   // 3) DELETE BLOCK
   if (action === "delete_block") {
     const blockId = String(body?.id || "").trim();
-    if (!blockId) return sendJson(res, 400, { error: "Activity id is required." });
+    if (!UUID_RE.test(blockId)) return sendJson(res, 400, { error: "Valid activity id is required." });
 
     const resDel = await fetch(
       `${url}/rest/v1/daily_planner_blocks?id=eq.${encodeURIComponent(blockId)}&${schoolFilter}&${userFilter}`,

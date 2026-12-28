@@ -36,6 +36,15 @@ const CHECKS = [
   { label: "radio_channel_locks", path: "/rest/v1/radio_channel_locks?select=channel_id,floor_epoch&limit=0", migration: "20261227100000" },
   { label: "staff_radio_presence", path: "/rest/v1/staff_radio_presence?select=school_id,availability&limit=0", migration: "20261227100000" },
   { label: "radio_voice_messages", path: "/rest/v1/radio_voice_messages?select=id,storage_path&limit=0", migration: "20261227100500" },
+  { label: "daily_planner_blocks", path: "/rest/v1/daily_planner_blocks?select=id,is_all_day&limit=0", migration: "20261228100000/110000" },
+  { label: "school_notification_preferences", path: "/rest/v1/school_notification_preferences?select=school_id,user_id,in_app_alerts&limit=0", migration: "20261228130000" },
+  { label: "school_notifications.category", path: "/rest/v1/school_notifications?select=id,category,priority,action_tab&limit=0", migration: "20261228130000" },
+  { label: "school_calendar_events", path: "/rest/v1/school_calendar_events?select=id,event_type,audience&limit=0", migration: "20261228130500" },
+  { label: "student_report_cards", path: "/rest/v1/student_report_cards?select=id,is_published,next_term_begins&limit=0", migration: "20261228131000" },
+  { label: "school_fee_structures", path: "/rest/v1/school_fee_structures?select=id,notes,is_active,fee_items&limit=0", migration: "20261228131000" },
+  { label: "school_fee_records.fee_items", path: "/rest/v1/school_fee_records?select=id,payment_status,due_date,fee_items&limit=0", migration: "20261228131000" },
+  { label: "schools.bank_account_number", path: "/rest/v1/schools?select=id,bank_name,bank_account_name,bank_account_number,payment_instructions&limit=0", migration: "20261228131000" },
+  { label: "staff_profile_photos", path: "/rest/v1/staff_profile_photos?select=user_id,school_id,object_path&limit=0", migration: "20261228140000" },
 ];
 
 async function run() {

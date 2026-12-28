@@ -231,7 +231,7 @@ export function mountSchoolCalendar({
               draft.audience === "class"
                 ? `<label class="sf-dp-field-label">
                     <span>Target class</span>
-                    <select name="class_id" required>
+                    <select name="class_id" required ${!manageableClasses.length ? "disabled" : ""}>
                       ${
                         manageableClasses.length
                           ? manageableClasses
@@ -245,7 +245,12 @@ export function mountSchoolCalendar({
                           : `<option value="">No assigned classes found</option>`
                       }
                     </select>
-                  </label>`
+                  </label>
+                  ${
+                    !manageableClasses.length
+                      ? `<p class="sf-dp-muted-line" role="status">You are not currently assigned to a class. Ask your school administrator to assign your class before publishing class events.</p>`
+                      : ""
+                  }`
                 : ""
             }
             <div class="sf-dp-modal-row">
@@ -310,7 +315,9 @@ export function mountSchoolCalendar({
               }
               <div class="sf-dp-modal-foot-right">
                 <button type="button" class="secondary" data-cal-modal-close>Cancel</button>
-                <button type="submit" ${saving ? "disabled" : ""}>${
+                <button type="submit" ${
+                  saving || (draft.audience === "class" && !manageableClasses.length) ? "disabled" : ""
+                }>${
                   saving ? "Saving…" : mode === "edit" ? "Save Event" : "Publish Event"
                 }</button>
               </div>
@@ -471,7 +478,13 @@ export function mountSchoolCalendar({
           </div>
         </div>
 
-        ${errorText ? `<div class="sf-cal-error" role="alert">${esc(errorText)}</div>` : ""}
+        ${
+          errorText
+            ? `<div class="sf-cal-error" role="alert"><span>${esc(
+                errorText
+              )}</span><button type="button" class="secondary btn-sm" data-cal-refresh>Retry</button></div>`
+            : ""
+        }
 
         <div class="sf-cal-layout">
           <section class="sf-cal-month-card" aria-label="Monthly school calendar">
@@ -509,9 +522,11 @@ export function mountSchoolCalendar({
               </div>
               <div class="sf-cal-event-list">
                 ${
-                  upcomingEvents.length
-                    ? upcomingEvents.map(renderEventCard).join("")
-                    : `<p class="sf-dp-muted-line">No upcoming school events posted yet.</p>`
+                  loading
+                    ? `<p class="sf-dp-muted-line">Loading upcoming events…</p>`
+                    : upcomingEvents.length
+                      ? upcomingEvents.map(renderEventCard).join("")
+                      : `<p class="sf-dp-muted-line">No upcoming school events posted yet.</p>`
                 }
               </div>
             </section>
@@ -687,6 +702,25 @@ export function mountSchoolCalendar({
       return;
     }
     if (modalState && target.matches("[data-cal-field]")) {
+      const form = target.closest('[data-cal-form="event"]');
+      if (form) {
+        const titleEl = form.querySelector('[name="title"]');
+        const locEl = form.querySelector('[name="location"]');
+        const termEl = form.querySelector('[name="term"]');
+        const descEl = form.querySelector('[name="description"]');
+        const startTimeEl = form.querySelector('[name="start_time"]');
+        const endTimeEl = form.querySelector('[name="end_time"]');
+        const classEl = form.querySelector('[name="class_id"]');
+        const notifyEl = form.querySelector('[name="notify"]');
+        if (titleEl) modalState.draft.title = titleEl.value;
+        if (locEl) modalState.draft.location = locEl.value;
+        if (termEl) modalState.draft.term = termEl.value;
+        if (descEl) modalState.draft.description = descEl.value;
+        if (startTimeEl) modalState.draft.start_time = startTimeEl.value;
+        if (endTimeEl) modalState.draft.end_time = endTimeEl.value;
+        if (classEl && classEl.value) modalState.draft.class_id = classEl.value;
+        if (notifyEl) modalState.draft.notify = Boolean(notifyEl.checked);
+      }
       const field = target.dataset.calField;
       if (field === "is_all_day") {
         modalState.draft.is_all_day = Boolean(target.checked);

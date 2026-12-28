@@ -23,6 +23,7 @@ import { handleRadioRequest } from "./_lib/radio.js";
 import { handleDailyPlannerRequest } from "./_lib/daily-planner.js";
 import { handleCalendarRequest } from "./_lib/calendar.js";
 import { handleReportCardsRequest } from "./_lib/report-cards.js";
+import { handleFinanceSettingsRequest } from "./_lib/finance-settings.js";
 import { handleAcademicAiToolRequest, sendJson } from "./_lib/gemini.js";
 
 export default async function handler(req, res) {
@@ -44,6 +45,7 @@ export default async function handler(req, res) {
   if (route === "classes-manage") return handleClassesManageRequest(req, res);
   if (route === "finance-reconcile") return handleFinanceReconciliationRequest(req, res);
   if (route === "finance-discounts") return handleFinanceDiscountsRequest(req, res);
+  if (route === "finance-settings") return handleFinanceSettingsRequest(req, res);
   if (route === "admission-numbers-config") return handleAdmissionNumberConfigRequest(req, res);
   if (route === "admissions-register-student") return handleRegisterStudentRequest(req, res);
   if (route === "attendance-absent-alerts") return handleAttendanceAlertsRequest(req, res);

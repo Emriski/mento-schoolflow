@@ -1214,25 +1214,171 @@
         <div id="parentFeeProofsList" class="list"></div>
       </section>
 
+      <section id="staffFinanceSettingsSection" class="sub-section sf-finset-wrap" aria-label="Staff finance settings and fee structures">
+        <div class="sf-finset-head">
+          <div>
+            <h3>Finance settings &amp; itemized fee structures</h3>
+            <p class="muted">Configure the official school bank account and payment instructions shown on the Parent Financial Dashboard, and build reusable itemized fee schedules.</p>
+          </div>
+          <div class="row-tight" style="gap:8px;flex-wrap:wrap">
+            <span id="finSettingsStorageBadge" class="status hidden">Database synced</span>
+            <button id="refreshFinanceSettingsBtn" type="button" class="secondary btn-sm">Refresh settings</button>
+          </div>
+        </div>
+
+        <div class="sf-finset-grid">
+          <details id="staffBankSettingsDetails" class="sf-tool-disclosure" open>
+            <summary class="sf-tool-summary">
+              <div>
+                <strong>School bank details &amp; parent payment instructions</strong>
+                <span class="muted">Displayed automatically to parents when viewing fee balances and submitting transfer proofs.</span>
+              </div>
+              <span class="status">Parent synced</span>
+            </summary>
+            <form id="staffBankSettingsForm" class="sf-finset-form" style="margin-top:14px">
+              <div class="grid">
+                <div class="field">
+                  <label for="finBankName">Bank name</label>
+                  <input id="finBankName" maxlength="120" placeholder="e.g. Zenith Bank, GTBank, Access Bank">
+                </div>
+                <div class="field">
+                  <label for="finBankAccountName">Account name</label>
+                  <input id="finBankAccountName" maxlength="140" placeholder="e.g. Oakridge International Academy">
+                </div>
+                <div class="field">
+                  <label for="finBankAccountNumber">Account number</label>
+                  <input id="finBankAccountNumber" maxlength="40" inputmode="numeric" placeholder="e.g. 1012345678">
+                </div>
+                <div class="field" style="grid-column:1/-1">
+                  <label for="finPaymentInstructions">Payment instructions for parents</label>
+                  <textarea id="finPaymentInstructions" rows="3" maxlength="800" placeholder="e.g. Include your child's full name and Student ID as the transfer narration, then upload your transfer reference in the Parent Portal for instant receipt approval."></textarea>
+                </div>
+              </div>
+              <div id="finBankParentPreview" class="sf-finset-preview" aria-live="polite">
+                <span class="sf-finset-preview-label">Parent dashboard preview</span>
+                <p class="muted" style="margin:4px 0 0">Enter your school bank details above to preview what parents see.</p>
+              </div>
+              <div class="sf-finset-actions">
+                <button id="saveBankSettingsBtn" type="submit">Save bank &amp; payment instructions</button>
+              </div>
+              <div id="staffBankSettingsStatus" class="message hidden" role="status"></div>
+            </form>
+          </details>
+
+          <details id="feeStructuresDetails" class="sf-tool-disclosure" open>
+            <summary class="sf-tool-summary">
+              <div>
+                <strong>Itemized fee structures</strong>
+                <span class="muted">Create term fee templates across tuition, exams, uniforms, books, transport, and other charges with due dates.</span>
+              </div>
+              <span id="feeStructuresCountBadge" class="status">0 structures</span>
+            </summary>
+            <div style="margin-top:14px">
+              <form id="feeStructureForm" class="sf-finset-form">
+                <input id="feeStructId" type="hidden" value="">
+                <div class="grid">
+                  <div class="field">
+                    <label for="feeStructName">Fee structure name</label>
+                    <input id="feeStructName" required maxlength="120" placeholder="e.g. Primary 4 · Second Term Standard">
+                  </div>
+                  <div class="field">
+                    <label for="feeStructClass">Target class</label>
+                    <select id="feeStructClass"><option value="all">All active classes</option></select>
+                  </div>
+                  <div class="field">
+                    <label for="feeStructYear">Academic year</label>
+                    <input id="feeStructYear" required maxlength="20" placeholder="2026/2027">
+                  </div>
+                  <div class="field">
+                    <label for="feeStructTerm">Term</label>
+                    <select id="feeStructTerm" required>
+                      <option>First Term</option>
+                      <option>Second Term</option>
+                      <option>Third Term</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="feeStructDueDate">Payment due date</label>
+                    <input id="feeStructDueDate" type="date">
+                  </div>
+                  <div class="field">
+                    <label for="feeStructNotes">Notes (optional)</label>
+                    <input id="feeStructNotes" maxlength="400" placeholder="e.g. Early payment discount applies before midterm">
+                  </div>
+                </div>
+
+                <div class="sf-finset-categories" aria-label="Itemized fee categories">
+                  <div class="field">
+                    <label for="feeStructTuition">Tuition (₦)</label>
+                    <input id="feeStructTuition" type="number" min="0" step="100" placeholder="0">
+                  </div>
+                  <div class="field">
+                    <label for="feeStructExam">Examination fees (₦)</label>
+                    <input id="feeStructExam" type="number" min="0" step="100" placeholder="0">
+                  </div>
+                  <div class="field">
+                    <label for="feeStructUniform">Uniforms (₦)</label>
+                    <input id="feeStructUniform" type="number" min="0" step="100" placeholder="0">
+                  </div>
+                  <div class="field">
+                    <label for="feeStructBooks">Books &amp; materials (₦)</label>
+                    <input id="feeStructBooks" type="number" min="0" step="100" placeholder="0">
+                  </div>
+                  <div class="field">
+                    <label for="feeStructTransport">Transportation (₦)</label>
+                    <input id="feeStructTransport" type="number" min="0" step="100" placeholder="0">
+                  </div>
+                  <div class="field">
+                    <label for="feeStructOther">Other school charges (₦)</label>
+                    <input id="feeStructOther" type="number" min="0" step="100" placeholder="0">
+                  </div>
+                  <div class="field" style="grid-column:1/-1">
+                    <label for="feeStructOtherLabel">Other charge label (optional)</label>
+                    <input id="feeStructOtherLabel" maxlength="80" placeholder="e.g. PTA / Development Levy, Science Lab, Excursion">
+                  </div>
+                </div>
+
+                <div class="sf-finset-total-bar">
+                  <div>
+                    <span class="muted">Computed structure total</span>
+                    <strong id="feeStructComputedTotal" class="sf-num">₦0</strong>
+                  </div>
+                  <div class="row-tight" style="gap:8px;flex-wrap:wrap">
+                    <button id="cancelFeeStructEditBtn" type="button" class="secondary btn-sm hidden">Cancel edit</button>
+                    <button id="saveFeeStructBtn" type="submit">Save fee structure</button>
+                  </div>
+                </div>
+                <div id="feeStructureStatus" class="message hidden" role="status"></div>
+              </form>
+
+              <div id="feeStructuresList" class="list" style="margin-top:14px"></div>
+            </div>
+          </details>
+        </div>
+      </section>
+
       <form id="feeForm" class="grid sub-section">
-        <h3 style="grid-column:1/-1;margin-bottom:0">Record or update school fees</h3>
+        <h3 style="grid-column:1/-1;margin-bottom:0">Record or update student school fees</h3>
         <div class="field"><label for="feeStudent">Student</label><select id="feeStudent" required><option value="">Choose a student</option></select></div>
         <div class="field"><label for="feeAcademicYear">Academic year</label><input id="feeAcademicYear" required maxlength="20" placeholder="2026/2027"></div>
         <div class="field"><label for="feeTerm">Term</label><select id="feeTerm" required><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
         <div class="field"><label for="feeAmountDue">Total school fees due (₦)</label><input id="feeAmountDue" type="number" min="1" step="0.01" required></div>
+        <div class="field"><label for="feeDueDate">Payment due date (optional)</label><input id="feeDueDate" type="date"></div>
         <div class="field"><label for="feeAmountPaid">New payment received now (₦)</label><input id="feeAmountPaid" type="number" min="0" step="0.01" value="0" required></div>
         <div class="field"><label for="feePaymentMethod">Payment method</label><select id="feePaymentMethod"><option value="cash">Cash</option><option value="bank_transfer">Bank transfer</option><option value="pos">POS</option><option value="online">Online</option><option value="cheque">Cheque</option><option value="other">Other</option></select></div>
         <div class="field"><label for="feePaymentReference">Receipt / transaction reference (optional)</label><input id="feePaymentReference" maxlength="120" placeholder="Receipt or transfer reference"></div>
-        <div class="field"><label for="feeNote">Note / itemized breakdown (optional)</label><input id="feeNote" maxlength="240" placeholder="e.g. Tuition ₦30,000 + PTA ₦5,000 + Books ₦10,000"></div>
+        <div class="field"><label for="feeNote">Note / itemized breakdown (optional)</label><input id="feeNote" maxlength="240" placeholder="e.g. Tuition ₦30,000 + Examination ₦5,000 + Books ₦10,000"></div>
         <div class="field" style="align-self:end"><button type="submit">Save fee record</button></div>
         <details id="feeItemizeDetails" class="sf-inline-disclosure" style="grid-column:1/-1">
-          <summary>Itemize fee breakdown (Tuition, PTA, Uniform, Bus, Books)</summary>
+          <summary>Itemize fee breakdown (Tuition, Exams, Uniforms, Books, Transport, Other)</summary>
           <div class="sf-itemize-grid">
             <div class="field"><label for="itemTuition">Tuition (₦)</label><input id="itemTuition" type="number" min="0" step="100" placeholder="0"></div>
-            <div class="field"><label for="itemPta">PTA / Dev Levy (₦)</label><input id="itemPta" type="number" min="0" step="100" placeholder="0"></div>
-            <div class="field"><label for="itemUniform">Uniform / Wear (₦)</label><input id="itemUniform" type="number" min="0" step="100" placeholder="0"></div>
-            <div class="field"><label for="itemBus">Transport / Bus (₦)</label><input id="itemBus" type="number" min="0" step="100" placeholder="0"></div>
-            <div class="field"><label for="itemBooks">Books &amp; Exam (₦)</label><input id="itemBooks" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field"><label for="itemExam">Examination fees (₦)</label><input id="itemExam" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field"><label for="itemUniform">Uniforms (₦)</label><input id="itemUniform" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field"><label for="itemBooks">Books &amp; materials (₦)</label><input id="itemBooks" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field"><label for="itemBus">Transportation (₦)</label><input id="itemBus" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field"><label for="itemPta">Other charges (₦)</label><input id="itemPta" type="number" min="0" step="100" placeholder="0"></div>
+            <div class="field"><label for="itemOtherLabel">Other charge label</label><input id="itemOtherLabel" maxlength="80" placeholder="e.g. PTA / Dev Levy"></div>
             <div class="field" style="align-self:end">
               <button id="applyFeeItemizationBtn" type="button" class="secondary btn-sm">Apply itemized total</button>
             </div>
@@ -1245,15 +1391,20 @@
         <summary class="sf-tool-summary">
           <div>
             <strong>Bulk assign class fees</strong>
-            <span class="muted">Apply one term fee amount to an entire class or all active students at once.</span>
+            <span class="muted">Apply one itemized fee structure or term fee amount to an entire class or all active students at once.</span>
           </div>
-          <span class="status">Admin tool</span>
+          <span class="status">Finance tool</span>
         </summary>
         <form id="bulkFeeForm" class="grid" style="margin-top:14px">
+          <div class="field" style="grid-column:1/-1">
+            <label for="bulkFeeStructureSelect">Load from saved fee structure (optional)</label>
+            <select id="bulkFeeStructureSelect"><option value="">Custom fee amount (enter manually below)</option></select>
+          </div>
           <div class="field"><label for="bulkFeeClass">Target class</label><select id="bulkFeeClass" required><option value="all">All active classes</option></select></div>
           <div class="field"><label for="bulkFeeYear">Academic year</label><input id="bulkFeeYear" required maxlength="20" placeholder="2026/2027"></div>
           <div class="field"><label for="bulkFeeTerm">Term</label><select id="bulkFeeTerm" required><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
           <div class="field"><label for="bulkFeeAmountDue">Total school fees due (₦)</label><input id="bulkFeeAmountDue" type="number" min="1" step="0.01" required placeholder="e.g. 45000"></div>
+          <div class="field"><label for="bulkFeeDueDate">Payment due date (optional)</label><input id="bulkFeeDueDate" type="date"></div>
           <div class="field"><label for="bulkFeeNote">Fee description / note (optional)</label><input id="bulkFeeNote" maxlength="240" placeholder="e.g. Second Term Tuition"></div>
           <div class="field" style="align-self:end">
             <label class="sf-check-label" for="bulkFeeSkipExisting">
@@ -3657,7 +3808,7 @@
             <p class="muted" style="margin:0;font-size:12px">PNG, JPG, or WebP · Max 6 MB · Stored securely in your private profile folder.</p>
           </div>
         </div>
-        <input id="staffPhotoFileInput" type="file" accept="image/png,image/jpeg,image/webp" class="hidden">
+        <input id="staffPhotoFileInput" type="file" accept="image/png,image/jpeg,image/webp" class="sr-only" tabindex="-1">
         <div class="row-tight" style="gap:8px;flex-wrap:wrap">
           <button id="staffPhotoUploadBtn" type="button" class="btn-sm">Upload Photo</button>
           <button id="staffPhotoRemoveBtn" type="button" class="secondary btn-sm hidden">Remove Photo</button>

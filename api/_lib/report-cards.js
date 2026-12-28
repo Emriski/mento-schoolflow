@@ -17,7 +17,10 @@ import {
   getSupabaseServerConfig,
 } from "./auth.js";
 import { readJsonBody, sendJson } from "./gemini.js";
-import { dispatchSchoolNotifications } from "./notifications.js";
+import { dispatchSchoolNotifications, normalizeNotificationEntityId } from "./notifications.js";
+import { enforceRateLimit } from "./rate-limit.js";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const fallbackReportCardsBySchool = new Map();
 
@@ -169,6 +172,15 @@ export async function handleReportCardsRequest(req, res) {
         readHeaders
       );
       allowedStudentIds = [...new Set(linksOut.rows.map((r) => r.student_id).filter(Boolean))];
+    } else if (!isStaff) {
+      return sendJson(res, 403, { error: "Only academic staff, linked parents, or students can access report cards." });
+    }
+
+    if (studentIdParam && !UUID_RE.test(studentIdParam)) {
+      return sendJson(res, 400, { error: "Invalid student_id filter." });
+    }
+    if (classIdParam && !UUID_RE.test(classIdParam)) {
+      return sendJson(res, 400, { error: "Invalid class_id filter." });
     }
 
     if (Array.isArray(allowedStudentIds) && !allowedStudentIds.length) {
@@ -234,6 +246,12 @@ export async function handleReportCardsRequest(req, res) {
     return sendJson(res, 403, { error: "Only authorized school staff can edit or publish report cards." });
   }
 
+  try {
+    enforceRateLimit({ bucket: "report-cards-write", key: `${auth.schoolId}:${auth.userId}`, limit: 60, windowMs: 60_000 });
+  } catch (err) {
+    return sendJson(res, err?.statusCode || 429, { error: err?.message || "Too many requests." });
+  }
+
   let body;
   try {
     body = await readJsonBody(req);
@@ -248,8 +266,8 @@ export async function handleReportCardsRequest(req, res) {
     const studentId = String(body?.student_id || "").trim();
     const academicYear = String(body?.academic_year || "").trim().slice(0, 20);
     const term = String(body?.term || "").trim().slice(0, 40);
-    if (!studentId || !academicYear || !term) {
-      return sendJson(res, 400, { error: "student_id, academic_year, and term are required." });
+    if (!UUID_RE.test(studentId) || !academicYear || !term) {
+      return sendJson(res, 400, { error: "Valid student_id, academic_year, and term are required." });
     }
 
     if (action === "set_published" && !isLeadership) {
@@ -343,8 +361,8 @@ export async function handleReportCardsRequest(req, res) {
           schoolId: auth.schoolId,
           actorUserId: auth.userId,
           eventType: "exam_reminder",
-          entityType: "report_card",
-          entityId: saved?.id || `${studentId}-${academicYear}-${term}`,
+          entityType: "student_report_card",
+          entityId: normalizeNotificationEntityId(saved?.id || `${auth.schoolId}:${studentId}:${academicYear}:${term}`),
           title: `Report Card Published: ${term} (${academicYear})`,
           body: `${student.full_name || "Student"}'s ${term} report card is now available to view and print.`,
           priority: "high",
@@ -374,6 +392,9 @@ export async function handleReportCardsRequest(req, res) {
 
     if (!academicYear || !term) {
       return sendJson(res, 400, { error: "academic_year and term are required." });
+    }
+    if (classId && !UUID_RE.test(classId)) {
+      return sendJson(res, 400, { error: "Invalid class_id." });
     }
 
     const stuFilter = classId
@@ -451,8 +472,8 @@ export async function handleReportCardsRequest(req, res) {
           schoolId: auth.schoolId,
           actorUserId: auth.userId,
           eventType: "exam_reminder",
-          entityType: "report_card",
-          entityId: `bulk-${classId || "school"}-${academicYear}-${term}`,
+          entityType: "student_report_card",
+          entityId: normalizeNotificationEntityId(`bulk:${auth.schoolId}:${classId || "school"}:${academicYear}:${term}`),
           title: `${term} Report Cards Published`,
           body: `${term} (${academicYear}) official report cards have been published and are ready to view.`,
           priority: "high",

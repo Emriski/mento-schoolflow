@@ -43,7 +43,7 @@
       <div id="parentWorkspaceSwitcherWrap" class="hidden">
         <label for="parentWorkspaceSwitcher" class="sr-only">Active school workspace</label>
         <select id="parentWorkspaceSwitcher" aria-label="Switch parent school workspace"
-          style="max-width:230px;min-width:145px;height:36px;padding:0 10px;border:1px solid #d7dee8;border-radius:9px;background:#fff;color:#172033;font:600 12px 'DM Sans',sans-serif">
+          style="max-width:230px;min-width:145px;height:36px;padding:0 10px;border:1px solid var(--border,#d7dee8);border-radius:9px;background:var(--surface,#fff);color:var(--ink,#172033);font:600 12px 'DM Sans',sans-serif">
         </select>
       </div>
       <button id="parentNetworkStatusBtn" class="sf-net-indicator is-online" type="button" aria-live="polite" title="Connected to SchoolFlow">
@@ -534,7 +534,7 @@
   </section>
 
   <nav id="parentMobileNav" class="sf-mobile-bottom-nav hidden" aria-label="Quick parent navigation">
-    <button type="button" class="sf-mobile-nav-btn active" data-mobile-tab="overview">
+    <button type="button" class="sf-mobile-nav-btn active" data-mobile-tab="overview" aria-current="page">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
       <span>Home</span>
     </button>

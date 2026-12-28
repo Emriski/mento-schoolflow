@@ -2,6 +2,8 @@
 -- Safe to run on databases that already applied 20261228100000_schoolflow_daily_planner.sql.
 -- Preserves all existing rows, RLS policies, roles, and school tenant boundaries.
 
+BEGIN;
+
 ALTER TABLE IF EXISTS public.daily_planner_blocks
   ADD COLUMN IF NOT EXISTS is_all_day boolean NOT NULL DEFAULT false;
 
@@ -29,5 +31,7 @@ BEGIN
   END IF;
 END
 $$;
+
+COMMIT;
 
 NOTIFY pgrst, 'reload schema';

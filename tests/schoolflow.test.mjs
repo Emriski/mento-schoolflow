@@ -218,6 +218,7 @@ import {
 import { createClient } from "@supabase/supabase-js";
 import {
   STAFF_PROFILE_PHOTO_BUCKET,
+  STAFF_PROFILE_PHOTO_ROLES,
   MAX_PROFILE_PHOTO_BYTES,
   STAFF_STORAGE_MAX_OBJECT_BYTES,
   STAFF_STORAGE_TARGET_BYTES,
@@ -239,6 +240,24 @@ import {
   getProfileInitials,
   renderAvatarInnerHtml,
 } from "../src/profile-photo-utils.js";
+import {
+  handleFinanceSettingsRequest,
+  __resetFinanceSettingsFallbackForTests,
+} from "../api/_lib/finance-settings.js";
+import {
+  handleReportCardsRequest,
+  __resetFallbackReportCardsForTests,
+} from "../api/_lib/report-cards.js";
+import {
+  handleNotificationsRequest,
+  normalizeNotificationEntityId,
+  NOTIFICATION_CATEGORY_MAP,
+  __resetFallbackNotificationsForTests,
+} from "../api/_lib/notifications.js";
+import {
+  handleCalendarRequest,
+  __resetFallbackCalendarForTests,
+} from "../api/_lib/calendar.js";
 
 // ---------------------------------------------------------------------------
 // Test helpers: lightweight mock HTTP req/res + scoped global.fetch stub
@@ -5148,21 +5167,31 @@ test("Staff profile photo upload handles JPG/PNG/WebP binary uploads, 2MB ceilin
   assert.deepEqual(
     cands.map((c) => [c.objectPath, c.upsert]),
     [
-      [`${uid}/profile-999.png`, false],
-      [`${uid}/profile.png`, true],
       [`${schoolId}/${uid}/profile-999.png`, false],
       [`${schoolId}/${uid}/profile.png`, true],
     ]
   );
 
-  // When existingPath is already in schoolId/userId, prioritize that folder first
+  // Without a schoolId (standalone unit path), falls back to userId folder
+  const noSchoolCands = buildStaffPhotoUploadCandidates(uid, "webp", { uniqueTag: "200" });
+  assert.deepEqual(
+    noSchoolCands.map((c) => [c.objectPath, c.upsert]),
+    [
+      [`${uid}/profile-200.webp`, false],
+      [`${uid}/profile.webp`, true],
+    ]
+  );
+
+  // Canonical tenant-isolated schoolId/userId path is always prioritized regardless of legacy existingPath
   const schoolFirst = buildStaffPhotoUploadCandidates(uid, "webp", {
     schoolId,
-    existingPath: `${schoolId}/${uid}/profile-100.jpg`,
+    existingPath: `${uid}/profile-100.jpg`,
     uniqueTag: "200",
   });
   assert.equal(schoolFirst[0].objectPath, `${schoolId}/${uid}/profile-200.webp`);
   assert.equal(schoolFirst[0].upsert, false);
+  assert.equal(schoolFirst[1].objectPath, `${schoolId}/${uid}/profile.webp`);
+  assert.equal(schoolFirst[1].upsert, true);
 
   // 3. Stage-specific error formatting (never generic "Failed")
   const rlsErr = formatProfilePhotoError(
@@ -10064,9 +10093,15 @@ test("Daily Planner: SQL migration RLS, Vercel 12-function compliance, and all 3
     assert.ok(sql.includes(`public.${tbl}`), `Migration must define ${tbl}`);
   }
   assert.ok(sql.includes("ENABLE ROW LEVEL SECURITY"), "Migration must enable RLS");
-  assert.ok(sql.includes("auth.uid() = user_id"), "RLS must enforce strict per-user ownership");
+  assert.ok(
+    /(?:\(SELECT\s+auth\.uid\(\)\)|auth\.uid\(\))\s*=\s*user_id/.test(sql),
+    "RLS must enforce strict per-user ownership"
+  );
   assert.ok(sql.includes("schoolflow_planner_user_in_school"), "RLS must enforce school tenant membership");
-  assert.ok(sql.includes("SET search_path = public"), "SECURITY DEFINER helper must lock search_path");
+  assert.ok(
+    /SET\s+search_path\s*=\s*(?:''|public)/.test(sql),
+    "SECURITY DEFINER helper must lock search_path"
+  );
   assert.ok(sql.includes("NOTIFY pgrst, 'reload schema'"), "Migration must reload PostgREST schema");
 
   const vercelJson = JSON.parse(fs.readFileSync(path.resolve("vercel.json"), "utf8"));
@@ -10446,6 +10481,458 @@ test("Daily Planner: neutral defaults (no religious/scripture items), 15-min dra
     assert.ok(dpCssSlice.includes(cssToken), `Daily Planner CSS must include ${cssToken}`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Staff Profile Photo Storage RLS Fix (HTTP 403) — Hardening, RBAC & Migration Verification
+// ---------------------------------------------------------------------------
+test("Staff profile photo RLS fix enforces all active staff roles, tenant/user isolation, upsert replacement, and hardened SQL migration", async () => {
+  const schoolA = "0a953bb3-72d7-45fd-8223-ea6b291e3cc9";
+  const schoolB = "9b853bb3-72d7-45fd-8223-ea6b291e3dd0";
+  const staffUidA = "1ec7f402-ee62-44ff-a103-a83802efb551";
+  const staffUidB = "2fc7f402-ee62-44ff-a103-a83802efb662";
+
+  // 1. All legitimate active staff roles are authorized for their own photo; parents & students excluded
+  for (const role of ["admin", "head_teacher", "teacher", "bursar", "finance", "security", "front_desk", "staff"]) {
+    assert.equal(STAFF_PROFILE_PHOTO_ROLES.has(role), true, `Expected ${role} in STAFF_PROFILE_PHOTO_ROLES`);
+    assert.equal(canManageOwnStaffPhoto(role, staffUidA, staffUidA), true, `${role} should manage own photo`);
+    assert.equal(canManageOwnStaffPhoto(role, staffUidB, staffUidA), false, `${role} must not manage another staff member's photo`);
+  }
+  for (const excluded of ["parent", "student", "", "guest", "anon"]) {
+    assert.equal(canManageOwnStaffPhoto(excluded, staffUidA, staffUidA), false, `${excluded || "empty"} must be excluded`);
+  }
+
+  // 2. Canonical failing path from report (`{schoolA}/{staffUidA}/profile.jpg`) is generated & validated cleanly
+  const canonicalCandidates = buildStaffPhotoUploadCandidates(staffUidA, "jpg", {
+    schoolId: schoolA,
+    uniqueTag: "1735300000000",
+  });
+  assert.equal(canonicalCandidates.length, 2);
+  assert.equal(canonicalCandidates[0].objectPath, `${schoolA}/${staffUidA}/profile-1735300000000.jpg`);
+  assert.equal(canonicalCandidates[0].upsert, false);
+  assert.equal(canonicalCandidates[1].objectPath, `${schoolA}/${staffUidA}/profile.jpg`);
+  assert.equal(canonicalCandidates[1].upsert, true);
+
+  // Strict cross-user and cross-school rejection
+  assert.equal(isOwnedStaffPhotoPath(staffUidA, `${schoolA}/${staffUidA}/profile.jpg`, schoolA), true);
+  assert.equal(isOwnedStaffPhotoPath(staffUidA, `${schoolA}/${staffUidB}/profile.jpg`, schoolA), false, "Must reject another user in same school");
+  assert.equal(isOwnedStaffPhotoPath(staffUidA, `${schoolB}/${staffUidA}/profile.jpg`, schoolA), false, "Must reject same user in another school");
+  assert.equal(isOwnedStaffPhotoPath(staffUidA, `${schoolA}/${staffUidA}/../${staffUidB}/profile.jpg`, schoolA), false, "Must reject path traversal");
+  assert.equal(isOwnedStaffPhotoPath(staffUidA, `${schoolA}/${staffUidA}/evil.svg`, schoolA), false, "Must reject SVG extension");
+
+  // 3. Direct upsert replacement on canonical `profile.jpg` works with simulated SELECT+INSERT+UPDATE RLS
+  const bucketStore = new Map();
+  const upsertMockFetch = async (input, init = {}) => {
+    const u = new URL(typeof input === "string" ? input : input.url);
+    const method = String(init?.method || "GET").toUpperCase();
+    const hdrs = new Headers(init?.headers || {});
+    if (u.pathname.startsWith("/storage/v1/object/staff-profile-photos/") && (method === "POST" || method === "PUT")) {
+      const objPath = decodeURIComponent(u.pathname.slice("/storage/v1/object/staff-profile-photos/".length));
+      const isUpsert = String(hdrs.get("x-upsert") || "").toLowerCase() === "true";
+      if (!objPath.startsWith(`${schoolA}/${staffUidA}/`)) {
+        return jsonResponse({ statusCode: "403", error: "AccessDenied", message: "new row violates row-level security policy", code: "AccessDenied" }, 400);
+      }
+      if (bucketStore.has(objPath) && !isUpsert) {
+        return jsonResponse({ statusCode: "409", error: "Duplicate", message: "The resource already exists", code: "AlreadyExists" }, 400);
+      }
+      bucketStore.set(objPath, { updated_at: new Date().toISOString() });
+      return jsonResponse({ Id: "obj-upsert", Key: `staff-profile-photos/${objPath}` }, 200);
+    }
+    return jsonResponse({ error: "Not found" }, 404);
+  };
+  const testClient = createClient("https://jzrxzbejnudzkhbjyxai.supabase.co", "sb_publishable_test_key_1234567890123", {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { fetch: upsertMockFetch },
+  });
+  const fixedPath = `${schoolA}/${staffUidA}/profile.jpg`;
+  const firstPut = await testClient.storage.from(STAFF_PROFILE_PHOTO_BUCKET).upload(fixedPath, new Uint8Array([0xff, 0xd8, 0xff]), {
+    upsert: true,
+    contentType: "image/jpeg",
+  });
+  assert.equal(firstPut.error, null, "Initial canonical upload must succeed");
+  const replacePut = await testClient.storage.from(STAFF_PROFILE_PHOTO_BUCKET).upload(fixedPath, new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
+    upsert: true,
+    contentType: "image/jpeg",
+  });
+  assert.equal(replacePut.error, null, "Upsert replacement on existing canonical path must succeed");
+  const crossUserPut = await testClient.storage.from(STAFF_PROFILE_PHOTO_BUCKET).upload(`${schoolA}/${staffUidB}/profile.jpg`, new Uint8Array([0xff, 0xd8, 0xff]), {
+    upsert: true,
+    contentType: "image/jpeg",
+  });
+  assert.ok(crossUserPut.error && isStorageRlsOrPolicyError(crossUserPut.error), "Cross-user upload must fail with 403 RLS");
+  const crossSchoolPut = await testClient.storage.from(STAFF_PROFILE_PHOTO_BUCKET).upload(`${schoolB}/${staffUidA}/profile.jpg`, new Uint8Array([0xff, 0xd8, 0xff]), {
+    upsert: true,
+    contentType: "image/jpeg",
+  });
+  assert.ok(crossSchoolPut.error && isStorageRlsOrPolicyError(crossSchoolPut.error), "Cross-school upload must fail with 403 RLS");
+
+  // 4. Hardened SQL migration verification (`20261228140000_staff_profile_photos_storage_rls_fix.sql`)
+  const migrationPath = path.resolve("supabase/migrations/20261228140000_staff_profile_photos_storage_rls_fix.sql");
+  assert.ok(fs.existsSync(migrationPath), "Staff profile photo RLS fix migration must exist");
+  const sql = fs.readFileSync(migrationPath, "utf8");
+
+  // Private bucket + strict MIME & 2 MB size limit; never public
+  assert.ok(sql.includes("'staff-profile-photos'"));
+  assert.ok(sql.includes("public = false"));
+  assert.ok(sql.includes("2097152"));
+  assert.ok(sql.includes("ARRAY['image/jpeg', 'image/png', 'image/webp']"));
+  assert.ok(!/public\s*=\s*true/i.test(sql), "Migration must never make staff-profile-photos public");
+  assert.ok(!/DISABLE\s+ROW\s+LEVEL\s+SECURITY/i.test(sql), "Migration must never disable RLS");
+  assert.ok(!/user_metadata/i.test(sql.replace(/--.*$/gm, "")), "SQL authorization must never trust user_metadata");
+
+  // All four Storage policies + all four table policies for authenticated role
+  for (const policyName of [
+    "staff_profile_photos_storage_select",
+    "staff_profile_photos_storage_insert",
+    "staff_profile_photos_storage_update",
+    "staff_profile_photos_storage_delete",
+    "staff_profile_photos_table_select",
+    "staff_profile_photos_table_insert",
+    "staff_profile_photos_table_update",
+    "staff_profile_photos_table_delete",
+  ]) {
+    assert.ok(sql.includes(`CREATE POLICY "${policyName}"`), `Migration missing policy ${policyName}`);
+  }
+
+  // Authoritative membership & organization admin support + subscription guard + Staging 20261222143947 compatibility
+  for (const token of [
+    "PRIMARY KEY (user_id, school_id)",
+    "staff_profile_photos_object_path_matches_owner",
+    "staff_profile_photos_object_path_valid",
+    "trg_staff_profile_photos_touch",
+    "GRANT ALL ON public.staff_profile_photos TO service_role",
+    "private.schoolflow_is_active_staff_for_school",
+    "private.schoolflow_has_any_active_staff_membership",
+    "private.schoolflow_staff_photo_subscription_ok",
+    "private.schoolflow_staff_photo_object_allowed",
+    "public.school_memberships",
+    "public.organization_memberships",
+    "organization_owner",
+    "organization_admin",
+    "'bursar'",
+    "'finance'",
+    "'security'",
+    "'front_desk'",
+    "private.schoolflow_subscription_access_allowed",
+    "NOTIFY pgrst, 'reload schema'",
+  ]) {
+    assert.ok(sql.includes(token), `Migration missing expected security token: ${token}`);
+  }
+
+  // Verify ordering & idempotency across all four consolidated Staging migrations
+  const migNotif = fs.readFileSync(path.resolve("supabase/migrations/20261228130000_schoolflow_notifications_centre_upgrade.sql"), "utf8");
+  const migCal = fs.readFileSync(path.resolve("supabase/migrations/20261228130500_schoolflow_calendar_and_events.sql"), "utf8");
+  const migRep = fs.readFileSync(path.resolve("supabase/migrations/20261228131000_schoolflow_report_cards_and_fee_items.sql"), "utf8");
+  assert.ok(migNotif.includes("CREATE TABLE IF NOT EXISTS public.school_notifications"));
+  assert.ok(migNotif.includes("school_notifications_priority_check"));
+  assert.ok(migNotif.includes("'radio_voice_note'") && migNotif.includes("'meeting_invited'"));
+  assert.ok(migNotif.includes("trg_school_notifications_guard_update"));
+  assert.ok(migCal.includes("CREATE SCHEMA IF NOT EXISTS private") && migCal.includes("trg_school_calendar_events_touch"));
+  assert.ok(migRep.includes("to_regclass('public.school_fee_records')") && migRep.includes("trg_school_fee_structures_touch"));
+
+  // Must NOT touch unrelated storage buckets or student photo persistence migration
+  const sqlNoComments = sql.replace(/--.*$/gm, "");
+  assert.ok(!sqlNoComments.includes("schoolflow-learn-files"), "Must not touch schoolflow-learn-files policies");
+  assert.ok(!sqlNoComments.includes("schoolflow-radio-audio"), "Must not touch schoolflow-radio-audio policies");
+  assert.ok(fs.existsSync(path.resolve("supabase/migrations/20261222123000_student_profile_photo_persistence.sql")));
+
+  // 5. Mobile & desktop file picker wiring + workspace sync check
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(
+    portalHtml.includes('id="staffPhotoFileInput"') && portalHtml.includes('class="sr-only"'),
+    "#staffPhotoFileInput should use sr-only for reliable mobile + desktop file picker activation"
+  );
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(portalJs.includes("schoolflow_set_active_school"), "uploadMyStaffProfilePhoto should sync active school workspace context");
+});
+
+// ---------------------------------------------------------------------------
+// 26. January Readiness Sprint Regression Suite (Security, RBAC, Schema & UI)
+// ---------------------------------------------------------------------------
+test("Finance settings uses school_fee_records.payment_status, validates partial bank details, and matches 20261228131000 schema", async () => {
+  __resetFinanceSettingsFallbackForTests();
+  const schoolId = "11111111-1111-4111-8111-111111111111";
+  const adminUid = "22222222-2222-4222-8222-222222222222";
+  const studentId = "33333333-3333-4333-8333-333333333333";
+  const seenUrls = [];
+  const seenPayloads = [];
+
+  const mockFetch = async (input, init = {}) => {
+    const u = new URL(typeof input === "string" ? input : input.url);
+    const method = String(init?.method || "GET").toUpperCase();
+    seenUrls.push(`${method} ${u.pathname}${u.search}`);
+    if (u.pathname === "/auth/v1/user") {
+      return jsonResponse({ id: adminUid, email: "bursar@school.test" });
+    }
+    if (u.pathname === "/rest/v1/school_memberships") {
+      return jsonResponse([{ school_id: schoolId, role_key: "bursar", status: "active", is_primary: true }]);
+    }
+    if (u.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: adminUid, school_id: schoolId, role: "bursar", full_name: "School Bursar" }]);
+    }
+    if (u.pathname === "/rest/v1/students") {
+      return jsonResponse([{ id: studentId }]);
+    }
+    if (u.pathname === "/rest/v1/school_fee_records" && method === "GET") {
+      assert.ok(u.search.includes("payment_status"), "Fee record select must query payment_status, not status");
+      assert.ok(!/select=[^&]*\bstatus\b/.test(u.search), "Fee record select must never query non-existent status column");
+      return jsonResponse([]);
+    }
+    if (u.pathname === "/rest/v1/school_fee_records" && method === "POST") {
+      const body = JSON.parse(String(init.body || "{}"));
+      seenPayloads.push(body);
+      assert.equal(body.payment_status, "unpaid", "Insert payload must set payment_status");
+      assert.equal(body.status, undefined, "Insert payload must not set non-existent status column");
+      assert.equal(body.amount_paid, 0, "Upsert must never fabricate payments");
+      return jsonResponse([{ id: "44444444-4444-4444-8444-444444444444", ...body }], 201);
+    }
+    return jsonResponse([]);
+  };
+
+  await withMockFetch(mockFetch, async () => {
+    // Partial bank account name alone must be rejected with 400
+    const badBankRes = makeRes();
+    await handleFinanceSettingsRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/finance/settings",
+        body: { action: "save_bank_details", bank_account_name: "Mento Academy Account" },
+      }),
+      badBankRes
+    );
+    assert.equal(badBankRes.out.statusCode, 400);
+
+    // Upsert unpaid fee record uses payment_status column cleanly
+    const upsertRes = makeRes();
+    await handleFinanceSettingsRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/finance/settings",
+        body: {
+          action: "upsert_fee_record",
+          student_id: studentId,
+          academic_year: "2026/2027",
+          term: "First Term",
+          amount_due: 85000,
+          due_date: "2027-01-25",
+          fee_items: [
+            { category: "tuition", label: "Tuition", amount: 75000 },
+            { category: "books", label: "Books", amount: 10000 },
+          ],
+        },
+      }),
+      upsertRes
+    );
+    assert.equal(upsertRes.out.statusCode, 200);
+    assert.equal(upsertRes.out.json.updatedCount, 1);
+    assert.equal(seenPayloads.length, 1);
+  });
+
+  // SQL migration 20261228131000 aligns notes, is_active, and expanded finance RLS helper
+  const migRep = fs.readFileSync(
+    path.resolve("supabase/migrations/20261228131000_schoolflow_report_cards_and_fee_items.sql"),
+    "utf8"
+  );
+  assert.ok(migRep.includes("notes text DEFAULT ''"));
+  assert.ok(migRep.includes("is_active boolean NOT NULL DEFAULT true"));
+  assert.ok(migRep.includes("ADD COLUMN IF NOT EXISTS notes"));
+  assert.ok(migRep.includes("ADD COLUMN IF NOT EXISTS is_active"));
+  assert.ok(migRep.includes("private.schoolflow_can_manage_school_finance"));
+  assert.ok(migRep.includes("public.school_ownership_history"));
+  assert.ok(migRep.includes("public.school_finance_permissions"));
+});
+
+test("Report cards blocks non-academic staff with 403 (no 500 crash) and notifications coerce bulk entityIds to valid UUIDs", async () => {
+  __resetFallbackReportCardsForTests();
+  __resetFallbackNotificationsForTests();
+  const schoolId = "11111111-1111-4111-8111-111111111111";
+  const bursarUid = "22222222-2222-4222-8222-222222222222";
+  const teacherUid = "33333333-3333-4333-8333-333333333333";
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  // Deterministic UUID coercion for non-UUID strings (e.g. bulk publish keys)
+  const bulkUuid1 = normalizeNotificationEntityId("bulk:11111111-1111-4111-8111-111111111111:school:2026/2027:First Term");
+  const bulkUuid2 = normalizeNotificationEntityId("bulk:11111111-1111-4111-8111-111111111111:school:2026/2027:First Term");
+  assert.ok(UUID_RE.test(bulkUuid1), "Coerced bulk entityId must be a valid UUID");
+  assert.equal(bulkUuid1, bulkUuid2, "Coerced UUID must be deterministic for idempotent deduplication");
+  assert.equal(NOTIFICATION_CATEGORY_MAP.meeting_invited, "meetings");
+  assert.equal(NOTIFICATION_CATEGORY_MAP.radio_broadcast, "radio");
+
+  let activeRole = "bursar";
+  let activeUid = bursarUid;
+  const mockFetch = async (input) => {
+    const u = new URL(typeof input === "string" ? input : input.url);
+    if (u.pathname === "/auth/v1/user") {
+      return jsonResponse({ id: activeUid, email: `${activeRole}@school.test` });
+    }
+    if (u.pathname === "/rest/v1/school_memberships") {
+      return jsonResponse([{ school_id: schoolId, role_key: activeRole, status: "active", is_primary: true }]);
+    }
+    if (u.pathname === "/rest/v1/profiles") {
+      return jsonResponse([{ id: activeUid, school_id: schoolId, role: activeRole, full_name: activeRole }]);
+    }
+    return jsonResponse([]);
+  };
+
+  await withMockFetch(mockFetch, async () => {
+    // Non-academic staff (bursar) requesting GET /api/report-cards must receive 403, not 500
+    const bursarRepRes = makeRes();
+    await handleReportCardsRequest(makeReq({ method: "GET", url: "/api/report-cards" }), bursarRepRes);
+    assert.equal(bursarRepRes.out.statusCode, 403);
+
+    // Bursar CAN send fee_reminder, CANNOT send announcement reminder
+    const bursarFeeRem = makeRes();
+    await handleNotificationsRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/notifications",
+        body: { action: "send_reminder", eventType: "fee_reminder", title: "Fees Due", body: "Please settle First Term fees." },
+      }),
+      bursarFeeRem
+    );
+    assert.equal(bursarFeeRem.out.statusCode, 200);
+
+    const bursarAnnRem = makeRes();
+    await handleNotificationsRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/notifications",
+        body: { action: "send_reminder", eventType: "announcement", title: "General", body: "Should be blocked for bursar." },
+      }),
+      bursarAnnRem
+    );
+    assert.equal(bursarAnnRem.out.statusCode, 403);
+
+    // Teacher CANNOT send fee_reminder and class audience without classId returns 400
+    activeRole = "teacher";
+    activeUid = teacherUid;
+    const teacherFeeRem = makeRes();
+    await handleNotificationsRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/notifications",
+        body: { action: "send_reminder", eventType: "fee_reminder", title: "Fees", body: "Blocked for teacher." },
+      }),
+      teacherFeeRem
+    );
+    assert.equal(teacherFeeRem.out.statusCode, 403);
+
+    const teacherClassMissingId = makeRes();
+    await handleNotificationsRequest(
+      makeReq({
+        method: "POST",
+        url: "/api/notifications",
+        body: { action: "send_reminder", eventType: "assignment", audience: "class", title: "Homework", body: "Submit tomorrow." },
+      }),
+      teacherClassMissingId
+    );
+    assert.equal(teacherClassMissingId.out.statusCode, 400);
+  });
+});
+
+test("Daily Planner isolates parent meeting overlays, validates block/calendar UUIDs, and hardens SQL & frontend wiring", async () => {
+  __resetFallbackDailyPlannerForTests();
+  __resetFallbackCalendarForTests();
+  const schoolId = "11111111-1111-4111-8111-111111111111";
+  const parentUid = "55555555-5555-4555-8555-555555555555";
+  const otherParentUid = "66666666-6666-4666-8666-666666666666";
+  const ownChildId = "77777777-7777-4777-8777-777777777777";
+  const otherChildId = "88888888-8888-4888-8888-888888888888";
+  const ownClassId = "99999999-9999-4999-8999-999999999999";
+  const adminUid = "22222222-2222-4222-8222-222222222222";
+
+  let asAdmin = false;
+  const mockFetch = async (input) => {
+    const u = new URL(typeof input === "string" ? input : input.url);
+    if (u.pathname === "/auth/v1/user") {
+      return jsonResponse({ id: asAdmin ? adminUid : parentUid, email: asAdmin ? "admin@school.test" : "parent@school.test" });
+    }
+    if (u.pathname === "/rest/v1/school_memberships") {
+      return jsonResponse(asAdmin ? [{ school_id: schoolId, role_key: "admin", status: "active", is_primary: true }] : []);
+    }
+    if (u.pathname === "/rest/v1/profiles") {
+      return jsonResponse(asAdmin ? [{ id: adminUid, school_id: schoolId, role: "admin", full_name: "Admin" }] : []);
+    }
+    if (u.pathname === "/rest/v1/student_guardians") {
+      return jsonResponse([{ school_id: schoolId, student_id: ownChildId, guardian_user_id: parentUid }]);
+    }
+    if (u.pathname === "/rest/v1/students") {
+      return jsonResponse([{ id: ownChildId, school_id: schoolId, class_id: ownClassId, full_name: "Ada Parentchild" }]);
+    }
+    if (u.pathname === "/rest/v1/school_meetings") {
+      return jsonResponse([
+        { id: "m-staff", school_id: schoolId, title: "Staff Only Secret", audience_type: "staff_only", status: "scheduled", scheduled_for: "2027-01-12T09:00:00Z" },
+        { id: "m-other-stu", school_id: schoolId, title: "Other Student Private", audience_type: "direct_student", student_id: otherChildId, status: "scheduled", scheduled_for: "2027-01-12T10:00:00Z" },
+        { id: "m-custom-uninv", school_id: schoolId, title: "Private Custom Group", audience_type: "custom_invitees", status: "scheduled", scheduled_for: "2027-01-12T11:00:00Z" },
+        { id: "m-other-par", school_id: schoolId, title: "Other Parent Checkin", audience_type: "direct_parent", target_user_id: otherParentUid, student_id: otherChildId, status: "scheduled", scheduled_for: "2027-01-12T12:00:00Z" },
+        { id: "m-pta", school_id: schoolId, title: "PTA General Meeting", audience_type: "school_community", status: "scheduled", scheduled_for: "2027-01-12T14:00:00Z" },
+      ]);
+    }
+    if (u.pathname === "/rest/v1/school_meeting_invitations") {
+      return jsonResponse([]);
+    }
+    if (u.pathname.startsWith("/rest/v1/daily_planner_") || u.pathname === "/rest/v1/school_calendar_events") {
+      return jsonResponse({ code: "42P01", message: "relation does not exist" }, 404);
+    }
+    return jsonResponse([]);
+  };
+
+  await withMockFetch(mockFetch, async () => {
+    const parentPlannerRes = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({ method: "GET", url: "/api/daily-planner?date=2027-01-12", headers: { "x-schoolflow-portal": "parent" } }),
+      parentPlannerRes
+    );
+    assert.equal(parentPlannerRes.out.statusCode, 200);
+    const titles = (parentPlannerRes.out.json.overlays?.scheduledSchoolBlocks || []).map((b) => b.title);
+    assert.ok(titles.includes("PTA General Meeting"), "Parent should see school_community meeting");
+    assert.ok(!titles.includes("Staff Only Secret"), "Parent must never see staff_only meeting");
+    assert.ok(!titles.includes("Other Student Private"), "Parent must never see another student's direct_student meeting");
+    assert.ok(!titles.includes("Private Custom Group"), "Parent must never see uninvited custom_invitees meeting");
+    assert.ok(!titles.includes("Other Parent Checkin"), "Parent must never see another parent's direct_parent meeting");
+
+    // Non-UUID blockId must return 400
+    const badDel = makeRes();
+    await handleDailyPlannerRequest(
+      makeReq({ method: "DELETE", url: "/api/daily-planner", body: { action: "delete_block", id: "not-a-uuid" } }),
+      badDel
+    );
+    assert.equal(badDel.out.statusCode, 400);
+
+    // Non-UUID calendar event ID on update/delete must return 400
+    asAdmin = true;
+    const badCalDel = makeRes();
+    await handleCalendarRequest(
+      makeReq({ method: "DELETE", url: "/api/calendar", body: { action: "delete", id: "bad-id" } }),
+      badCalDel
+    );
+    assert.equal(badCalDel.out.statusCode, 400);
+  });
+
+  // Daily Planner SQL migration hardening checks
+  const dpSql = fs.readFileSync(path.resolve("supabase/migrations/20261228100000_schoolflow_daily_planner.sql"), "utf8");
+  assert.ok(dpSql.includes("SET search_path = ''"), "Daily planner helper must use empty search_path");
+  assert.ok(dpSql.includes("public.organization_memberships"), "Daily planner helper must support organization admins");
+  assert.ok(dpSql.includes("BEGIN;") && dpSql.includes("COMMIT;"), "Daily planner migration must be transactional");
+  assert.ok(dpSql.includes("trg_daily_planner_blocks_touch"), "Daily planner migration must maintain updated_at triggers");
+  assert.ok(dpSql.includes("REVOKE ALL ON public.daily_planner_blocks FROM PUBLIC, anon;"));
+
+  // Frontend regression checks
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(
+    !portalJs.includes("$('menuBtn')"),
+    "Staff mobile More button must use #mobileMenuBtn, not non-existent #menuBtn"
+  );
+  assert.ok(portalJs.includes("headers['x-schoolflow-school-id']=profile.school_id"));
+
+  const notifUi = fs.readFileSync(path.resolve("src/notifications-center.js"), "utf8");
+  assert.ok(notifUi.includes('meeting_invited: "meetings"'));
+  assert.ok(notifUi.includes("if (preferences.in_app_alerts === false)"));
+
+  const calUi = fs.readFileSync(path.resolve("src/school-calendar-ui.js"), "utf8");
+  assert.ok(calUi.includes('const titleEl = form.querySelector(\'[name="title"]\')'));
+});
+
+
 
 
 

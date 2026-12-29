@@ -4,7 +4,6 @@ dist/
 .env.*
 !.env.example
 *.zip
-!schoolflow-staging-deployment-package.zip
 *.log
 .DS_Store
 .vercel/

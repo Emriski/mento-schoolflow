@@ -45,6 +45,10 @@ const CHECKS = [
   { label: "school_fee_records.fee_items", path: "/rest/v1/school_fee_records?select=id,payment_status,due_date,fee_items&limit=0", migration: "20261228131000" },
   { label: "schools.bank_account_number", path: "/rest/v1/schools?select=id,bank_name,bank_account_name,bank_account_number,payment_instructions&limit=0", migration: "20261228131000" },
   { label: "staff_profile_photos", path: "/rest/v1/staff_profile_photos?select=user_id,school_id,object_path&limit=0", migration: "20261228140000" },
+  { label: "school_learn_entitlements", path: "/rest/v1/school_learn_entitlements?select=school_id,status,allow_parent_access&limit=0", migration: "20261225100000" },
+  { label: "learn_collections", path: "/rest/v1/learn_collections?select=id,slug,is_coming_soon&limit=0", migration: "20261225100000" },
+  { label: "learn_resources", path: "/rest/v1/learn_resources?select=id,storage_path,approval_status&limit=0", migration: "20261225100000" },
+  { label: "learn_upload_intents.intent_kind", path: "/rest/v1/learn_upload_intents?select=id,intent_kind,target_resource_id&limit=0", migration: "20261229120000" },
 ];
 
 async function run() {

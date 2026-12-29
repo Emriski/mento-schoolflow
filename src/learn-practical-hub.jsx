@@ -162,9 +162,16 @@ export function LearnPracticalHub({
             {filteredGuides.map((res) => (
               <article key={res.id} className="sf-learn-resource-card">
                 <div className="sf-learn-resource-card-body">
-                  <span className="sf-learn-card-category sf-learn-card-category--practical">
-                    Practical Guide
-                  </span>
+                  <div className="sf-learn-resource-card-top">
+                    <span className="sf-learn-card-category sf-learn-card-category--practical">
+                      Practical Guide
+                    </span>
+                    {res.approval_status && res.approval_status !== "approved" ? (
+                      <span className={`sf-learn-status sf-learn-status--${res.approval_status}`}>
+                        {res.approval_status.replace("_", " ")}
+                      </span>
+                    ) : null}
+                  </div>
                   <h4 className="sf-learn-resource-card-title">{res.title}</h4>
                   {res.description ? (
                     <p className="sf-learn-resource-desc">{res.description}</p>

@@ -357,7 +357,8 @@ let unmountStaffLearnLibrary=null,staffLearnMountedSchoolId='';
 function mountStaffLearnLibrary(){
  const root=$('learnLibraryRoot');
  if(!root||!profile?.school_id)return;
- if(staffLearnMountedSchoolId!==profile.school_id&&typeof unmountStaffLearnLibrary==='function'){
+ if(staffLearnMountedSchoolId===profile.school_id&&typeof unmountStaffLearnLibrary==='function')return;
+ if(typeof unmountStaffLearnLibrary==='function'){
   unmountStaffLearnLibrary();
   unmountStaffLearnLibrary=null;
  }

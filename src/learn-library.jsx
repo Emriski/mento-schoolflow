@@ -22,6 +22,7 @@ import {
   getEducationLevelLabel,
   getLearnFirstName,
   getLicenseTypeLabel,
+  isSafeSignedReadUrl,
   normalizeReadingEntry,
   recordResourceProgress,
   resolveClassEducationLevel,
@@ -227,6 +228,20 @@ function SchoolFlowLearnApp({
   const [uploadError, setUploadError] = useState("");
   const [uploading, setUploading] = useState(false);
 
+  // Edit metadata modal state
+  const [editingResource, setEditingResource] = useState(null);
+  const [editForm, setEditForm] = useState(null);
+  const [editError, setEditError] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // Replace PDF modal state
+  const [replacingResource, setReplacingResource] = useState(null);
+  const [replaceFile, setReplaceFile] = useState(null);
+  const [replaceProgress, setReplaceProgress] = useState(0);
+  const [replaceStatusText, setReplaceStatusText] = useState("");
+  const [replaceError, setReplaceError] = useState("");
+  const [replacing, setReplacing] = useState(false);
+
   // Admin custom collection form
   const [newCollectionForm, setNewCollectionForm] = useState({
     title: "",
@@ -260,6 +275,7 @@ function SchoolFlowLearnApp({
       const schoolId = getSchoolId?.() || "";
       const headers = {
         Authorization: `Bearer ${token}`,
+        "x-schoolflow-portal": portalMode || "staff",
       };
       if (schoolId) headers["x-schoolflow-school-id"] = schoolId;
       if (body) headers["Content-Type"] = "application/json";
@@ -279,7 +295,7 @@ function SchoolFlowLearnApp({
       }
       return json;
     },
-    [getAccessToken, getSchoolId]
+    [getAccessToken, getSchoolId, portalMode]
   );
 
   const loadLibrary = useCallback(
@@ -687,9 +703,13 @@ function SchoolFlowLearnApp({
         resourceId: resource.id,
         download: false,
       });
+      if (!isSafeSignedReadUrl(resp.signedUrl)) {
+        throw new Error("Secure document link could not be verified.");
+      }
       setReaderState({
         resource,
         signedUrl: resp.signedUrl,
+        expiresIn: Number(resp.expiresIn) || 300,
         canDownload: Boolean(resp.canDownload),
         filename: resp.filename || resource.original_filename,
         initialPage: startPage,
@@ -715,7 +735,9 @@ function SchoolFlowLearnApp({
         resourceId: resource.id,
         download: true,
       });
-      if (!resp.signedUrl) throw new Error("Download link unavailable.");
+      if (!isSafeSignedReadUrl(resp.signedUrl)) {
+        throw new Error("Download link unavailable.");
+      }
       const a = document.createElement("a");
       a.href = resp.signedUrl;
       a.download = resp.filename || resource.original_filename || "resource.pdf";
@@ -979,6 +1001,178 @@ function SchoolFlowLearnApp({
       notify(err?.message || "Could not delete resource.", "error");
     } finally {
       setBusyAction("");
+    }
+  };
+
+  const openEditModal = (resource) => {
+    if (!resource?.id) return;
+    setEditingResource(resource);
+    setEditForm({
+      collectionId: resource.collection_id || "",
+      title: resource.title || "",
+      description: resource.description || "",
+      educationLevel: resource.education_level || "junior_secondary",
+      classIds: Array.isArray(resource.class_ids) ? [...resource.class_ids] : [],
+      subjectId: resource.subject_id || "",
+      subjectName: resource.subject_name || "",
+      documentRole: resource.document_role || "primary",
+      academicYear: resource.academic_year || "",
+      termLabel: resource.term_label || "",
+      examType: resource.exam_type || "",
+      authorOrSource: resource.author_or_source || "",
+      licenseType: resource.license_type || "school_authored",
+      tags: Array.isArray(resource.tags) ? resource.tags.join(", ") : "",
+      audienceScope: resource.audience_scope || "specific_classes",
+      visibleToParents: Boolean(resource.visible_to_parents),
+      allowDownload: Boolean(resource.allow_download),
+    });
+    setEditError("");
+  };
+
+  const handleEditSubmit = async (e) => {
+    e.preventDefault();
+    if (!editingResource?.id || !editForm || savingEdit) return;
+    setEditError("");
+    if (editForm.title.trim().length < 2) {
+      setEditError("Please enter a title of at least 2 characters.");
+      return;
+    }
+    if (editForm.audienceScope === "specific_classes" && !editForm.classIds.length) {
+      setEditError("Please choose at least one class.");
+      return;
+    }
+    const col = collections.find((c) => c.id === editForm.collectionId);
+    const resolvedResourceType =
+      editForm.documentRole === "marking_scheme"
+        ? "marking_scheme"
+        : editForm.documentRole === "solution"
+          ? "solution"
+          : col?.collection_type === "past_questions"
+            ? "past_question"
+            : "pdf_book";
+    const selectedSubjObj = subjects.find((s) => s.id === editForm.subjectId);
+
+    setSavingEdit(true);
+    try {
+      await apiCall("POST", "/api/learn", {
+        action: "update_resource",
+        resourceId: editingResource.id,
+        collectionId: editForm.collectionId,
+        title: editForm.title.trim(),
+        description: editForm.description.trim(),
+        resourceType: resolvedResourceType,
+        documentRole: editForm.documentRole,
+        educationLevel: editForm.educationLevel,
+        classIds: editForm.classIds,
+        subjectId: editForm.subjectId || null,
+        subjectName: (selectedSubjObj?.name || editForm.subjectName || "").trim(),
+        academicYear: editForm.academicYear.trim(),
+        termLabel: editForm.termLabel.trim(),
+        examType: editForm.examType.trim(),
+        authorOrSource: editForm.authorOrSource.trim(),
+        licenseType: editForm.licenseType,
+        tags: editForm.tags,
+        audienceScope: editForm.audienceScope,
+        visibleToParents: editForm.visibleToParents,
+        allowDownload: isLeadership ? editForm.allowDownload : Boolean(editingResource.allow_download),
+      });
+      setEditingResource(null);
+      setEditForm(null);
+      notify("Resource details updated.", "success");
+      await loadLibrary({ silent: true });
+    } catch (err) {
+      setEditError(err?.message || "Could not update resource details.");
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const openReplaceModal = (resource) => {
+    if (!resource?.id) return;
+    setReplacingResource(resource);
+    setReplaceFile(null);
+    setReplaceProgress(0);
+    setReplaceStatusText("");
+    setReplaceError("");
+  };
+
+  const handleReplaceFileChange = async (e) => {
+    setReplaceError("");
+    const file = e.target.files?.[0] || null;
+    if (!file) {
+      setReplaceFile(null);
+      return;
+    }
+    try {
+      const headerBuf = await file.slice(0, 5).arrayBuffer();
+      const headerBytes = new Uint8Array(headerBuf);
+      const check = validatePdfUploadCandidate(
+        {
+          filename: file.name,
+          mimeType: file.type,
+          fileSizeBytes: file.size,
+          headerBytes,
+        },
+        { maxBytes: data?.entitlement?.max_file_size_bytes || LEARN_MAX_FILE_SIZE_BYTES }
+      );
+      if (!check.valid) {
+        setReplaceFile(null);
+        setReplaceError(check.error);
+        return;
+      }
+      setReplaceFile(file);
+    } catch {
+      setReplaceFile(null);
+      setReplaceError("Could not read the selected file. Please choose a valid PDF.");
+    }
+  };
+
+  const handleReplaceSubmit = async (e) => {
+    e.preventDefault();
+    if (!replacingResource?.id || replacing) return;
+    setReplaceError("");
+    if (!replaceFile) {
+      setReplaceError("Please choose a replacement PDF file.");
+      return;
+    }
+    setReplacing(true);
+    setReplaceProgress(5);
+    setReplaceStatusText("Validating replacement PDF and reserving secure slot…");
+    try {
+      const intent = await apiCall("POST", "/api/learn", {
+        action: "replace_intent",
+        resourceId: replacingResource.id,
+        filename: replaceFile.name,
+        mimeType: replaceFile.type || "application/pdf",
+        fileSizeBytes: replaceFile.size,
+      });
+
+      setReplaceStatusText("Uploading replacement PDF to private school storage…");
+      await uploadFileWithProgress(intent.signedUploadUrl, replaceFile, (pct) => {
+        setReplaceProgress(Math.max(10, Math.min(92, pct)));
+      });
+
+      setReplaceProgress(95);
+      setReplaceStatusText("Verifying PDF signature and replacing file…");
+      await apiCall("POST", "/api/learn", {
+        action: "finalize_replace",
+        resourceId: replacingResource.id,
+        intentResourceId: intent.intentResourceId,
+        storagePath: intent.storagePath,
+        filename: replaceFile.name,
+        mimeType: "application/pdf",
+        fileSizeBytes: replaceFile.size,
+      });
+
+      setReplaceProgress(100);
+      setReplacingResource(null);
+      setReplaceFile(null);
+      notify("PDF replaced securely.", "success");
+      await loadLibrary({ silent: true });
+    } catch (err) {
+      setReplaceError(err?.message || "Could not replace the PDF file.");
+    } finally {
+      setReplacing(false);
     }
   };
 
@@ -1336,10 +1530,30 @@ function SchoolFlowLearnApp({
       statusFilter !== "all"
   );
 
-  // Selected resource reading state
+  // Selected resource reading state & mutation permission
   const selectedResourceReading = selectedResource
     ? normalizeReadingEntry(readingState[selectedResource.id])
     : null;
+
+  const canManageSelectedResource = Boolean(
+    selectedResource &&
+      (isLeadership ||
+        (isTeacher &&
+          effectiveUserId &&
+          selectedResource.uploaded_by === effectiveUserId &&
+          (selectedResource.approval_status === "pending_review" ||
+            selectedResource.approval_status === "rejected")))
+  );
+
+  const requireTeacherApproval = Boolean(
+    data?.entitlement?.require_teacher_approval ??
+      !data?.entitlement?.trusted_teacher_publishing
+  );
+
+  const storageQuotaBytes =
+    data?.stats?.storageQuotaBytes || data?.entitlement?.storage_quota_bytes || 0;
+  const usedStorageBytes =
+    data?.stats?.usedStorageBytes ?? data?.entitlement?.used_storage_bytes ?? 0;
 
   return (
     <div className="sf-learn-shell">
@@ -1446,12 +1660,20 @@ function SchoolFlowLearnApp({
         <section className="sf-learn-admin-panel" aria-label="SchoolFlow Learn settings">
           <div className="sf-learn-admin-group">
             <h4>Library Governance &amp; Permissions</h4>
+            {!isAdmin ? (
+              <p className="sf-learn-subtle-meta">
+                School administrators manage school-wide policy toggles. You can still create custom
+                collections and moderate uploads.
+              </p>
+            ) : null}
             <label className="sf-learn-toggle-row">
               <input
                 type="checkbox"
-                checked={Boolean(data?.entitlement?.require_teacher_approval)}
-                disabled={busyAction === "setting:requireTeacherApproval"}
-                onChange={(e) => handleSettingToggle("requireTeacherApproval", e.target.checked)}
+                checked={requireTeacherApproval}
+                disabled={!isAdmin || busyAction === "setting:trustedTeacherPublishing"}
+                onChange={(e) =>
+                  handleSettingToggle("trustedTeacherPublishing", !e.target.checked)
+                }
               />
               <div>
                 <strong>Require approval for teacher uploads</strong>
@@ -1465,7 +1687,7 @@ function SchoolFlowLearnApp({
               <input
                 type="checkbox"
                 checked={Boolean(data?.entitlement?.allow_student_downloads)}
-                disabled={busyAction === "setting:allowStudentDownloads"}
+                disabled={!isAdmin || busyAction === "setting:allowStudentDownloads"}
                 onChange={(e) => handleSettingToggle("allowStudentDownloads", e.target.checked)}
               />
               <div>
@@ -1481,7 +1703,7 @@ function SchoolFlowLearnApp({
               <input
                 type="checkbox"
                 checked={Boolean(data?.entitlement?.allow_parent_access)}
-                disabled={busyAction === "setting:allowParentAccess"}
+                disabled={!isAdmin || busyAction === "setting:allowParentAccess"}
                 onChange={(e) => handleSettingToggle("allowParentAccess", e.target.checked)}
               />
               <div>
@@ -1527,11 +1749,11 @@ function SchoolFlowLearnApp({
             </form>
           </div>
 
-          {data?.stats?.storageQuotaBytes ? (
+          {storageQuotaBytes > 0 ? (
             <div className="sf-learn-admin-storage">
               <span className="sf-num">
-                Storage used: <strong>{formatFileSize(data.stats.usedStorageBytes || 0)}</strong> of{" "}
-                {formatFileSize(data.stats.storageQuotaBytes)}
+                Storage used: <strong>{formatFileSize(usedStorageBytes)}</strong> of{" "}
+                {formatFileSize(storageQuotaBytes)}
               </span>
             </div>
           ) : null}
@@ -1783,7 +2005,7 @@ function SchoolFlowLearnApp({
                   >
                     <option value="marking_scheme">Marking Scheme</option>
                     <option value="solution">Worked Solution</option>
-                    <option value="question_paper">Question Paper</option>
+                    <option value="edition">Related Edition</option>
                     <option value="companion">Companion Guide</option>
                   </select>
                   <button
@@ -1799,10 +2021,26 @@ function SchoolFlowLearnApp({
             </section>
           ) : null}
 
-          {/* Leadership Moderation & Delete Controls */}
-          {isLeadership ? (
+          {/* Resource Management, Moderation & Delete Controls */}
+          {canManageSelectedResource ? (
             <section className="sf-learn-moderation-bar">
-              {selectedResource.approval_status !== "approved" ? (
+              <button
+                type="button"
+                className="sf-learn-btn-secondary"
+                onClick={() => openEditModal(selectedResource)}
+              >
+                Edit Details
+              </button>
+
+              <button
+                type="button"
+                className="sf-learn-btn-secondary"
+                onClick={() => openReplaceModal(selectedResource)}
+              >
+                Replace PDF
+              </button>
+
+              {isLeadership && selectedResource.approval_status !== "approved" ? (
                 <button
                   type="button"
                   className="sf-learn-btn-primary"
@@ -1813,7 +2051,7 @@ function SchoolFlowLearnApp({
                 </button>
               ) : null}
 
-              {selectedResource.approval_status === "pending_review" ? (
+              {isLeadership && selectedResource.approval_status === "pending_review" ? (
                 <button
                   type="button"
                   className="sf-learn-btn-secondary"
@@ -1823,7 +2061,7 @@ function SchoolFlowLearnApp({
                 </button>
               ) : null}
 
-              {selectedResource.approval_status === "approved" ? (
+              {isLeadership && selectedResource.approval_status === "approved" ? (
                 <button
                   type="button"
                   className="sf-learn-btn-secondary"
@@ -1834,34 +2072,36 @@ function SchoolFlowLearnApp({
                 </button>
               ) : null}
 
-              {confirmDeleteId === selectedResource.id ? (
-                <div className="sf-learn-confirm-inline">
-                  <span>Delete permanently?</span>
+              {isLeadership ? (
+                confirmDeleteId === selectedResource.id ? (
+                  <div className="sf-learn-confirm-inline">
+                    <span>Delete permanently?</span>
+                    <button
+                      type="button"
+                      className="sf-learn-btn-danger"
+                      disabled={busyAction === `delete:${selectedResource.id}`}
+                      onClick={() => handleDeleteResource(selectedResource.id)}
+                    >
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      className="sf-learn-btn-ghost"
+                      onClick={() => setConfirmDeleteId("")}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
                   <button
                     type="button"
-                    className="sf-learn-btn-danger"
-                    disabled={busyAction === `delete:${selectedResource.id}`}
-                    onClick={() => handleDeleteResource(selectedResource.id)}
+                    className="sf-learn-btn-danger-ghost"
+                    onClick={() => setConfirmDeleteId(selectedResource.id)}
                   >
-                    Confirm Delete
+                    Delete
                   </button>
-                  <button
-                    type="button"
-                    className="sf-learn-btn-ghost"
-                    onClick={() => setConfirmDeleteId("")}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  className="sf-learn-btn-danger-ghost"
-                  onClick={() => setConfirmDeleteId(selectedResource.id)}
-                >
-                  Delete
-                </button>
-              )}
+                )
+              ) : null}
             </section>
           ) : null}
 
@@ -2067,16 +2307,16 @@ function SchoolFlowLearnApp({
               <div className="sf-learn-history-list">
                 {personalLibrary.recentItems.map((item) => {
                   const pct = item.percent || 0;
-                  const lastOpened = item.entry?.lastOpenedAt
-                    ? new Date(item.entry.lastOpenedAt).toLocaleString("en-GB", {
+                  const lastOpened = item.lastOpenedAt
+                    ? new Date(item.lastOpenedAt).toLocaleString("en-GB", {
                         day: "numeric",
                         month: "short",
                         hour: "2-digit",
                         minute: "2-digit",
                       })
                     : "Recently opened";
-                  const bmCount = Array.isArray(item.entry?.bookmarkedPages)
-                    ? item.entry.bookmarkedPages.length
+                  const bmCount = Array.isArray(item.bookmarkedPages)
+                    ? item.bookmarkedPages.length
                     : 0;
                   return (
                     <article key={item.resource.id} className="sf-learn-history-row">
@@ -2089,7 +2329,7 @@ function SchoolFlowLearnApp({
                           {[
                             item.resource.subject_name || "General",
                             collectionMap.get(item.resource.collection_id)?.title || "Library",
-                            `Page ${item.entry?.lastPage || 1}${item.entry?.totalPages ? ` of ${item.entry.totalPages}` : ""}`,
+                            `Page ${item.lastPage || 1}${item.totalPages ? ` of ${item.totalPages}` : ""}`,
                             bmCount > 0 ? `${bmCount} bookmark${bmCount === 1 ? "" : "s"}` : "",
                           ]
                             .filter(Boolean)
@@ -2105,7 +2345,7 @@ function SchoolFlowLearnApp({
                           type="button"
                           className="sf-learn-btn-primary sf-learn-btn-compact"
                           disabled={openingReaderId === item.resource.id}
-                          onClick={() => openResourceInReader(item.resource, item.entry?.lastPage || 1)}
+                          onClick={() => openResourceInReader(item.resource, item.lastPage || 1)}
                         >
                           {openingReaderId === item.resource.id ? "Opening…" : "Resume"}
                         </button>
@@ -2944,7 +3184,7 @@ function SchoolFlowLearnApp({
                   >
                     <option value="">Select collection…</option>
                     {collections
-                      .filter((c) => c.is_active !== false)
+                      .filter((c) => c.is_active !== false && !c.is_coming_soon)
                       .map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.title}
@@ -3241,7 +3481,7 @@ function SchoolFlowLearnApp({
                 )}
               </label>
 
-              {isTeacher && data?.entitlement?.require_teacher_approval ? (
+              {isTeacher && requireTeacherApproval ? (
                 <p className="sf-learn-inline-notice">
                   Your school requires leadership approval for teacher uploads. This document will
                   enter Pending Review after upload.
@@ -3282,6 +3522,411 @@ function SchoolFlowLearnApp({
         </div>
       ) : null}
 
+      {/* EDIT RESOURCE DETAILS MODAL */}
+      {editingResource && editForm ? (
+        <div
+          className="sf-learn-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit library resource details"
+        >
+          <div className="sf-learn-modal">
+            <div className="sf-learn-modal-head">
+              <h3>Edit Resource Details</h3>
+              <button
+                type="button"
+                className="sf-learn-btn-ghost sf-learn-btn-compact"
+                disabled={savingEdit}
+                onClick={() => {
+                  setEditingResource(null);
+                  setEditForm(null);
+                }}
+                aria-label="Close edit modal"
+              >
+                ×
+              </button>
+            </div>
+
+            <form className="sf-learn-upload-form" onSubmit={handleEditSubmit}>
+              <div className="sf-learn-form-grid">
+                <label>
+                  <span>Library Collection *</span>
+                  <select
+                    required
+                    value={editForm.collectionId}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, collectionId: e.target.value }))
+                    }
+                  >
+                    {collections
+                      .filter((c) => c.is_active !== false && !c.is_coming_soon)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.title}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Document Role *</span>
+                  <select
+                    value={editForm.documentRole}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, documentRole: e.target.value }))
+                    }
+                  >
+                    {DOCUMENT_ROLES.map((dr) => (
+                      <option key={dr.key} value={dr.key}>
+                        {dr.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label>
+                <span>Title *</span>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={180}
+                  value={editForm.title}
+                  onChange={(e) => setEditForm((prev) => ({ ...prev, title: e.target.value }))}
+                />
+              </label>
+
+              <label>
+                <span>Description</span>
+                <textarea
+                  rows={2}
+                  maxLength={1200}
+                  value={editForm.description}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({ ...prev, description: e.target.value }))
+                  }
+                />
+              </label>
+
+              <div className="sf-learn-form-grid">
+                <label>
+                  <span>Education Level *</span>
+                  <select
+                    value={editForm.educationLevel}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, educationLevel: e.target.value }))
+                    }
+                  >
+                    {EDUCATION_LEVELS.map((lvl) => (
+                      <option key={lvl.key} value={lvl.key}>
+                        {lvl.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Subject</span>
+                  {subjects.length > 0 ? (
+                    <select
+                      value={editForm.subjectId}
+                      onChange={(e) => {
+                        const subj = subjects.find((s) => s.id === e.target.value);
+                        setEditForm((prev) => ({
+                          ...prev,
+                          subjectId: e.target.value,
+                          subjectName: subj?.name || "",
+                        }));
+                      }}
+                    >
+                      <option value="">General / All Subjects</option>
+                      {subjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={editForm.subjectName}
+                      onChange={(e) =>
+                        setEditForm((prev) => ({ ...prev, subjectName: e.target.value }))
+                      }
+                    />
+                  )}
+                </label>
+              </div>
+
+              <div className="sf-learn-form-grid sf-learn-form-grid--3">
+                <label>
+                  <span>Academic Year</span>
+                  <input
+                    type="text"
+                    maxLength={20}
+                    value={editForm.academicYear}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, academicYear: e.target.value }))
+                    }
+                  />
+                </label>
+                <label>
+                  <span>Term</span>
+                  <select
+                    value={editForm.termLabel}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, termLabel: e.target.value }))
+                    }
+                  >
+                    <option value="">Any Term</option>
+                    {TERM_LABELS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>Exam Type</span>
+                  <select
+                    value={editForm.examType}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, examType: e.target.value }))
+                    }
+                  >
+                    <option value="">Select exam…</option>
+                    {EXAM_TYPES.map((ex) => (
+                      <option key={ex} value={ex}>
+                        {ex}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="sf-learn-form-grid">
+                <label>
+                  <span>Audience *</span>
+                  <select
+                    value={editForm.audienceScope}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, audienceScope: e.target.value }))
+                    }
+                  >
+                    {AUDIENCE_SCOPES.filter((sc) => {
+                      if (isTeacher && (sc.key === "all_students" || sc.key === "admin_only")) {
+                        return false;
+                      }
+                      return true;
+                    }).map((sc) => (
+                      <option key={sc.key} value={sc.key}>
+                        {sc.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  <span>Content Rights / License *</span>
+                  <select
+                    value={editForm.licenseType}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, licenseType: e.target.value }))
+                    }
+                  >
+                    {LICENSE_TYPES.map((lt) => (
+                      <option key={lt.key} value={lt.key}>
+                        {lt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              {editForm.audienceScope === "specific_classes" ? (
+                <div className="sf-learn-class-picker">
+                  <span>
+                    Target Classes *{" "}
+                    {isTeacher ? "(limited to your assigned classes)" : ""}
+                  </span>
+                  <div className="sf-learn-checkbox-grid">
+                    {uploadableClasses.map((cls) => {
+                      const checked = editForm.classIds.includes(cls.id);
+                      return (
+                        <label key={cls.id} className="sf-learn-check-item">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const nextIds = e.target.checked
+                                ? [...editForm.classIds, cls.id]
+                                : editForm.classIds.filter((id) => id !== cls.id);
+                              setEditForm((prev) => ({ ...prev, classIds: nextIds }));
+                            }}
+                          />
+                          <span>{cls.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="sf-learn-form-grid">
+                <label>
+                  <span>Author / Source</span>
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={editForm.authorOrSource}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, authorOrSource: e.target.value }))
+                    }
+                  />
+                </label>
+                <label>
+                  <span>Tags (comma-separated)</span>
+                  <input
+                    type="text"
+                    maxLength={180}
+                    value={editForm.tags}
+                    onChange={(e) => setEditForm((prev) => ({ ...prev, tags: e.target.value }))}
+                  />
+                </label>
+              </div>
+
+              <div className="sf-learn-upload-toggles">
+                <label className="sf-learn-check-item">
+                  <input
+                    type="checkbox"
+                    checked={editForm.visibleToParents}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, visibleToParents: e.target.checked }))
+                    }
+                  />
+                  <span>Visible to linked parents (when school parent access is enabled)</span>
+                </label>
+                {isLeadership ? (
+                  <label className="sf-learn-check-item">
+                    <input
+                      type="checkbox"
+                      checked={editForm.allowDownload}
+                      onChange={(e) =>
+                        setEditForm((prev) => ({ ...prev, allowDownload: e.target.checked }))
+                      }
+                    />
+                    <span>Allow students to download this PDF</span>
+                  </label>
+                ) : null}
+              </div>
+
+              {editError ? <div className="sf-learn-error-box">{editError}</div> : null}
+
+              <div className="sf-learn-modal-actions">
+                <button
+                  type="button"
+                  className="sf-learn-btn-ghost"
+                  disabled={savingEdit}
+                  onClick={() => {
+                    setEditingResource(null);
+                    setEditForm(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="sf-learn-btn-primary" disabled={savingEdit}>
+                  {savingEdit ? "Saving…" : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* REPLACE PDF MODAL */}
+      {replacingResource ? (
+        <div
+          className="sf-learn-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Replace PDF document"
+        >
+          <div className="sf-learn-modal">
+            <div className="sf-learn-modal-head">
+              <h3>Replace PDF File</h3>
+              <button
+                type="button"
+                className="sf-learn-btn-ghost sf-learn-btn-compact"
+                disabled={replacing}
+                onClick={() => setReplacingResource(null)}
+                aria-label="Close replace PDF modal"
+              >
+                ×
+              </button>
+            </div>
+
+            <form className="sf-learn-upload-form" onSubmit={handleReplaceSubmit}>
+              <p className="muted">
+                Replacing the PDF for <strong>{replacingResource.title}</strong> keeps all
+                collection, class, and linked-document associations intact and removes the previous
+                private file after verification.
+              </p>
+
+              <label className="sf-learn-file-drop">
+                <span>
+                  New PDF File * (Max{" "}
+                  {formatFileSize(data?.entitlement?.max_file_size_bytes || LEARN_MAX_FILE_SIZE_BYTES)})
+                </span>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  disabled={replacing}
+                  onChange={handleReplaceFileChange}
+                />
+                {replaceFile ? (
+                  <small className="sf-num">
+                    Selected: <strong>{replaceFile.name}</strong> ({formatFileSize(replaceFile.size)})
+                  </small>
+                ) : (
+                  <small>Only verified PDF documents (.pdf) are accepted.</small>
+                )}
+              </label>
+
+              {replacing ? (
+                <div className="sf-learn-progress-wrap" role="status" aria-live="polite">
+                  <div className="sf-learn-progress-track">
+                    <div
+                      className="sf-learn-progress-fill"
+                      style={{ width: `${replaceProgress}%` }}
+                    />
+                  </div>
+                  <span className="sf-num">
+                    {replaceStatusText} ({replaceProgress}%)
+                  </span>
+                </div>
+              ) : null}
+
+              {replaceError ? <div className="sf-learn-error-box">{replaceError}</div> : null}
+
+              <div className="sf-learn-modal-actions">
+                <button
+                  type="button"
+                  className="sf-learn-btn-ghost"
+                  disabled={replacing}
+                  onClick={() => setReplacingResource(null)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="sf-learn-btn-primary" disabled={replacing}>
+                  {replacing ? "Replacing…" : "Replace PDF"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
       {/* FULL-SCREEN IN-APP PDF.JS READER */}
       {readerState ? (
         <LearnPdfReader
@@ -3294,6 +3939,7 @@ function SchoolFlowLearnApp({
             .filter(Boolean)
             .join(" · ")}
           signedUrl={readerState.signedUrl}
+          expiresIn={readerState.expiresIn || 300}
           initialPage={readerState.initialPage || 1}
           bookmarkedPages={
             normalizeReadingEntry(readingState[readerState.resource?.id]).bookmarkedPages

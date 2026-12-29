@@ -82,24 +82,24 @@ export const DEFAULT_LEARN_COLLECTIONS = [
   {
     slug: "practical-lessons",
     title: "Practical Lessons & Videos",
-    description: "Science experiments, lab demonstrations, and structured video walkthroughs.",
+    description: "Science experiments, lab demonstrations, practical worksheets, and structured lab manuals.",
     collection_type: "practical_videos",
     icon_key: "lab",
     sort_order: 30,
     is_system: true,
     is_active: true,
-    is_coming_soon: true,
+    is_coming_soon: false,
   },
   {
     slug: "scripture-library",
     title: "Scripture Library",
-    description: "Structured religious studies and school-provided reference texts.",
+    description: "Structured religious studies navigation and school-provided reference texts.",
     collection_type: "scripture",
     icon_key: "scroll",
     sort_order: 40,
     is_system: true,
     is_active: true,
-    is_coming_soon: true,
+    is_coming_soon: false,
   },
 ];
 
@@ -179,6 +179,31 @@ export function sanitizeLearnFilename(filename) {
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
   return `${cleaned || "resource"}.pdf`;
+}
+
+export function isValidLearnStoragePathForSchool(storagePath, schoolId) {
+  const path = String(storagePath || "").trim();
+  const school = String(schoolId || "").trim();
+  if (!path || !school) return false;
+  if (path.includes("..") || path.includes("\\") || path.includes("\0") || path.startsWith("/")) {
+    return false;
+  }
+  const segments = path.split("/");
+  if (segments.length < 3) return false;
+  if (segments[0] !== school) return false;
+  if (segments.some((seg) => !seg || seg === "." || seg === "..")) return false;
+  return path.toLowerCase().endsWith(".pdf");
+}
+
+export function isSafeSignedReadUrl(rawUrl) {
+  const value = String(rawUrl || "").trim();
+  if (!value) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" || (parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"));
+  } catch {
+    return false;
+  }
 }
 
 export function formatFileSize(bytes) {

@@ -10932,11 +10932,654 @@ test("Daily Planner isolates parent meeting overlays, validates block/calendar U
   assert.ok(calUi.includes('const titleEl = form.querySelector(\'[name="title"]\')'));
 });
 
+// ---------------------------------------------------------------------------
+// SchoolFlow Learn — Pre-Penetration-Test Security & Full-Feature Suite
+// ---------------------------------------------------------------------------
+test("SchoolFlow Learn Pre-Pentest: RBAC isolation, edit/replace/delete workflows, path traversal blocks, signed URL safety, and SQL hardening", async () => {
+  const {
+    DEFAULT_LEARN_COLLECTIONS,
+    isValidLearnStoragePathForSchool,
+    isSafeSignedReadUrl,
+  } = await import("../src/learn-utils.js");
 
+  // 1. All 4 core collections must be open (not coming soon)
+  assert.equal(DEFAULT_LEARN_COLLECTIONS.length, 4);
+  for (const col of DEFAULT_LEARN_COLLECTIONS) {
+    assert.equal(col.is_coming_soon, false, `Collection ${col.slug} must be open for uploads`);
+  }
 
+  // 2. Storage path & signed URL validators block traversal, cross-tenant paths, and unsafe protocols
+  const SCHOOL_A = "aaaa1111-1111-4111-8111-111111111111";
+  const SCHOOL_B = "bbbb2222-2222-4222-8222-222222222222";
+  const COL_PRACTICAL = "c4444444-4444-4444-8444-444444444444";
+  const COL_SCRIPTURE = "c5555555-5555-4555-8555-555555555555";
+  const CLS_A_JS1 = "11111111-1111-4111-8111-111111111111";
+  const CLS_A_SS2 = "22222222-2222-4222-8222-222222222222";
 
+  assert.equal(
+    isValidLearnStoragePathForSchool(`${SCHOOL_A}/${COL_PRACTICAL}/11111111-1111-4111-8111-111111111111.pdf`, SCHOOL_A),
+    true
+  );
+  assert.equal(
+    isValidLearnStoragePathForSchool(`${SCHOOL_B}/${COL_PRACTICAL}/11111111-1111-4111-8111-111111111111.pdf`, SCHOOL_A),
+    false,
+    "Cross-school storage path must be rejected"
+  );
+  assert.equal(
+    isValidLearnStoragePathForSchool(`${SCHOOL_A}/../${SCHOOL_B}/secret.pdf`, SCHOOL_A),
+    false,
+    "Directory traversal path must be rejected"
+  );
+  assert.equal(
+    isValidLearnStoragePathForSchool(`${SCHOOL_A}/${COL_PRACTICAL}/payload.exe`, SCHOOL_A),
+    false,
+    "Non-PDF storage path must be rejected"
+  );
+  assert.equal(isSafeSignedReadUrl("https://project.supabase.co/storage/v1/object/sign/schoolflow-learn-files/a.pdf?token=xyz"), true);
+  assert.equal(isSafeSignedReadUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeSignedReadUrl("data:text/html,<script>alert(1)</script>"), false);
+  assert.equal(isSafeSignedReadUrl("http://insecure.example.com/a.pdf"), false);
 
+  // 3. Full in-memory API simulation with edit, atomic replace, delete, settings, and privilege-escalation checks
+  const state = {
+    schools: {
+      [SCHOOL_A]: { id: SCHOOL_A, name: "Pre-Pentest Academy A" },
+      [SCHOOL_B]: { id: SCHOOL_B, name: "Pre-Pentest Academy B" },
+    },
+    entitlements: {
+      [SCHOOL_A]: {
+        school_id: SCHOOL_A,
+        status: "active",
+        expires_at: "2028-01-01T00:00:00Z",
+        storage_quota_bytes: 5 * 1024 * 1024 * 1024,
+        max_file_size_bytes: 25 * 1024 * 1024,
+        allow_student_downloads: false,
+        allow_parent_access: false,
+        trusted_teacher_publishing: false,
+      },
+      [SCHOOL_B]: {
+        school_id: SCHOOL_B,
+        status: "active",
+        expires_at: "2028-01-01T00:00:00Z",
+        storage_quota_bytes: 5 * 1024 * 1024 * 1024,
+        max_file_size_bytes: 25 * 1024 * 1024,
+        allow_student_downloads: false,
+        allow_parent_access: false,
+        trusted_teacher_publishing: false,
+      },
+    },
+    classes: [
+      { id: CLS_A_JS1, school_id: SCHOOL_A, name: "JSS 1A", teacher_id: "u-teacher-a", education_level: "junior_secondary" },
+      { id: CLS_A_SS2, school_id: SCHOOL_A, name: "SS 2A", teacher_id: "u-other-teacher", education_level: "senior_secondary" },
+    ],
+    subjects: [],
+    collections: [
+      { ...DEFAULT_LEARN_COLLECTIONS[2], id: COL_PRACTICAL, school_id: SCHOOL_A },
+      { ...DEFAULT_LEARN_COLLECTIONS[3], id: COL_SCRIPTURE, school_id: SCHOOL_A },
+    ],
+    resources: [],
+    uploadIntents: new Map(),
+    classLinks: [],
+    resourceLinks: [],
+    storageObjects: new Map(),
+  };
 
+  function makeStore() {
+    return {
+      async getSchoolInfo(schoolId) { return state.schools[schoolId] || null; },
+      async getEntitlement(schoolId) { return state.entitlements[schoolId] || null; },
+      async setEntitlement(schoolId, payload) {
+        state.entitlements[schoolId] = { ...(state.entitlements[schoolId] || { school_id: schoolId }), status: payload.status };
+        return state.entitlements[schoolId];
+      },
+      async updateSettings(schoolId, settings) {
+        const cur = state.entitlements[schoolId];
+        if (typeof settings.allowStudentDownloads === "boolean") cur.allow_student_downloads = settings.allowStudentDownloads;
+        if (typeof settings.allowParentAccess === "boolean") cur.allow_parent_access = settings.allowParentAccess;
+        if (typeof settings.trustedTeacherPublishing === "boolean") cur.trusted_teacher_publishing = settings.trustedTeacherPublishing;
+        return cur;
+      },
+      async getClasses(schoolId) { return state.classes.filter((c) => c.school_id === schoolId); },
+      async getSubjects(schoolId) { return state.subjects.filter((s) => s.school_id === schoolId); },
+      async getTeacherAssignedClassIds(schoolId, userId) {
+        return state.classes.filter((c) => c.school_id === schoolId && c.teacher_id === userId).map((c) => c.id);
+      },
+      async getParentLinkedClassIds() { return [CLS_A_JS1]; },
+      async listCollections(schoolId) { return state.collections.filter((c) => c.school_id === schoolId); },
+      async seedDefaultCollections(schoolId) { return state.collections.filter((c) => c.school_id === schoolId); },
+      async saveCollection(schoolId, payload) {
+        const row = { ...payload, id: payload.id || "c9999999-9999-4999-8999-999999999999", school_id: schoolId };
+        state.collections.push(row);
+        return row;
+      },
+      async listResources(schoolId) {
+        return {
+          resources: state.resources.filter((r) => r.school_id === schoolId),
+          classLinks: state.classLinks.filter((l) => l.school_id === schoolId),
+          resourceLinks: state.resourceLinks.filter((l) => l.school_id === schoolId),
+        };
+      },
+      async getResourceById(resourceId) {
+        const found = state.resources.find((r) => r.id === resourceId);
+        if (!found) return null;
+        return {
+          ...found,
+          class_ids: state.classLinks.filter((l) => l.resource_id === resourceId).map((l) => l.class_id),
+          links: state.resourceLinks.filter((l) => l.source_resource_id === resourceId || l.target_resource_id === resourceId),
+        };
+      },
+      async getSchoolUsedStorageBytes(schoolId) {
+        return state.resources
+          .filter((r) => r.school_id === schoolId && r.approval_status !== "archived")
+          .reduce((sum, r) => sum + Number(r.file_size_bytes || 0), 0);
+      },
+      async reserveUploadIntent(params) {
+        const intent = {
+          school_id: params.schoolId,
+          resource_id: params.resourceId,
+          collection_id: params.collectionId,
+          uploaded_by: params.uploadedBy,
+          audience_scope: params.audienceScope,
+          class_ids: params.classIds || [],
+          storage_path: params.storagePath,
+          original_filename: params.originalFilename,
+          reserved_bytes: params.fileSizeBytes,
+          intent_kind: "create",
+          status: "pending",
+        };
+        state.uploadIntents.set(params.resourceId, intent);
+        return intent;
+      },
+      async reserveReplaceIntent(params) {
+        const target = state.resources.find((r) => r.id === params.targetResourceId && r.school_id === params.schoolId);
+        if (!target) {
+          const err = new Error("Resource not found.");
+          err.statusCode = 404;
+          throw err;
+        }
+        const intent = {
+          school_id: params.schoolId,
+          resource_id: params.intentResourceId,
+          target_resource_id: params.targetResourceId,
+          collection_id: target.collection_id,
+          uploaded_by: params.actorUserId,
+          storage_path: params.storagePath,
+          original_filename: params.originalFilename,
+          reserved_bytes: params.fileSizeBytes,
+          intent_kind: "replace",
+          status: "pending",
+        };
+        state.uploadIntents.set(params.storagePath, intent);
+        return intent;
+      },
+      async releaseUploadIntent(schoolId, key, status = "cancelled") {
+        for (const intent of state.uploadIntents.values()) {
+          if (intent.school_id === schoolId && (intent.resource_id === key || intent.storage_path === key) && intent.status === "pending") {
+            intent.status = status;
+            return true;
+          }
+        }
+        return false;
+      },
+      async finalizeUpload(params) {
+        const intent = state.uploadIntents.get(params.resourceId);
+        if (!intent || intent.school_id !== params.schoolId || intent.status !== "pending") {
+          const err = new Error("Upload intent invalid or expired.");
+          err.statusCode = 409;
+          throw err;
+        }
+        const row = {
+          id: params.resourceId,
+          school_id: params.schoolId,
+          collection_id: intent.collection_id,
+          title: params.title,
+          description: params.description || "",
+          resource_type: params.resourceType,
+          document_role: params.documentRole,
+          education_level: params.educationLevel,
+          subject_id: params.subjectId || null,
+          subject_name: params.subjectName || "",
+          academic_year: params.academicYear || "",
+          term_label: params.termLabel || "",
+          exam_type: params.examType || "",
+          author_or_source: params.authorOrSource || "",
+          license_type: params.licenseType,
+          tags: params.tags || [],
+          audience_scope: intent.audience_scope,
+          visible_to_parents: Boolean(params.visibleToParents),
+          allow_download: Boolean(params.allowDownload),
+          approval_status: params.approvalStatus,
+          rejection_reason: "",
+          storage_bucket: "schoolflow-learn-files",
+          storage_path: intent.storage_path,
+          original_filename: intent.original_filename,
+          mime_type: "application/pdf",
+          file_size_bytes: params.actualFileSizeBytes,
+          uploaded_by: intent.uploaded_by,
+        };
+        state.resources.push(row);
+        for (const cid of intent.class_ids || []) {
+          state.classLinks.push({ resource_id: row.id, school_id: row.school_id, class_id: cid });
+        }
+        intent.status = "finalized";
+        return { ...row, class_ids: intent.class_ids || [] };
+      },
+      async updateResourceMetadata(schoolId, resourceId, patch, classIds) {
+        const row = state.resources.find((r) => r.id === resourceId && r.school_id === schoolId);
+        if (!row) return null;
+        Object.assign(row, patch);
+        state.classLinks = state.classLinks.filter((l) => l.resource_id !== resourceId);
+        if (row.audience_scope === "specific_classes") {
+          for (const cid of classIds || []) {
+            state.classLinks.push({ resource_id: resourceId, school_id: schoolId, class_id: cid });
+          }
+        }
+        return { ...row, class_ids: row.audience_scope === "specific_classes" ? classIds : [] };
+      },
+      async finalizeReplace(params) {
+        const intent = state.uploadIntents.get(params.storagePath);
+        if (
+          !intent ||
+          intent.school_id !== params.schoolId ||
+          intent.target_resource_id !== params.targetResourceId ||
+          intent.resource_id !== params.intentResourceId ||
+          intent.status !== "pending"
+        ) {
+          const err = new Error("Replace upload intent invalid or expired.");
+          err.statusCode = 409;
+          err.code = "LEARN_INTENT_INVALID";
+          throw err;
+        }
+        const row = state.resources.find((r) => r.id === params.targetResourceId && r.school_id === params.schoolId);
+        const previousStoragePath = row.storage_path;
+        row.storage_path = params.storagePath;
+        row.original_filename = intent.original_filename;
+        row.file_size_bytes = params.actualFileSizeBytes;
+        intent.status = "finalized";
+        return {
+          resource: row,
+          previous_storage_path: previousStoragePath,
+          storage_bucket: "schoolflow-learn-files",
+        };
+      },
+      async updateResourceReview(schoolId, resourceId, decision, reason, actorUserId) {
+        const row = state.resources.find((r) => r.id === resourceId && r.school_id === schoolId);
+        row.approval_status = decision;
+        row.rejection_reason = decision === "rejected" ? reason : "";
+        if (decision === "approved") row.approved_by = actorUserId;
+        return row;
+      },
+      async deleteResource(schoolId, resourceId) {
+        state.resources = state.resources.filter((r) => !(r.id === resourceId && r.school_id === schoolId));
+        return true;
+      },
+      async createResourceLink(schoolId, src, tgt, linkType) {
+        const link = { id: `l-${state.resourceLinks.length + 1}`, school_id: schoolId, source_resource_id: src, target_resource_id: tgt, link_type: linkType };
+        state.resourceLinks.push(link);
+        return link;
+      },
+      async deleteResourceLink(schoolId, linkId) {
+        state.resourceLinks = state.resourceLinks.filter((l) => !(l.id === linkId && l.school_id === schoolId));
+        return true;
+      },
+      async createSignedUploadUrl(_bucket, objectPath) {
+        return { signedUrl: `https://storage.test/upload/${objectPath}`, token: "tok", path: objectPath };
+      },
+      async verifyUploadedObject(_bucket, objectPath) {
+        const obj = state.storageObjects.get(objectPath);
+        return obj ? { exists: true, ...obj } : { exists: false };
+      },
+      async createSignedReadUrl(_bucket, objectPath, { downloadName } = {}) {
+        return `https://storage.test/read/${objectPath}${downloadName ? `?download=${downloadName}` : ""}`;
+      },
+      async deleteStorageObject(_bucket, objectPath) {
+        state.storageObjects.delete(objectPath);
+      },
+    };
+  }
 
+  async function callLearn(auth, { method = "GET", url = "/api/learn?view=bootstrap", body, isPlatformOwner = false } = {}) {
+    const res = makeRes();
+    await handleLearnRequest(makeReq({ method, url, body }), res, {
+      authenticate: async () => auth,
+      createStore: () => makeStore(),
+      isPlatformOwner: () => isPlatformOwner,
+      enforceRateLimit: () => ({ remaining: 99 }),
+    });
+    return res.out;
+  }
 
+  const adminA = { userId: "u-admin-a", email: "admin@a.test", portal: "staff", role: "admin", schoolId: SCHOOL_A };
+  const headA = { userId: "u-head-a", email: "head@a.test", portal: "staff", role: "head_teacher", schoolId: SCHOOL_A };
+  const teacherA = { userId: "u-teacher-a", email: "teacher@a.test", portal: "staff", role: "teacher", schoolId: SCHOOL_A };
+  const otherTeacherA = { userId: "u-other-teacher", email: "other@a.test", portal: "staff", role: "teacher", schoolId: SCHOOL_A };
+  const bursarA = { userId: "u-bursar-a", email: "bursar@a.test", portal: "staff", role: "bursar", schoolId: SCHOOL_A };
+  const securityA = { userId: "u-sec-a", email: "sec@a.test", portal: "staff", role: "security", schoolId: SCHOOL_A };
+  const studentA = { userId: "u-stu-a", email: "stu@a.test", portal: "student", role: "student", schoolId: SCHOOL_A, studentId: "stu-1", classId: CLS_A_JS1 };
+  const parentA = { userId: "u-par-a", email: "par@a.test", portal: "parent", role: "parent", schoolId: SCHOOL_A, studentIds: ["stu-1"] };
+  const adminB = { userId: "u-admin-b", email: "admin@b.test", portal: "staff", role: "admin", schoolId: SCHOOL_B };
 
+  // A. Unauthenticated request blocked with 401 and no-store headers
+  const unauth = await callLearn(null);
+  assert.equal(unauth.statusCode, 401);
+  assert.match(String(unauth.headers["Cache-Control"] || ""), /no-store/i);
+
+  // B. Non-library staff roles (bursar, security) blocked with 403 LEARN_ROLE_FORBIDDEN
+  const bursarRes = await callLearn(bursarA);
+  assert.equal(bursarRes.statusCode, 403);
+  assert.equal(bursarRes.json.code, "LEARN_ROLE_FORBIDDEN");
+  const secRes = await callLearn(securityA);
+  assert.equal(secRes.statusCode, 403);
+  assert.equal(secRes.json.code, "LEARN_ROLE_FORBIDDEN");
+
+  // C. Student & Parent bootstrap never leaks storage quota / usage telemetry
+  const stuBoot = await callLearn(studentA);
+  assert.equal(stuBoot.statusCode, 200);
+  assert.equal(stuBoot.json.entitlement.storage_quota_bytes, undefined);
+  assert.equal(stuBoot.json.entitlement.used_storage_bytes, undefined);
+  assert.equal(stuBoot.json.stats.storageQuotaBytes, undefined);
+
+  // D. Admin uploads into Practical Lessons and Scripture Library (both now open!)
+  const pracIntent = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_PRACTICAL, filename: "Titration Lab Manual.pdf", mimeType: "application/pdf", fileSizeBytes: 150000, audienceScope: "specific_classes", classIds: [CLS_A_JS1] },
+  });
+  assert.equal(pracIntent.statusCode, 200);
+  state.storageObjects.set(pracIntent.json.storagePath, { size: 150000, mimeType: "application/pdf", isValidPdfSignature: true });
+  const pracFinal = await callLearn(adminA, {
+    method: "POST",
+    body: {
+      action: "finalize_upload",
+      resourceId: pracIntent.json.resourceId,
+      storagePath: pracIntent.json.storagePath,
+      collectionId: COL_PRACTICAL,
+      filename: "Titration Lab Manual.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 150000,
+      title: "Acid-Base Titration Lab Manual",
+      educationLevel: "junior_secondary",
+      subjectName: "Basic Science",
+      audienceScope: "specific_classes",
+      classIds: [CLS_A_JS1],
+      visibleToParents: true,
+    },
+  });
+  assert.equal(pracFinal.statusCode, 200);
+  const pracId = pracFinal.json.resource.id;
+  const originalPracPath = pracIntent.json.storagePath;
+
+  const scripIntent = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_SCRIPTURE, filename: "CRS Study Guide.pdf", mimeType: "application/pdf", fileSizeBytes: 90000, audienceScope: "all_students" },
+  });
+  assert.equal(scripIntent.statusCode, 200);
+  state.storageObjects.set(scripIntent.json.storagePath, { size: 90000, mimeType: "application/pdf", isValidPdfSignature: true });
+  const scripFinal = await callLearn(adminA, {
+    method: "POST",
+    body: {
+      action: "finalize_upload",
+      resourceId: scripIntent.json.resourceId,
+      storagePath: scripIntent.json.storagePath,
+      collectionId: COL_SCRIPTURE,
+      filename: "CRS Study Guide.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 90000,
+      title: "CRS Term 1 Study Guide",
+      educationLevel: "junior_secondary",
+      subjectName: "CRS",
+      audienceScope: "all_students",
+    },
+  });
+  assert.equal(scripFinal.statusCode, 200);
+
+  // E. Teacher uploads pending resource -> can edit & replace own pending resource, cannot escalate privileges
+  const tIntent = await callLearn(teacherA, {
+    method: "POST",
+    body: { action: "upload_intent", collectionId: COL_PRACTICAL, filename: "Microscope Draft.pdf", mimeType: "application/pdf", fileSizeBytes: 70000, audienceScope: "specific_classes", classIds: [CLS_A_JS1] },
+  });
+  state.storageObjects.set(tIntent.json.storagePath, { size: 70000, mimeType: "application/pdf", isValidPdfSignature: true });
+  const tFinal = await callLearn(teacherA, {
+    method: "POST",
+    body: {
+      action: "finalize_upload",
+      resourceId: tIntent.json.resourceId,
+      storagePath: tIntent.json.storagePath,
+      collectionId: COL_PRACTICAL,
+      filename: "Microscope Draft.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 70000,
+      title: "Microscope Lab Draft",
+      educationLevel: "junior_secondary",
+      audienceScope: "specific_classes",
+      classIds: [CLS_A_JS1],
+      allowDownload: true, // teacher must NOT be able to force allowDownload=true
+    },
+  });
+  assert.equal(tFinal.statusCode, 200);
+  assert.equal(tFinal.json.approvalStatus, "pending_review");
+  assert.equal(tFinal.json.resource.allow_download, false);
+  const teacherPendingId = tFinal.json.resource.id;
+
+  // Teacher CAN edit own pending resource title/description, but CANNOT escalate to unassigned class or all_students
+  const teacherEditEscalate = await callLearn(teacherA, {
+    method: "POST",
+    body: {
+      action: "update_resource",
+      resourceId: teacherPendingId,
+      title: "Escalated Title",
+      audienceScope: "all_students",
+    },
+  });
+  assert.equal(teacherEditEscalate.statusCode, 403);
+
+  const teacherEditOk = await callLearn(teacherA, {
+    method: "POST",
+    body: {
+      action: "update_resource",
+      resourceId: teacherPendingId,
+      title: "Microscope Lab Guide v2",
+      description: "Updated safety notes",
+      audienceScope: "specific_classes",
+      classIds: [CLS_A_JS1],
+      allowDownload: true, // stripped for teacher
+    },
+  });
+  assert.equal(teacherEditOk.statusCode, 200);
+  assert.equal(teacherEditOk.json.resource.title, "Microscope Lab Guide v2");
+  assert.equal(teacherEditOk.json.resource.allow_download, false);
+
+  // Another teacher CANNOT edit or replace teacherA's pending resource
+  const otherTeacherEdit = await callLearn(otherTeacherA, {
+    method: "POST",
+    body: { action: "update_resource", resourceId: teacherPendingId, title: "Hijacked" },
+  });
+  assert.equal(otherTeacherEdit.statusCode, 403);
+
+  // Teacher CANNOT edit, replace, or delete an APPROVED resource
+  const teacherEditApproved = await callLearn(teacherA, {
+    method: "POST",
+    body: { action: "update_resource", resourceId: pracId, title: "Tampered" },
+  });
+  assert.equal(teacherEditApproved.statusCode, 403);
+  const teacherReplaceApproved = await callLearn(teacherA, {
+    method: "POST",
+    body: { action: "replace_intent", resourceId: pracId, filename: "evil.pdf", mimeType: "application/pdf", fileSizeBytes: 5000 },
+  });
+  assert.equal(teacherReplaceApproved.statusCode, 403);
+  const teacherDeleteBlocked = await callLearn(teacherA, {
+    method: "POST",
+    body: { action: "delete_resource", resourceId: teacherPendingId },
+  });
+  assert.equal(teacherDeleteBlocked.statusCode, 403);
+
+  // F. Admin atomic PDF replacement: rejects spoofed PDF & preserves original, then succeeds and deletes old object
+  const badReplaceSize = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "replace_intent", resourceId: pracId, filename: "huge.pdf", mimeType: "application/pdf", fileSizeBytes: 26 * 1024 * 1024 },
+  });
+  assert.equal(badReplaceSize.statusCode, 400);
+
+  const spoofReplaceIntent = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "replace_intent", resourceId: pracId, filename: "bad.pdf", mimeType: "application/pdf", fileSizeBytes: 12000 },
+  });
+  assert.equal(spoofReplaceIntent.statusCode, 200);
+  state.storageObjects.set(spoofReplaceIntent.json.storagePath, { size: 12000, mimeType: "application/pdf", isValidPdfSignature: false });
+  const spoofReplaceFin = await callLearn(adminA, {
+    method: "POST",
+    body: {
+      action: "finalize_replace",
+      resourceId: pracId,
+      intentResourceId: spoofReplaceIntent.json.intentResourceId,
+      storagePath: spoofReplaceIntent.json.storagePath,
+      filename: "bad.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 12000,
+    },
+  });
+  assert.equal(spoofReplaceFin.statusCode, 400);
+  assert.equal(state.storageObjects.has(spoofReplaceIntent.json.storagePath), false, "Spoofed replacement must be deleted");
+  assert.equal(state.storageObjects.has(originalPracPath), true, "Original PDF must remain untouched on failed replace");
+
+  // Path traversal attempt on finalize_replace must fail 403
+  const traversalReplace = await callLearn(adminA, {
+    method: "POST",
+    body: {
+      action: "finalize_replace",
+      resourceId: pracId,
+      intentResourceId: "77777777-7777-4777-8777-777777777777",
+      storagePath: `${SCHOOL_A}/../${SCHOOL_B}/evil.pdf`,
+      filename: "evil.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 12000,
+    },
+  });
+  assert.equal(traversalReplace.statusCode, 403);
+  assert.equal(traversalReplace.json.code, "LEARN_INVALID_STORAGE_PATH");
+
+  // Valid replacement swaps path atomically and deletes old object
+  const validReplaceIntent = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "replace_intent", resourceId: pracId, filename: "Titration Lab Manual v2.pdf", mimeType: "application/pdf", fileSizeBytes: 165000 },
+  });
+  assert.equal(validReplaceIntent.statusCode, 200);
+  const newPracPath = validReplaceIntent.json.storagePath;
+  state.storageObjects.set(newPracPath, { size: 165000, mimeType: "application/pdf", isValidPdfSignature: true });
+  const validReplaceFin = await callLearn(adminA, {
+    method: "POST",
+    body: {
+      action: "finalize_replace",
+      resourceId: pracId,
+      intentResourceId: validReplaceIntent.json.intentResourceId,
+      storagePath: newPracPath,
+      filename: "Titration Lab Manual v2.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 165000,
+    },
+  });
+  assert.equal(validReplaceFin.statusCode, 200);
+  assert.equal(validReplaceFin.json.resource.storage_path, newPracPath);
+  assert.equal(state.storageObjects.has(originalPracPath), false, "Old PDF object must be cleaned up after replacement");
+  assert.equal(state.storageObjects.has(newPracPath), true);
+
+  // Replaying an already-finalized replace intent must return 409
+  const replayReplace = await callLearn(adminA, {
+    method: "POST",
+    body: {
+      action: "finalize_replace",
+      resourceId: pracId,
+      intentResourceId: validReplaceIntent.json.intentResourceId,
+      storagePath: newPracPath,
+      filename: "Titration Lab Manual v2.pdf",
+      mimeType: "application/pdf",
+      fileSizeBytes: 165000,
+    },
+  });
+  assert.equal(replayReplace.statusCode, 409);
+
+  // G. Cross-school admin CANNOT edit, replace, or delete School A's resource
+  assert.equal((await callLearn(adminB, { method: "POST", body: { action: "update_resource", resourceId: pracId, title: "X-Tenant" } })).statusCode, 404);
+  assert.equal((await callLearn(adminB, { method: "POST", body: { action: "replace_intent", resourceId: pracId, filename: "x.pdf", mimeType: "application/pdf", fileSizeBytes: 1000 } })).statusCode, 404);
+  assert.equal((await callLearn(adminB, { method: "POST", body: { action: "delete_resource", resourceId: pracId } })).statusCode, 404);
+
+  // H. Student & Parent cannot perform ANY write/mutation actions
+  for (const actor of [studentA, parentA]) {
+    for (const payload of [
+      { action: "upload_intent", collectionId: COL_PRACTICAL, filename: "x.pdf", mimeType: "application/pdf", fileSizeBytes: 1000, audienceScope: "specific_classes", classIds: [CLS_A_JS1] },
+      { action: "update_resource", resourceId: pracId, title: "Hack" },
+      { action: "replace_intent", resourceId: pracId, filename: "x.pdf", mimeType: "application/pdf", fileSizeBytes: 1000 },
+      { action: "review_resource", resourceId: teacherPendingId, decision: "approved" },
+      { action: "delete_resource", resourceId: pracId },
+      { action: "save_collection", title: "Rogue Collection" },
+      { action: "update_settings", allowStudentDownloads: true },
+      { action: "set_entitlement", schoolId: SCHOOL_A, status: "active" },
+    ]) {
+      const blocked = await callLearn(actor, { method: "POST", body: payload });
+      assert.equal(blocked.statusCode, 403, `${actor.role} must be blocked from ${payload.action}`);
+    }
+  }
+
+  // I. Head Teacher blocked from school-wide update_settings; Admin succeeds via requireTeacherApproval alias
+  const headSettingsBlocked = await callLearn(headA, {
+    method: "POST",
+    body: { action: "update_settings", requireTeacherApproval: false },
+  });
+  assert.equal(headSettingsBlocked.statusCode, 403);
+
+  const adminSettingsOk = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "update_settings", requireTeacherApproval: false },
+  });
+  assert.equal(adminSettingsOk.statusCode, 200);
+  assert.equal(adminSettingsOk.json.entitlement.trusted_teacher_publishing, true);
+  assert.equal(adminSettingsOk.json.entitlement.require_teacher_approval, false);
+
+  // J. Short-lived signed URL TTL (300s) and valid Admin deletion cleans up storage
+  const readUrlRes = await callLearn(studentA, {
+    method: "POST",
+    body: { action: "read_url", resourceId: pracId, download: false },
+  });
+  assert.equal(readUrlRes.statusCode, 200);
+  assert.equal(readUrlRes.json.expiresIn, 300);
+
+  const adminDel = await callLearn(adminA, {
+    method: "POST",
+    body: { action: "delete_resource", resourceId: pracId },
+  });
+  assert.equal(adminDel.statusCode, 200);
+  assert.equal(state.storageObjects.has(newPracPath), false);
+
+  // K. Verify new SQL migration 20261229120000 and frontend security contracts
+  const replaceSql = fs.readFileSync(
+    path.resolve("supabase/migrations/20261229120000_schoolflow_learn_replace_edit_and_collections_open.sql"),
+    "utf8"
+  );
+  assert.match(replaceSql, /begin;/i);
+  assert.match(replaceSql, /commit;/i);
+  assert.match(replaceSql, /is_coming_soon\s*=\s*false/i);
+  assert.match(replaceSql, /schoolflow_guard_learn_resource_mutation/i);
+  assert.match(replaceSql, /trg_learn_resources_guard_immutable_fields/i);
+  assert.match(replaceSql, /schoolflow_reserve_learn_replace_intent/i);
+  assert.match(replaceSql, /schoolflow_finalize_learn_replace/i);
+  assert.match(replaceSql, /set search_path = ''/i);
+  assert.match(replaceSql, /revoke all on function public\.schoolflow_finalize_learn_replace/i);
+  assert.doesNotMatch(replaceSql, /pg_catalog\.(coalesce|least|greatest)\s*\(/i);
+
+  const learnUi = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  assert.ok(learnUi.includes('"x-schoolflow-portal"'));
+  assert.ok(learnUi.includes("isSafeSignedReadUrl"));
+  assert.ok(learnUi.includes("Edit Resource Details"));
+  assert.ok(learnUi.includes("Replace PDF File"));
+  assert.doesNotMatch(learnUi, /item\.entry\?\./, "Learning History must read item.lastPage / item.lastOpenedAt directly");
+  assert.doesNotMatch(learnUi, /value="question_paper">Question Paper/, "Link type select must match VALID_LINK_TYPES");
+  assert.doesNotMatch(learnUi, /SUPABASE_SERVICE_ROLE_KEY/);
+
+  const readerUi = fs.readFileSync(path.resolve("src/learn-pdf-reader.jsx"), "utf8");
+  assert.ok(readerUi.includes("Refresh Secure Link"));
+  assert.ok(readerUi.includes("expiresIn"));
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(portalJs.includes("staffLearnMountedSchoolId===profile.school_id&&typeof unmountStaffLearnLibrary==='function'"));
+  const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
+  assert.ok(parentJs.includes("parentLearnMountedSchoolId===schoolId&&typeof unmountParentLearn==='function'"));
+});

@@ -9,6 +9,7 @@ export function LearnPdfReader({
   title,
   subtitle,
   signedUrl,
+  expiresIn = 300,
   initialPage = 1,
   bookmarkedPages = [],
   isSaved = false,
@@ -44,10 +45,21 @@ export function LearnPdfReader({
   const [error, setError] = useState("");
   const [downloading, setDownloading] = useState(false);
   const [showBookmarksPanel, setShowBookmarksPanel] = useState(false);
+  const [linkExpired, setLinkExpired] = useState(false);
 
   const normalizedBookmarks = Array.isArray(bookmarkedPages) ? bookmarkedPages : [];
   const isCurrentPageBookmarked = normalizedBookmarks.includes(pageNumber);
   const progressPercent = computeReadingProgressPercent(pageNumber, numPages);
+
+  useEffect(() => {
+    setLinkExpired(false);
+    if (!signedUrl) return undefined;
+    const ttlSeconds = Math.max(30, Math.min(3600, Number(expiresIn) || 300));
+    const timer = setTimeout(() => {
+      setLinkExpired(true);
+    }, Math.max(15, ttlSeconds - 20) * 1000);
+    return () => clearTimeout(timer);
+  }, [signedUrl, expiresIn]);
 
   // Load PDF document once per signedUrl
   useEffect(() => {
@@ -99,10 +111,12 @@ export function LearnPdfReader({
         setLoadingDoc(false);
       } catch (err) {
         if (cancelled) return;
+        const msgText = String(err?.message || "");
+        const hasSensitiveUrl = /https?:\/\/|token=|signature=/i.test(msgText);
         setError(
-          err?.message && !String(err.message).includes("http")
-            ? `Unable to open this PDF (${err.message}).`
-            : "Unable to load this PDF. Your reading session may have expired — tap Retry to reload."
+          msgText && !hasSensitiveUrl
+            ? `Unable to open this PDF (${msgText}).`
+            : "Unable to load this PDF. Your secure reading link may have expired — tap Refresh Link to reload."
         );
         setLoadingDoc(false);
       }
@@ -445,6 +459,19 @@ export function LearnPdfReader({
         />
       </div>
 
+      {linkExpired && !loadingDoc && !error && onRefreshUrl ? (
+        <div className="sf-learn-inline-notice sf-learn-inline-notice--warn" role="status" aria-live="polite">
+          <span>Your short-lived reading link expired. Refresh the link before turning to uncached pages.</span>
+          <button
+            type="button"
+            className="sf-learn-btn-secondary sf-learn-btn-compact"
+            onClick={onRefreshUrl}
+          >
+            Refresh Secure Link
+          </button>
+        </div>
+      ) : null}
+
       <div className="sf-learn-reader-body">
         <div ref={stageRef} className="sf-learn-reader-stage">
           {loadingDoc ? (
@@ -458,7 +485,7 @@ export function LearnPdfReader({
               <div className="sf-learn-reader-error-actions">
                 {onRefreshUrl ? (
                   <button type="button" className="sf-learn-btn-primary" onClick={onRefreshUrl}>
-                    Retry
+                    Refresh Secure Link
                   </button>
                 ) : null}
                 <button type="button" className="sf-learn-btn-secondary" onClick={onClose}>

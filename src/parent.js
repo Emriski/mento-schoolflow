@@ -184,7 +184,8 @@ async function syncParentLearnAvailability(){
 function mountParentLearnLibrary(){
  const root=$('parentLearnRoot');
  if(!root||!schoolId)return;
- if(parentLearnMountedSchoolId!==schoolId&&typeof unmountParentLearn==='function'){
+ if(parentLearnMountedSchoolId===schoolId&&typeof unmountParentLearn==='function')return;
+ if(typeof unmountParentLearn==='function'){
   unmountParentLearn();
   unmountParentLearn=null;
  }

@@ -23,6 +23,7 @@ import {
   LEARN_STORAGE_BUCKET,
   hasValidPdfSignature,
   isLearnEntitlementActive,
+  isValidLearnStoragePathForSchool,
   normalizeLearnTags,
   resolveClassEducationLevel,
   sanitizeLearnFilename,
@@ -32,6 +33,7 @@ import {
 
 const LEADERSHIP_ROLES = new Set(["admin", "head_teacher"]);
 const STAFF_ROLES = new Set(["admin", "head_teacher", "teacher"]);
+const ALLOWED_LEARN_ROLES = new Set(["admin", "head_teacher", "teacher", "student", "parent"]);
 const VALID_COLLECTION_TYPES = new Set([
   "ebooks",
   "past_questions",
@@ -593,6 +595,99 @@ function buildSupabaseRestStore(req) {
       });
     },
 
+    async updateResourceMetadata(schoolId, resourceId, patch, classIds = null) {
+      const rows = await rest(
+        `learn_resources?id=eq.${encodeURIComponent(resourceId)}&school_id=eq.${encodeURIComponent(
+          schoolId
+        )}`,
+        {
+          method: "PATCH",
+          useServiceRole: Boolean(serviceKey),
+          prefer: "return=representation",
+          body: {
+            ...patch,
+            updated_at: new Date().toISOString(),
+          },
+        }
+      );
+      const updated = Array.isArray(rows) ? rows[0] || null : rows;
+      if (!updated) return null;
+
+      if (Array.isArray(classIds)) {
+        await rest(
+          `learn_resource_classes?resource_id=eq.${encodeURIComponent(
+            resourceId
+          )}&school_id=eq.${encodeURIComponent(schoolId)}`,
+          {
+            method: "DELETE",
+            useServiceRole: Boolean(serviceKey),
+          }
+        );
+        if (classIds.length > 0) {
+          await rest("learn_resource_classes", {
+            method: "POST",
+            useServiceRole: Boolean(serviceKey),
+            prefer: "resolution=ignore-duplicates",
+            body: classIds.map((cid) => ({
+              resource_id: resourceId,
+              school_id: schoolId,
+              class_id: cid,
+            })),
+          });
+        }
+      }
+
+      return {
+        ...updated,
+        class_ids: Array.isArray(classIds) ? classIds : undefined,
+      };
+    },
+
+    async reserveReplaceIntent(params) {
+      if (!serviceKey) {
+        throw httpError(
+          503,
+          "Secure PDF replacement reservation requires SUPABASE_SERVICE_ROLE_KEY on the server."
+        );
+      }
+      return rest("rpc/schoolflow_reserve_learn_replace_intent", {
+        method: "POST",
+        useServiceRole: true,
+        body: {
+          p_school_id: params.schoolId,
+          p_target_resource_id: params.targetResourceId,
+          p_intent_resource_id: params.intentResourceId,
+          p_uploaded_by: params.uploadedBy,
+          p_storage_path: params.storagePath,
+          p_original_filename: params.originalFilename,
+          p_file_size_bytes: params.fileSizeBytes,
+          p_ttl_seconds: params.ttlSeconds || 900,
+        },
+      });
+    },
+
+    async finalizeReplace(params) {
+      if (!serviceKey) {
+        throw httpError(
+          503,
+          "Finalizing a PDF replacement requires SUPABASE_SERVICE_ROLE_KEY on the server."
+        );
+      }
+      return rest("rpc/schoolflow_finalize_learn_replace", {
+        method: "POST",
+        useServiceRole: true,
+        body: {
+          p_school_id: params.schoolId,
+          p_target_resource_id: params.targetResourceId,
+          p_intent_resource_id: params.intentResourceId,
+          p_uploaded_by: params.uploadedBy,
+          p_storage_path: params.storagePath,
+          p_actual_file_size_bytes: params.actualFileSizeBytes,
+          p_next_approval_status: params.nextApprovalStatus || null,
+        },
+      });
+    },
+
     async deleteResource(schoolId, resourceId) {
       await rest(
         `learn_resources?id=eq.${encodeURIComponent(resourceId)}&school_id=eq.${encodeURIComponent(
@@ -845,13 +940,14 @@ function hydrateResources(rawResources, classLinks, resourceLinks, classMap) {
   return hydrated;
 }
 
-function normalizeEntitlementPayload(entitlement, schoolId) {
+function normalizeEntitlementPayload(entitlement, schoolId, { includeStorageTelemetry = true } = {}) {
   const active = isLearnEntitlementActive(entitlement);
   const rawMax = Number(entitlement?.max_file_size_bytes || LEARN_MAX_FILE_SIZE_BYTES);
   const clampedMax = Math.min(
     Number.isFinite(rawMax) && rawMax > 0 ? rawMax : LEARN_MAX_FILE_SIZE_BYTES,
     LEARN_MAX_FILE_SIZE_BYTES
   );
+  const trustedTeacher = Boolean(entitlement?.trusted_teacher_publishing);
   return {
     school_id: schoolId,
     status: entitlement?.status || "inactive",
@@ -859,12 +955,17 @@ function normalizeEntitlementPayload(entitlement, schoolId) {
     starts_at: entitlement?.starts_at || null,
     expires_at: entitlement?.expires_at || null,
     grace_ends_at: entitlement?.grace_ends_at || null,
-    storage_quota_bytes: Number(entitlement?.storage_quota_bytes || LEARN_DEFAULT_STORAGE_QUOTA_BYTES),
-    used_storage_bytes: Number(entitlement?.used_storage_bytes || 0),
+    ...(includeStorageTelemetry
+      ? {
+          storage_quota_bytes: Number(entitlement?.storage_quota_bytes || LEARN_DEFAULT_STORAGE_QUOTA_BYTES),
+          used_storage_bytes: Number(entitlement?.used_storage_bytes || 0),
+        }
+      : {}),
     max_file_size_bytes: clampedMax,
     allow_student_downloads: Boolean(entitlement?.allow_student_downloads),
     allow_parent_access: Boolean(entitlement?.allow_parent_access),
-    trusted_teacher_publishing: Boolean(entitlement?.trusted_teacher_publishing),
+    trusted_teacher_publishing: trustedTeacher,
+    require_teacher_approval: !trustedTeacher,
     is_active: active,
   };
 }
@@ -875,12 +976,18 @@ export async function handleLearnRequest(req, res, deps = {}) {
   const checkPlatformOwner = deps.isPlatformOwner || isPlatformOwnerEmail;
   const rateLimit = deps.enforceRateLimit || enforceRateLimit;
 
+  res.setHeader?.("Cache-Control", "no-store, private");
+  res.setHeader?.("Pragma", "no-cache");
+
   try {
     if (req.method !== "GET" && req.method !== "POST") {
       return sendJson(res, 405, { error: "Method not allowed." });
     }
 
     const auth = await authenticate(req);
+    if (!auth?.userId) {
+      throw httpError(401, "Sign in is required to access SchoolFlow Learn.");
+    }
     if (!auth?.schoolId) {
       throw httpError(403, "No active school workspace found for this account.");
     }
@@ -938,8 +1045,21 @@ export async function handleLearnRequest(req, res, deps = {}) {
       }
     }
 
+    // Explicitly block non-library staff roles (e.g. bursar, finance, security, front_desk, staff)
+    // from reading school library metadata, classes, subjects, or resources.
+    if (!ALLOWED_LEARN_ROLES.has(role)) {
+      throw httpError(
+        403,
+        "Your account role does not have access to SchoolFlow Learn.",
+        "LEARN_ROLE_FORBIDDEN"
+      );
+    }
+
     const rawEntitlement = await store.getEntitlement(schoolId);
-    const entitlement = normalizeEntitlementPayload(rawEntitlement, schoolId);
+    const includeStorageTelemetry = STAFF_ROLES.has(role);
+    const entitlement = normalizeEntitlementPayload(rawEntitlement, schoolId, {
+      includeStorageTelemetry,
+    });
     const entitled = entitlement.is_active;
 
     const reqUrl = new URL(req.url || "/api/learn", "http://localhost");
@@ -1077,7 +1197,12 @@ export async function handleLearnRequest(req, res, deps = {}) {
             : visibleResources.filter(
                 (r) => r.approval_status === "pending_review" && r.uploaded_by === auth.userId
               ).length,
-          usedStorageBytes,
+          ...(includeStorageTelemetry
+            ? {
+                usedStorageBytes,
+                storageQuotaBytes: entitlement.storage_quota_bytes,
+              }
+            : {}),
         },
       });
     }
@@ -1186,6 +1311,12 @@ export async function handleLearnRequest(req, res, deps = {}) {
       if (role !== "admin") {
         throw httpError(403, "Only school administrators can change SchoolFlow Learn settings.");
       }
+      const resolvedTrustedTeacher =
+        typeof parsedBody.trustedTeacherPublishing === "boolean"
+          ? parsedBody.trustedTeacherPublishing
+          : typeof parsedBody.requireTeacherApproval === "boolean"
+            ? !parsedBody.requireTeacherApproval
+            : undefined;
       const updated = await store.updateSettings(
         schoolId,
         {
@@ -1197,16 +1328,15 @@ export async function handleLearnRequest(req, res, deps = {}) {
             typeof parsedBody.allowParentAccess === "boolean"
               ? parsedBody.allowParentAccess
               : undefined,
-          trustedTeacherPublishing:
-            typeof parsedBody.trustedTeacherPublishing === "boolean"
-              ? parsedBody.trustedTeacherPublishing
-              : undefined,
+          trustedTeacherPublishing: resolvedTrustedTeacher,
         },
         auth.userId
       );
       return sendJson(res, 200, {
         ok: true,
-        entitlement: normalizeEntitlementPayload(updated, schoolId),
+        entitlement: normalizeEntitlementPayload(updated, schoolId, {
+          includeStorageTelemetry: true,
+        }),
       });
     }
 
@@ -1324,7 +1454,7 @@ export async function handleLearnRequest(req, res, deps = {}) {
       if (!UUID_PATTERN.test(resourceId)) {
         throw httpError(400, "Valid resourceId is required to finalize upload.");
       }
-      if (!storagePath.startsWith(`${schoolId}/`) || !storagePath.toLowerCase().endsWith(".pdf")) {
+      if (!isValidLearnStoragePathForSchool(storagePath, schoolId)) {
         throw httpError(403, "Invalid storage path for this school.");
       }
 
@@ -1508,6 +1638,341 @@ export async function handleLearnRequest(req, res, deps = {}) {
       return sendJson(res, 200, { ok: true, resource: updated });
     }
 
+    if (action === "update_resource") {
+      if (!STAFF_ROLES.has(role)) {
+        throw httpError(403, "Only authorized school staff can edit learning resources.");
+      }
+      const resourceId = cleanText(parsedBody.resourceId, 64);
+      if (!UUID_PATTERN.test(resourceId)) {
+        throw httpError(400, "Valid resourceId is required.");
+      }
+      const existing = await store.getResourceById(resourceId);
+      if (!existing || existing.school_id !== schoolId) {
+        throw httpError(404, "Resource not found in your school.");
+      }
+      const isOwnEditableTeacher =
+        role === "teacher" &&
+        existing.uploaded_by === auth.userId &&
+        (existing.approval_status === "pending_review" || existing.approval_status === "rejected");
+      if (!LEADERSHIP_ROLES.has(role) && !isOwnEditableTeacher) {
+        throw httpError(
+          403,
+          "Only school administrators or head teachers can edit published resources (teachers may only edit their own pending or rejected uploads)."
+        );
+      }
+
+      const title = cleanText(parsedBody.title ?? existing.title, 180);
+      if (title.length < 2) {
+        throw httpError(400, "Please enter a clear title (at least 2 characters).");
+      }
+
+      let nextCollectionId = existing.collection_id;
+      if (parsedBody.collectionId !== undefined) {
+        const candidateColId = cleanText(parsedBody.collectionId, 64);
+        if (!UUID_PATTERN.test(candidateColId)) {
+          throw httpError(400, "Please choose a valid library collection.");
+        }
+        const collections = await store.listCollections(schoolId);
+        const col = collections.find((c) => c.id === candidateColId && c.school_id === schoolId);
+        if (!col) {
+          throw httpError(404, "Selected library collection was not found for this school.");
+        }
+        if (col.is_coming_soon) {
+          throw httpError(400, "Selected library collection is not yet open.");
+        }
+        nextCollectionId = col.id;
+      }
+
+      const audienceScope = cleanText(
+        parsedBody.audienceScope ?? existing.audience_scope,
+        32
+      ).toLowerCase();
+      if (!VALID_AUDIENCE_SCOPES.has(audienceScope)) {
+        throw httpError(400, "Invalid audience scope.");
+      }
+
+      const rawClassIds =
+        parsedBody.classIds !== undefined ? parsedBody.classIds : existing.class_ids || [];
+      const classIds = [
+        ...new Set(
+          (Array.isArray(rawClassIds) ? rawClassIds : [])
+            .map((id) => cleanText(id, 64))
+            .filter((id) => UUID_PATTERN.test(id))
+        ),
+      ];
+
+      const schoolClasses = await store.getClasses(schoolId);
+      const schoolClassIds = new Set(schoolClasses.map((c) => c.id));
+      for (const cid of classIds) {
+        if (!schoolClassIds.has(cid)) {
+          throw httpError(403, "One or more selected classes do not belong to your school.");
+        }
+      }
+      if (audienceScope === "specific_classes" && !classIds.length) {
+        throw httpError(400, "Please select at least one class for this resource.");
+      }
+
+      if (role === "teacher") {
+        if (!["specific_classes", "teachers_only"].includes(audienceScope)) {
+          throw httpError(
+            403,
+            "Teachers can assign resources only to their assigned classes or teachers only."
+          );
+        }
+        if (audienceScope === "specific_classes") {
+          const assignedIds = new Set(await store.getTeacherAssignedClassIds(schoolId, auth.userId));
+          const unauthorized = classIds.filter((cid) => !assignedIds.has(cid));
+          if (unauthorized.length) {
+            throw httpError(
+              403,
+              "Teachers can only assign resources to classes they are assigned to teach."
+            );
+          }
+        }
+      }
+
+      const documentRole = cleanText(
+        parsedBody.documentRole ?? existing.document_role,
+        40
+      ).toLowerCase();
+      if (!VALID_DOCUMENT_ROLES.has(documentRole)) {
+        throw httpError(400, "Invalid document role.");
+      }
+
+      const educationLevel = cleanText(
+        parsedBody.educationLevel ?? existing.education_level,
+        32
+      ).toLowerCase();
+      const safeLevel = EDUCATION_LEVEL_KEYS.has(educationLevel) ? educationLevel : "other";
+
+      const licenseType = cleanText(
+        parsedBody.licenseType ?? existing.license_type,
+        40
+      ).toLowerCase();
+      if (!VALID_LICENSE_TYPES.has(licenseType)) {
+        throw httpError(400, "Invalid source/license selection.");
+      }
+
+      let subjectId = existing.subject_id || null;
+      if (parsedBody.subjectId !== undefined) {
+        subjectId =
+          parsedBody.subjectId && UUID_PATTERN.test(String(parsedBody.subjectId))
+            ? String(parsedBody.subjectId)
+            : null;
+        if (subjectId) {
+          const schoolSubjects = await store.getSubjects(schoolId);
+          if (!schoolSubjects.some((s) => s.id === subjectId)) {
+            throw httpError(403, "Selected subject does not belong to your school.");
+          }
+        }
+      }
+
+      const allowDownload = LEADERSHIP_ROLES.has(role)
+        ? typeof parsedBody.allowDownload === "boolean"
+          ? parsedBody.allowDownload
+          : Boolean(existing.allow_download)
+        : Boolean(
+            (typeof parsedBody.allowDownload === "boolean"
+              ? parsedBody.allowDownload
+              : existing.allow_download) && entitlement.allow_student_downloads
+          );
+
+      const visibleToParents =
+        audienceScope === "teachers_only" || audienceScope === "admin_only"
+          ? false
+          : typeof parsedBody.visibleToParents === "boolean"
+            ? parsedBody.visibleToParents
+            : Boolean(existing.visible_to_parents);
+
+      const patch = {
+        collection_id: nextCollectionId,
+        title,
+        description: cleanText(parsedBody.description ?? existing.description ?? "", 1000),
+        document_role: documentRole,
+        education_level: safeLevel,
+        subject_id: subjectId,
+        subject_name: cleanText(parsedBody.subjectName ?? existing.subject_name ?? "", 120),
+        academic_year: cleanText(parsedBody.academicYear ?? existing.academic_year ?? "", 32),
+        term_label: cleanText(parsedBody.termLabel ?? existing.term_label ?? "", 40),
+        exam_type: cleanText(parsedBody.examType ?? existing.exam_type ?? "", 60),
+        author_or_source: cleanText(parsedBody.authorOrSource ?? existing.author_or_source ?? "", 160),
+        license_type: licenseType,
+        tags:
+          parsedBody.tags !== undefined
+            ? normalizeLearnTags(parsedBody.tags)
+            : Array.isArray(existing.tags)
+              ? existing.tags
+              : [],
+        audience_scope: audienceScope,
+        visible_to_parents: visibleToParents,
+        allow_download: allowDownload,
+        ...(isOwnEditableTeacher && existing.approval_status === "rejected"
+          ? { approval_status: "pending_review", rejection_reason: "" }
+          : {}),
+      };
+
+      const updated = await store.updateResourceMetadata(
+        schoolId,
+        resourceId,
+        patch,
+        audienceScope === "specific_classes" ? classIds : []
+      );
+      if (!updated) {
+        throw httpError(404, "Resource not found in your school.");
+      }
+      return sendJson(res, 200, { ok: true, resource: updated });
+    }
+
+    if (action === "replace_intent" || action === "finalize_replace") {
+      if (!STAFF_ROLES.has(role)) {
+        throw httpError(403, "Only authorized school staff can replace learning resources.");
+      }
+      const resourceId = cleanText(parsedBody.resourceId, 64);
+      if (!UUID_PATTERN.test(resourceId)) {
+        throw httpError(400, "Valid resourceId is required.");
+      }
+      const existing = await store.getResourceById(resourceId);
+      if (!existing || existing.school_id !== schoolId) {
+        throw httpError(404, "Resource not found in your school.");
+      }
+      const isOwnEditableTeacher =
+        role === "teacher" &&
+        existing.uploaded_by === auth.userId &&
+        (existing.approval_status === "pending_review" || existing.approval_status === "rejected");
+      if (!LEADERSHIP_ROLES.has(role) && !isOwnEditableTeacher) {
+        throw httpError(
+          403,
+          "Only school administrators or head teachers can replace published PDFs (teachers may only replace their own pending or rejected uploads)."
+        );
+      }
+
+      const effectiveMaxBytes = Math.min(entitlement.max_file_size_bytes, LEARN_MAX_FILE_SIZE_BYTES);
+      const fileCheck = validatePdfUploadCandidate(
+        {
+          filename: parsedBody.filename,
+          mimeType: parsedBody.mimeType,
+          fileSizeBytes: parsedBody.fileSizeBytes,
+        },
+        { maxBytes: effectiveMaxBytes }
+      );
+      if (!fileCheck.valid) {
+        throw httpError(400, fileCheck.error, "LEARN_INVALID_FILE");
+      }
+
+      if (action === "replace_intent") {
+        const collections = await store.listCollections(schoolId);
+        const col = collections.find((c) => c.id === existing.collection_id);
+        const slug = sanitizeLearnSlug(col?.slug || "library");
+        const intentResourceId = crypto.randomUUID();
+        const versionPrefix = intentResourceId.slice(0, 8);
+        const objectPath = `${schoolId}/${slug}/${existing.id}/v-${versionPrefix}-${fileCheck.sanitizedFilename}`;
+
+        await store.reserveReplaceIntent({
+          schoolId,
+          targetResourceId: existing.id,
+          intentResourceId,
+          uploadedBy: auth.userId,
+          storagePath: objectPath,
+          originalFilename: fileCheck.sanitizedFilename,
+          fileSizeBytes: fileCheck.fileSizeBytes,
+          ttlSeconds: 900,
+        });
+
+        let signed;
+        try {
+          signed = await store.createSignedUploadUrl(LEARN_STORAGE_BUCKET, objectPath);
+        } catch (err) {
+          await store.releaseUploadIntent(schoolId, intentResourceId, "cancelled");
+          throw err;
+        }
+
+        return sendJson(res, 200, {
+          ok: true,
+          resourceId: existing.id,
+          intentResourceId,
+          bucket: LEARN_STORAGE_BUCKET,
+          storagePath: objectPath,
+          signedUploadUrl: signed.signedUrl,
+          token: signed.token,
+          sanitizedFilename: fileCheck.sanitizedFilename,
+        });
+      }
+
+      // finalize_replace: verify uploaded PDF bytes & size, swap atomically in DB, delete old file
+      const intentResourceId = cleanText(parsedBody.intentResourceId, 64);
+      const storagePath = String(parsedBody.storagePath || "").trim();
+      if (!UUID_PATTERN.test(intentResourceId)) {
+        throw httpError(400, "Valid intentResourceId is required to finalize replacement.");
+      }
+      if (!isValidLearnStoragePathForSchool(storagePath, schoolId)) {
+        throw httpError(403, "Invalid storage path for this school.", "LEARN_INVALID_STORAGE_PATH");
+      }
+
+      const verified = await store.verifyUploadedObject(LEARN_STORAGE_BUCKET, storagePath);
+      if (!verified?.exists) {
+        await store.releaseUploadIntent(schoolId, intentResourceId, "cancelled");
+        throw httpError(
+          400,
+          "The replacement PDF upload did not complete in storage. The original document remains unchanged.",
+          "LEARN_UPLOAD_INCOMPLETE"
+        );
+      }
+      if (
+        (verified.mimeType && verified.mimeType !== "application/pdf") ||
+        verified.isValidPdfSignature === false
+      ) {
+        await store.deleteStorageObject(LEARN_STORAGE_BUCKET, storagePath);
+        await store.releaseUploadIntent(schoolId, intentResourceId, "cancelled");
+        throw httpError(
+          400,
+          "Replacement file is not a valid PDF document (invalid PDF signature or MIME type).",
+          "LEARN_INVALID_FILE"
+        );
+      }
+      const actualFileSize = Number(verified.size || 0);
+      if (!Number.isFinite(actualFileSize) || actualFileSize <= 0 || actualFileSize > effectiveMaxBytes) {
+        await store.deleteStorageObject(LEARN_STORAGE_BUCKET, storagePath);
+        await store.releaseUploadIntent(schoolId, intentResourceId, "cancelled");
+        throw httpError(
+          400,
+          "Replacement PDF exceeds the maximum allowed size of 25 MB.",
+          "LEARN_INVALID_FILE"
+        );
+      }
+
+      const nextApprovalStatus =
+        isOwnEditableTeacher && existing.approval_status === "rejected"
+          ? "pending_review"
+          : existing.approval_status;
+
+      let swapped;
+      try {
+        swapped = await store.finalizeReplace({
+          schoolId,
+          targetResourceId: existing.id,
+          intentResourceId,
+          uploadedBy: auth.userId,
+          storagePath,
+          actualFileSizeBytes: actualFileSize,
+          nextApprovalStatus,
+        });
+      } catch (err) {
+        await store.deleteStorageObject(LEARN_STORAGE_BUCKET, storagePath);
+        throw err;
+      }
+
+      const previousPath = swapped?.previous_storage_path || existing.storage_path || "";
+      if (previousPath && previousPath !== storagePath && isValidLearnStoragePathForSchool(previousPath, schoolId)) {
+        await store.deleteStorageObject(existing.storage_bucket || LEARN_STORAGE_BUCKET, previousPath);
+      }
+
+      return sendJson(res, 200, {
+        ok: true,
+        resource: swapped?.resource || swapped,
+        replaced: true,
+      });
+    }
+
     if (action === "delete_resource") {
       if (!LEADERSHIP_ROLES.has(role)) {
         throw httpError(403, "Only school administrators or head teachers can delete resources.");
@@ -1521,7 +1986,7 @@ export async function handleLearnRequest(req, res, deps = {}) {
         throw httpError(404, "Resource not found in your school.");
       }
       await store.deleteResource(schoolId, resourceId);
-      if (existing.storage_path) {
+      if (existing.storage_path && isValidLearnStoragePathForSchool(existing.storage_path, schoolId)) {
         await store.deleteStorageObject(existing.storage_bucket || LEARN_STORAGE_BUCKET, existing.storage_path);
       }
       return sendJson(res, 200, { ok: true, deletedId: resourceId });
@@ -1600,8 +2065,12 @@ export async function handleLearnRequest(req, res, deps = {}) {
       if (wantDownload && !canDownload) {
         throw httpError(403, "Downloading is disabled for this resource by your school.");
       }
+      const bucket = resource.storage_bucket || LEARN_STORAGE_BUCKET;
+      if (bucket !== LEARN_STORAGE_BUCKET || !isValidLearnStoragePathForSchool(resource.storage_path, schoolId)) {
+        throw httpError(403, "Document storage location failed security validation.");
+      }
       const signedUrl = await store.createSignedReadUrl(
-        resource.storage_bucket || LEARN_STORAGE_BUCKET,
+        bucket,
         resource.storage_path,
         {
           expiresIn: SIGNED_READ_TTL_SECONDS,
@@ -1621,8 +2090,12 @@ export async function handleLearnRequest(req, res, deps = {}) {
     throw httpError(400, "Unsupported SchoolFlow Learn action.");
   } catch (err) {
     const statusCode = Number(err?.statusCode) || 500;
+    const isSafeServerStatus = statusCode === 503;
     const payload = {
-      error: statusCode >= 500 ? err?.message || "SchoolFlow Learn request failed." : err?.message,
+      error:
+        statusCode >= 500 && !isSafeServerStatus
+          ? "SchoolFlow Learn request failed. Please try again."
+          : err?.message || "SchoolFlow Learn request failed.",
     };
     if (err?.code) payload.code = err.code;
     if (err?.retryAfterSec) {

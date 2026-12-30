@@ -39,6 +39,8 @@ import {
   getSupabaseServerConfig,
   doesSupabaseKeyMatchUrl,
   getMatchingServiceRoleKey,
+  getJwtProjectRef,
+  authenticateSupabaseRequest,
 } from "../api/_lib/auth.js";
 import { handleSchoolBrandingRequest } from "../api/_lib/school-branding.js";
 import {
@@ -48,6 +50,7 @@ import {
 } from "../src/school-name-utils.js";
 import {
   handleLearnRequest,
+  classifyLearnDatabaseError,
 } from "../api/_lib/learn.js";
 import {
   inferEducationLevelFromClassName,
@@ -11583,3 +11586,810 @@ test("SchoolFlow Learn Pre-Pentest: RBAC isolation, edit/replace/delete workflow
   const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
   assert.ok(parentJs.includes("parentLearnMountedSchoolId===schoolId&&typeof unmountParentLearn==='function'"));
 });
+
+// ---------------------------------------------------------------------------
+// 81. SchoolFlow Learn: Cross-Device Reading Sync & Budget Android Ergonomics
+// ---------------------------------------------------------------------------
+test("81. Learn cross-device reading sync compacts under 1800B JWT cap, merges conflict-free, enforces RBAC/isolation, and wires Android reader ergonomics", async () => {
+  const {
+    LEARN_SYNC_MAX_BYTES,
+    compactReadingStateForSync,
+    expandSyncedReadingState,
+    mergeReadingStates,
+    detectLowDataEnvironment,
+  } = await import("../src/learn-utils.js");
+  const { handleLearnRequest } = await import("../api/_lib/learn.js");
+
+  const RES_1 = "11111111-1111-4111-8111-111111111101";
+  const RES_2 = "11111111-1111-4111-8111-111111111102";
+  const RES_HIDDEN = "11111111-1111-4111-8111-111111111199";
+  const SCHOOL_A = "aaaa1111-1111-4111-8111-111111111111";
+  const CLS_JS1 = "cccc1111-1111-4111-8111-111111111111";
+  const COL_EBOOKS = "dddd1111-1111-4111-8111-111111111111";
+
+  // 1. Compaction enforces strict JWT byte budget even with 40 bloated entries
+  const bloated = {};
+  for (let i = 1; i <= 40; i++) {
+    const id = `11111111-1111-4111-8111-${String(i).padStart(12, "0")}`;
+    bloated[id] = {
+      lastPage: i * 2,
+      totalPages: 200,
+      lastOpenedAt: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(),
+      bookmarkedPages: Array.from({ length: 25 }, (_, k) => k + 1),
+      saved: true,
+      savedAt: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(),
+    };
+  }
+  bloated["not-a-uuid"] = { lastPage: 5, totalPages: 10, lastOpenedAt: "2026-12-20T10:00:00.000Z", saved: true };
+  const compact = compactReadingStateForSync(bloated, { requireUuidKeys: true });
+  const compactJson = JSON.stringify(compact);
+  assert.ok(compactJson.length <= LEARN_SYNC_MAX_BYTES, `Compact payload (${compactJson.length}B) must stay <= ${LEARN_SYNC_MAX_BYTES}B`);
+  assert.equal(compact.r["not-a-uuid"], undefined, "Non-UUID keys must be stripped when requireUuidKeys is true");
+
+  // 2. Round-trip compact -> expand preserves progress, bookmarks, and saved flag
+  const sample = {
+    [RES_1]: {
+      lastPage: 14,
+      totalPages: 120,
+      lastOpenedAt: "2026-12-28T09:30:00.000Z",
+      bookmarkedPages: [3, 14, 42],
+      saved: true,
+      savedAt: "2026-12-27T08:00:00.000Z",
+    },
+  };
+  const roundTripped = expandSyncedReadingState(compactReadingStateForSync(sample, { requireUuidKeys: true }));
+  assert.equal(roundTripped[RES_1].lastPage, 14);
+  assert.equal(roundTripped[RES_1].totalPages, 120);
+  assert.deepEqual(roundTripped[RES_1].bookmarkedPages, [3, 14, 42]);
+  assert.equal(roundTripped[RES_1].saved, true);
+
+  // 3. Conflict-free merge combines bookmarks & picks newer reading position across devices
+  const devicePhone = {
+    [RES_1]: {
+      lastPage: 22,
+      totalPages: 120,
+      lastOpenedAt: "2026-12-29T10:00:00.000Z",
+      bookmarkedPages: [5, 22],
+      saved: false,
+      savedAt: null,
+    },
+  };
+  const deviceLaptop = {
+    [RES_1]: {
+      lastPage: 14,
+      totalPages: 120,
+      lastOpenedAt: "2026-12-28T10:00:00.000Z",
+      bookmarkedPages: [3, 14],
+      saved: true,
+      savedAt: "2026-12-28T09:00:00.000Z",
+    },
+    [RES_2]: {
+      lastPage: 7,
+      totalPages: 40,
+      lastOpenedAt: "2026-12-28T12:00:00.000Z",
+      bookmarkedPages: [7],
+      saved: false,
+      savedAt: null,
+    },
+  };
+  const merged = mergeReadingStates(devicePhone, deviceLaptop);
+  assert.equal(merged[RES_1].lastPage, 22, "Newer timestamp from phone must win lastPage");
+  assert.deepEqual(merged[RES_1].bookmarkedPages, [3, 5, 14, 22], "Bookmarks from both devices must merge cleanly");
+  assert.equal(merged[RES_1].saved, true, "Saved state from laptop must be preserved");
+  assert.equal(merged[RES_2].lastPage, 7, "Resource only on laptop must appear on phone after merge");
+
+  // 4. Low-data budget Android detector
+  assert.equal(detectLowDataEnvironment({ connection: { saveData: true } }), true);
+  assert.equal(detectLowDataEnvironment({ connection: { effectiveType: "2g" } }), true);
+  assert.equal(detectLowDataEnvironment({ deviceMemory: 2 }), true);
+  assert.equal(detectLowDataEnvironment({ connection: { saveData: false, effectiveType: "4g" }, deviceMemory: 8 }), false);
+
+  // 5. Server API: sync_reading_state + bootstrap hydration with visibility filtering & RBAC
+  let storedCompactBySchool = {};
+  const mockStore = {
+    async getSchoolInfo() { return { id: SCHOOL_A, name: "Model College" }; },
+    async getEntitlement() {
+      return {
+        school_id: SCHOOL_A,
+        status: "active",
+        allow_student_downloads: false,
+        allow_parent_access: false,
+        trusted_teacher_publishing: false,
+        storage_quota_bytes: 5_000_000_000,
+        max_file_size_bytes: 25_000_000,
+      };
+    },
+    async listCollections() {
+      return [{ id: COL_EBOOKS, school_id: SCHOOL_A, slug: "ebooks", title: "E-books", collection_type: "ebooks", is_active: true }];
+    },
+    async getClasses() { return [{ id: CLS_JS1, school_id: SCHOOL_A, name: "JSS 1" }]; },
+    async getSubjects() { return []; },
+    async getTeacherAssignedClassIds() { return []; },
+    async getParentLinkedClassIds() { return []; },
+    async listResources() {
+      return {
+        resources: [
+          {
+            id: RES_1,
+            school_id: SCHOOL_A,
+            collection_id: COL_EBOOKS,
+            title: "JSS 1 Mathematics",
+            approval_status: "approved",
+            audience_scope: "specific_classes",
+            file_size_bytes: 50000,
+          },
+          {
+            id: RES_HIDDEN,
+            school_id: SCHOOL_A,
+            collection_id: COL_EBOOKS,
+            title: "Admin Confidential Guide",
+            approval_status: "approved",
+            audience_scope: "admin_only",
+            file_size_bytes: 50000,
+          },
+        ],
+        classLinks: [{ resource_id: RES_1, class_id: CLS_JS1 }],
+        resourceLinks: [],
+      };
+    },
+    async getUserReadingState(schoolId) {
+      return storedCompactBySchool[schoolId]
+        ? expandSyncedReadingState(storedCompactBySchool[schoolId])
+        : {};
+    },
+    async saveUserReadingState(schoolId, packed) {
+      storedCompactBySchool[schoolId] = packed;
+      return packed;
+    },
+  };
+
+  async function invokeLearn(auth, { method = "GET", url = "/api/learn?view=bootstrap", body = null } = {}) {
+    let statusCode = 200;
+    let payload = null;
+    const req = { method, url, headers: { authorization: "Bearer test-token-12345678901234567890" }, body };
+    const res = {
+      setHeader() {},
+      writeHead(code) { statusCode = code; },
+      end(raw) { payload = raw ? JSON.parse(String(raw)) : null; },
+    };
+    await handleLearnRequest(req, res, {
+      authenticate: async () => auth,
+      createStore: () => mockStore,
+      enforceRateLimit: () => {},
+    });
+    return { statusCode, json: payload };
+  }
+
+  const studentAuth = {
+    userId: "22222222-2222-4222-8222-222222222222",
+    schoolId: SCHOOL_A,
+    role: "student",
+    portal: "student",
+    classId: CLS_JS1,
+    email: "student@school.ng",
+    userMetadata: {},
+  };
+
+  const syncRes = await invokeLearn(studentAuth, {
+    method: "POST",
+    url: "/api/learn",
+    body: {
+      action: "sync_reading_state",
+      state: {
+        [RES_1]: { lastPage: 19, totalPages: 80, lastOpenedAt: "2026-12-29T11:00:00.000Z", bookmarkedPages: [4, 19], saved: true },
+        [RES_HIDDEN]: { lastPage: 2, totalPages: 10, lastOpenedAt: "2026-12-29T11:00:00.000Z", bookmarkedPages: [2], saved: true },
+      },
+    },
+  });
+  assert.equal(syncRes.statusCode, 200);
+  assert.equal(syncRes.json.ok, true);
+  assert.ok(syncRes.json.syncedBytes <= LEARN_SYNC_MAX_BYTES);
+
+  // Bootstrap must return synced progress for visible RES_1 and NEVER expose hidden admin-only RES_HIDDEN
+  const bootRes = await invokeLearn(studentAuth, { method: "GET", url: "/api/learn?view=bootstrap" });
+  assert.equal(bootRes.statusCode, 200);
+  assert.equal(bootRes.json.readingState?.[RES_1]?.lastPage, 19);
+  assert.deepEqual(bootRes.json.readingState?.[RES_1]?.bookmarkedPages, [4, 19]);
+  assert.equal(bootRes.json.readingState?.[RES_HIDDEN], undefined, "Unauthorized resource IDs must be filtered out of bootstrap readingState");
+
+  // Non-Learn role (bursar) must be rejected with 403
+  const bursarRes = await invokeLearn(
+    { ...studentAuth, role: "bursar", portal: "staff" },
+    { method: "POST", url: "/api/learn", body: { action: "sync_reading_state", state: {} } }
+  );
+  assert.equal(bursarRes.statusCode, 403);
+
+  // 6. Verify frontend Android ergonomics & sync wiring
+  const readerSrc = fs.readFileSync(path.resolve("src/learn-pdf-reader.jsx"), "utf8");
+  assert.ok(readerSrc.includes("handleStageTouchStart") && readerSrc.includes("handleStageTouchEnd"), "PDF reader must support one-handed touch swipe");
+  assert.ok(readerSrc.includes("detectLowDataEnvironment") && readerSrc.includes("dataSaver"), "PDF reader must support Data Saver low-RAM mode");
+  assert.ok(readerSrc.includes("syncStatus"), "PDF reader must display cross-device sync status");
+
+  const librarySrc = fs.readFileSync(path.resolve("src/learn-library.jsx"), "utf8");
+  assert.ok(librarySrc.includes("sync_reading_state") && librarySrc.includes("mergeReadingStates") && librarySrc.includes("flushCloudSync"), "Learn library must sync and flush reading progress");
+});
+
+// ---------------------------------------------------------------------------
+// 82. Bulk Report Cards: Tie-Aware Ranking, A4 Print Pack & bulk_save_cards RBAC
+// ---------------------------------------------------------------------------
+test("82. Bulk report card pack computes tie-aware ranks, escapes XSS, formats A4 page breaks, and enforces bulk_save_cards RBAC", async () => {
+  const {
+    formatOrdinalRank,
+    computeClassRankings,
+    buildBulkPrintableReportCardsHtml,
+  } = await import("../src/report-card-utils.js");
+  const { handleReportCardsRequest } = await import("../api/_lib/report-cards.js");
+
+  // 1. Tie-aware standard competition ranking (1st, 1st, 3rd)
+  assert.equal(formatOrdinalRank(1), "1st");
+  assert.equal(formatOrdinalRank(2), "2nd");
+  assert.equal(formatOrdinalRank(3), "3rd");
+  assert.equal(formatOrdinalRank(11), "11th");
+  assert.equal(formatOrdinalRank(21), "21st");
+
+  const rankings = computeClassRankings([
+    { studentId: "s1", studentName: "Adaeze", averagePct: 84.5 },
+    { studentId: "s2", studentName: "Chidi", averagePct: 84.5 },
+    { studentId: "s3", studentName: "Tunde", averagePct: 71.0 },
+  ]);
+  assert.equal(rankings.byStudentId.get("s1").position, 1);
+  assert.equal(rankings.byStudentId.get("s2").position, 1);
+  assert.equal(rankings.byStudentId.get("s3").position, 3, "Rank after a 2-way tie for 1st must be 3rd");
+  assert.equal(rankings.byStudentId.get("s1").positionText, "1st of 3");
+  assert.equal(rankings.classAverage, 80.0);
+
+  // 2. Bulk A4 print pack HTML: cover sheet, page breaks, XSS escaping, safe logo URL guard
+  const packHtml = buildBulkPrintableReportCardsHtml({
+    schoolName: "Sunrise Academy <script>alert(1)</script>",
+    schoolLogoUrl: "javascript:alert(1)",
+    className: "JSS 2A",
+    academicYear: "2026/2027",
+    term: "First Term",
+    includeCoverSheet: true,
+    sortBy: "rank",
+    compactPrint: true,
+    studentsData: [
+      {
+        studentId: "s1",
+        studentName: "Adaeze <img src=x onerror=alert(1)>",
+        studentCode: "SF-101",
+        records: [{ subject: "Mathematics", ca_score: 36, ca_max: 40, exam_score: 54, exam_max: 60, total_score: 90, total_max: 100, percentage: 90 }],
+        reportCard: { teacher_comment: "Excellent focus", principal_comment: "Keep soaring", conduct_rating: "Excellent" },
+      },
+      {
+        studentId: "s2",
+        studentName: "Tunde Balogun",
+        studentCode: "SF-102",
+        records: [{ subject: "Mathematics", ca_score: 28, ca_max: 40, exam_score: 42, exam_max: 60, total_score: 70, total_max: 100, percentage: 70 }],
+        reportCard: { teacher_comment: "Good effort", conduct_rating: "Very Good" },
+      },
+    ],
+  });
+  assert.ok(!packHtml.includes("<script>"), "School name must be HTML-escaped");
+  assert.ok(!packHtml.includes("<img src=x") && packHtml.includes("&lt;img src=x"), "Student name must be HTML-escaped");
+  assert.ok(!packHtml.includes("javascript:alert"), "Unsafe logo URLs must be rejected");
+  assert.ok(packHtml.includes("Class Report Card Print Pack"), "Cover sheet must be rendered when includeCoverSheet=true");
+  assert.ok(packHtml.includes("@page { size: A4 portrait;"), "Print CSS must declare A4 portrait page size");
+  assert.ok(packHtml.includes("page-break-after: always"), "Each student card must have a clean print page break");
+  assert.ok(packHtml.includes("1st of 2") && packHtml.includes("2nd of 2"), "Cards must display class positions");
+
+  // 3. Server API: bulk_save_cards RBAC & tenant isolation
+  const SCHOOL_A = "aaaa2222-2222-4222-8222-222222222222";
+  const CLS_A = "cccc2222-2222-4222-8222-222222222222";
+  const STU_1 = "55551111-1111-4111-8111-111111111111";
+  const STU_2 = "55552222-2222-4222-8222-222222222222";
+  const STU_OTHER_SCHOOL = "55559999-9999-4999-8999-999999999999";
+  const ADMIN_ID = "66661111-1111-4111-8111-111111111111";
+  const TEACHER_ID = "66662222-2222-4222-8222-222222222222";
+
+  const prevFetch = globalThis.fetch;
+  let lastUpsertPayload = null;
+  try {
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      if (u.includes("/auth/v1/user")) {
+        const hdr = String(init?.headers?.Authorization || "");
+        const uid = hdr.includes("teacher") ? TEACHER_ID : ADMIN_ID;
+        return new Response(JSON.stringify({ id: uid, email: hdr.includes("teacher") ? "teacher@school.ng" : "admin@school.ng" }), { status: 200 });
+      }
+      if (u.includes("/rest/v1/profiles?")) {
+        const hdr = String(init?.headers?.Authorization || "");
+        const isTeacher = hdr.includes("teacher");
+        const isBursar = hdr.includes("bursar");
+        return new Response(
+          JSON.stringify([{
+            id: isTeacher ? TEACHER_ID : ADMIN_ID,
+            school_id: SCHOOL_A,
+            role: isBursar ? "bursar" : isTeacher ? "teacher" : "admin",
+            full_name: isTeacher ? "Class Teacher" : "School Admin",
+          }]),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/v1/rpc/schoolflow_my_")) {
+        return new Response(JSON.stringify(null), { status: 404 });
+      }
+      if (u.includes("/rest/v1/students?")) {
+        const rows = [];
+        if (u.includes(STU_1)) rows.push({ id: STU_1, class_id: CLS_A, full_name: "Adaeze" });
+        if (u.includes(STU_2)) rows.push({ id: STU_2, class_id: CLS_A, full_name: "Tunde" });
+        return new Response(JSON.stringify(rows), { status: 200 });
+      }
+      if (u.includes("/rest/v1/student_report_cards?on_conflict=")) {
+        lastUpsertPayload = JSON.parse(init.body || "[]");
+        return new Response(JSON.stringify(lastUpsertPayload), { status: 200 });
+      }
+      return new Response("[]", { status: 200 });
+    };
+
+    async function callReportCards(tokenKind, body) {
+      let statusCode = 200;
+      let payload = null;
+      const req = {
+        method: "POST",
+        url: "/api/report-cards",
+        headers: {
+          host: "localhost:3000",
+          authorization: `Bearer mock-valid-token-${tokenKind}-12345678901234567890`,
+        },
+        body,
+      };
+      const res = {
+        writeHead(code) { statusCode = code; },
+        end(raw) { payload = raw ? JSON.parse(String(raw)) : null; },
+      };
+      await handleReportCardsRequest(req, res);
+      return { statusCode, json: payload };
+    }
+
+    // Admin saves full batch including principal_comment & next_term_begins
+    const adminSave = await callReportCards("admin", {
+      action: "bulk_save_cards",
+      academic_year: "2026/2027",
+      term: "First Term",
+      class_id: CLS_A,
+      cards: [
+        { student_id: STU_1, teacher_comment: "Outstanding term", principal_comment: "Well done", conduct_rating: "Excellent", next_term_begins: "2027-01-11" },
+        { student_id: STU_2, teacher_comment: "Steady growth", principal_comment: "Keep pushing", conduct_rating: "Very Good" },
+      ],
+    });
+    assert.equal(adminSave.statusCode, 200);
+    assert.equal(adminSave.json.count, 2);
+    assert.equal(lastUpsertPayload[0].principal_comment, "Well done");
+    assert.equal(lastUpsertPayload[0].next_term_begins, "2027-01-11");
+
+    // Teacher can save teacher_comment & conduct_rating, but principal_comment & next_term_begins are stripped
+    const teacherSave = await callReportCards("teacher", {
+      action: "bulk_save_cards",
+      academic_year: "2026/2027",
+      term: "First Term",
+      class_id: CLS_A,
+      cards: [
+        { student_id: STU_1, teacher_comment: "Great focus", principal_comment: "FORGED", conduct_rating: "Excellent", next_term_begins: "2027-01-11" },
+      ],
+    });
+    assert.equal(teacherSave.statusCode, 200);
+    assert.equal(lastUpsertPayload[0].teacher_comment, "Great focus");
+    assert.equal(lastUpsertPayload[0].principal_comment, undefined, "Teachers must not write principal_comment");
+    assert.equal(lastUpsertPayload[0].next_term_begins, undefined, "Teachers must not write next_term_begins");
+
+    // Cross-school student_id in batch must be rejected with 403
+    const crossTenant = await callReportCards("admin", {
+      action: "bulk_save_cards",
+      academic_year: "2026/2027",
+      term: "First Term",
+      class_id: CLS_A,
+      cards: [
+        { student_id: STU_1, teacher_comment: "Ok" },
+        { student_id: STU_OTHER_SCHOOL, teacher_comment: "Cross-tenant attempt" },
+      ],
+    });
+    assert.equal(crossTenant.statusCode, 403);
+
+    // Non-academic staff (bursar) must be blocked with 403
+    const bursarBlocked = await callReportCards("bursar", {
+      action: "bulk_save_cards",
+      academic_year: "2026/2027",
+      term: "First Term",
+      cards: [{ student_id: STU_1, teacher_comment: "Nope" }],
+    });
+    assert.equal(bursarBlocked.statusCode, 403);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  // 4. Verify UI hooks & zero-N+1 wiring in portal.html & src/portal.js
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  assert.ok(portalHtml.includes('id="bulkClassRemarksDetails"'));
+  assert.ok(portalHtml.includes('id="bulkPrintSortOrder"'));
+  assert.ok(portalHtml.includes('id="bulkPrintIncludeCover"'));
+  assert.ok(portalHtml.includes('id="bulkPrintCompactA4"'));
+
+  const portalJs = fs.readFileSync(path.resolve("src/portal.js"), "utf8");
+  assert.ok(portalJs.includes("action:'bulk_save_cards'"));
+  assert.ok(portalJs.includes("renderBulkClassRemarksEditor"));
+  assert.ok(portalJs.includes("computeClassRankings"));
+});
+
+test("83. SchoolFlow Learn DB readiness diagnostics, Staging routing isolation, and schema compatibility without 20261229120000", async () => {
+  const prevEnv = {
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    VERCEL_GIT_COMMIT_REF: process.env.VERCEL_GIT_COMMIT_REF,
+    SCHOOLFLOW_READ_ONLY_PREVIEW: process.env.SCHOOLFLOW_READ_ONLY_PREVIEW,
+    SCHOOLFLOW_PROD_HOSTS: process.env.SCHOOLFLOW_PROD_HOSTS,
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+    STAGING_SUPABASE_URL: process.env.STAGING_SUPABASE_URL,
+    STAGING_SUPABASE_ANON_KEY: process.env.STAGING_SUPABASE_ANON_KEY,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  };
+  const prevFetch = globalThis.fetch;
+
+  const restoreEnv = () => {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
+
+  try {
+    // 1. Leaked Production env vars on a Vercel Preview / Staging branch MUST still resolve to Staging
+    delete process.env.STAGING_SUPABASE_URL;
+    delete process.env.STAGING_SUPABASE_ANON_KEY;
+    delete process.env.SCHOOLFLOW_READ_ONLY_PREVIEW;
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_REF = "feat/schoolflow-learn-staging-clean";
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "https://rkwcfkkckfitcgvstekr.supabase.co";
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC";
+
+    const previewCfg = getSupabaseServerConfig({
+      headers: { host: "mento-schoolflow-git-feat-schoolflow-learn-staging-clean-mento-solutions.vercel.app" },
+    });
+    assert.equal(previewCfg.projectRef, "jzrxzbejnudzkhbjyxai");
+    assert.equal(previewCfg.environment, "staging");
+
+    // 2. Dedicated Staging Vercel project (VERCEL_ENV=production on non-main branch or staging host) MUST resolve to Staging
+    process.env.VERCEL_ENV = "production";
+    process.env.VERCEL_GIT_COMMIT_REF = "feat/schoolflow-learn-staging-clean";
+    const stagingProjectCfg = getSupabaseServerConfig({
+      headers: { host: "mento-schoolflow-staging.vercel.app" },
+    });
+    assert.equal(stagingProjectCfg.projectRef, "jzrxzbejnudzkhbjyxai");
+    assert.equal(stagingProjectCfg.environment, "staging");
+
+    // 3. Canonical Production (main branch + PROD_HOSTS) MUST continue resolving to Production
+    process.env.VERCEL_ENV = "production";
+    process.env.VERCEL_GIT_COMMIT_REF = "main";
+    const canonicalProdCfg = getSupabaseServerConfig({
+      headers: { host: "mento-schoolflow.vercel.app" },
+    });
+    assert.equal(canonicalProdCfg.projectRef, "rkwcfkkckfitcgvstekr");
+    assert.equal(canonicalProdCfg.environment, "production");
+
+    const gitMainProdCfg = getSupabaseServerConfig({
+      headers: { host: "mento-schoolflow-git-main-mento-solutions.vercel.app" },
+    });
+    assert.equal(gitMainProdCfg.projectRef, "rkwcfkkckfitcgvstekr");
+
+    // 4. Intentional read-only Production preview remains supported when explicitly enabled
+    process.env.VERCEL_ENV = "preview";
+    process.env.VERCEL_GIT_COMMIT_REF = "feat/schoolflow-learn-staging-clean";
+    process.env.SCHOOLFLOW_READ_ONLY_PREVIEW = "true";
+    const roPreviewCfg = getSupabaseServerConfig({
+      headers: { host: "mento-schoolflow-git-feat-preview-mento-solutions.vercel.app" },
+    });
+    assert.equal(roPreviewCfg.projectRef, "rkwcfkkckfitcgvstekr");
+    delete process.env.SCHOOLFLOW_READ_ONLY_PREVIEW;
+
+    // 5. getJwtProjectRef extracts ref from both `ref` and `iss` claims, and detects environment mismatch
+    const makeJwt = (payloadObj) =>
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." +
+      Buffer.from(JSON.stringify(payloadObj)).toString("base64url") +
+      ".sig";
+    const prodUserJwt = makeJwt({ sub: "u1", iss: "https://rkwcfkkckfitcgvstekr.supabase.co/auth/v1" });
+    const stagingUserJwt = makeJwt({ sub: "u1", iss: "https://jzrxzbejnudzkhbjyxai.supabase.co/auth/v1" });
+    assert.equal(getJwtProjectRef(prodUserJwt), "rkwcfkkckfitcgvstekr");
+    assert.equal(getJwtProjectRef(stagingUserJwt), "jzrxzbejnudzkhbjyxai");
+
+    await assert.rejects(
+      () =>
+        authenticateSupabaseRequest({
+          headers: {
+            host: "localhost:3000",
+            authorization: `Bearer ${prodUserJwt}`,
+          },
+        }),
+      (err) => err?.statusCode === 409 && err?.code === "SUPABASE_ENVIRONMENT_MISMATCH"
+    );
+
+    // 6. classifyLearnDatabaseError accurately distinguishes every failure category
+    const missingTable = classifyLearnDatabaseError({
+      status: 404,
+      text: JSON.stringify({
+        code: "PGRST205",
+        message: "Could not find the table 'public.school_learn_entitlements' in the schema cache",
+      }),
+      path: "school_learn_entitlements?school_id=eq.123",
+      projectRef: "rkwcfkkckfitcgvstekr",
+      environment: "production",
+    });
+    assert.equal(missingTable.code, "LEARN_SCHEMA_MISSING");
+    assert.equal(missingTable.statusCode, 503);
+    assert.equal(missingTable.diagnostic.category, "missing_table");
+    assert.equal(missingTable.diagnostic.target, "school_learn_entitlements");
+
+    const missingReplaceRpc = classifyLearnDatabaseError({
+      status: 404,
+      text: JSON.stringify({
+        code: "PGRST202",
+        message: "Could not find the function public.schoolflow_reserve_learn_replace_intent in the schema cache",
+      }),
+      path: "rpc/schoolflow_reserve_learn_replace_intent",
+      projectRef: "jzrxzbejnudzkhbjyxai",
+      environment: "staging",
+    });
+    assert.equal(missingReplaceRpc.code, "LEARN_MIGRATION_PENDING");
+    assert.ok(missingReplaceRpc.message.includes("20261229120000"));
+    assert.notEqual(missingReplaceRpc.code, "LEARN_SCHEMA_MISSING");
+
+    const missingCol = classifyLearnDatabaseError({
+      status: 400,
+      text: JSON.stringify({
+        code: "42703",
+        message: "column school_subjects.is_active does not exist",
+      }),
+      path: "school_subjects?select=id,name,code,is_active",
+      projectRef: "jzrxzbejnudzkhbjyxai",
+    });
+    assert.equal(missingCol.code, "LEARN_SCHEMA_MISMATCH");
+    assert.equal(missingCol.diagnostic.category, "missing_column");
+
+    const permDenied = classifyLearnDatabaseError({
+      status: 401,
+      text: JSON.stringify({
+        code: "42501",
+        message: "permission denied for table learn_collections",
+      }),
+      path: "learn_collections?select=*",
+      projectRef: "jzrxzbejnudzkhbjyxai",
+    });
+    assert.equal(permDenied.code, "LEARN_DB_PERMISSION_DENIED");
+    assert.equal(permDenied.statusCode, 403);
+    assert.notEqual(permDenied.code, "LEARN_SCHEMA_MISSING");
+
+    const generic404 = classifyLearnDatabaseError({
+      status: 404,
+      text: "Not Found",
+      path: "schools?id=eq.123",
+      projectRef: "jzrxzbejnudzkhbjyxai",
+    });
+    assert.equal(generic404.code, "LEARN_DB_NOT_FOUND");
+    assert.notEqual(generic404.code, "LEARN_SCHEMA_MISSING");
+
+    const netDown = classifyLearnDatabaseError({
+      status: 0,
+      path: "school_learn_entitlements",
+      networkError: true,
+    });
+    assert.equal(netDown.code, "LEARN_DB_UNREACHABLE");
+    assert.equal(netDown.statusCode, 503);
+
+    // 7. End-to-end handleLearnRequest with REAL buildSupabaseRestStore against mocked Staging PostgREST
+    //    (matching live Staging schema: core 20261224130000 present, school_subjects.active, NO 20261229120000)
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const SCHOOL_ID = "83000000-0000-4000-8000-000000000001";
+    const USER_ID = "83000000-0000-4000-8000-000000000002";
+    const COL_ID = "83000000-0000-4000-8000-000000000003";
+    const RES_ID = "83000000-0000-4000-8000-000000000004";
+    const CLS_ID = "83000000-0000-4000-8000-000000000005";
+    const SUBJ_ID = "83000000-0000-4000-8000-000000000006";
+
+    const stagingFetchCalls = [];
+    let syncedMetadataBag = null;
+
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      stagingFetchCalls.push({ method: init.method || "GET", url: u });
+      assert.ok(u.startsWith("https://jzrxzbejnudzkhbjyxai.supabase.co/"), `Expected Staging URL, got ${u}`);
+
+      if (u.includes("/auth/v1/user") && init.method === "PUT") {
+        const body = JSON.parse(init.body || "{}");
+        syncedMetadataBag = body?.data?.sf_learn_sync_v1 || null;
+        return new Response(JSON.stringify({ id: USER_ID, user_metadata: body?.data || {} }), { status: 200 });
+      }
+      if (u.includes("/rest/v1/school_learn_entitlements")) {
+        return new Response(
+          JSON.stringify([
+            {
+              school_id: SCHOOL_ID,
+              status: "active",
+              storage_quota_bytes: 5368709120,
+              used_storage_bytes: 120000,
+              max_file_size_bytes: 26214400,
+              allow_student_downloads: true,
+              allow_parent_access: true,
+              trusted_teacher_publishing: false,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/v1/schools?")) {
+        return new Response(JSON.stringify([{ id: SCHOOL_ID, name: "Staging Model School" }]), { status: 200 });
+      }
+      if (u.includes("/rest/v1/learn_collections")) {
+        return new Response(
+          JSON.stringify([
+            { id: COL_ID, school_id: SCHOOL_ID, slug: "ebooks", title: "E-books & Textbooks", collection_type: "ebooks", is_active: true, is_coming_soon: false },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/v1/classes?")) {
+        return new Response(
+          JSON.stringify([{ id: CLS_ID, school_id: SCHOOL_ID, name: "JSS 1", teacher_id: USER_ID, education_level: "junior_secondary" }]),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/v1/school_subjects")) {
+        // Reproduce Staging exact behavior: reject is_active, accept active!
+        if (u.includes("is_active")) {
+          return new Response(
+            JSON.stringify({ code: "42703", message: "column school_subjects.is_active does not exist" }),
+            { status: 400 }
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            { id: SUBJ_ID, name: "Mathematics", code: "MTH", active: true },
+            { id: "83000000-0000-4000-8000-000000000099", name: "Archived Subject", code: "ARC", active: false },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/v1/learn_resources")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: RES_ID,
+              school_id: SCHOOL_ID,
+              collection_id: COL_ID,
+              title: "JSS 1 Mathematics Textbook",
+              resource_type: "pdf_book",
+              document_role: "primary",
+              education_level: "junior_secondary",
+              subject_id: SUBJ_ID,
+              subject_name: "Mathematics",
+              audience_scope: "all_students",
+              approval_status: "approved",
+              allow_download: true,
+              visible_to_parents: true,
+              storage_bucket: "schoolflow-learn-files",
+              storage_path: `${SCHOOL_ID}/ebooks/${RES_ID}/maths.pdf`,
+              original_filename: "maths.pdf",
+              file_size_bytes: 120000,
+              uploaded_by: USER_ID,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/v1/learn_resource_classes")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (u.includes("/rest/v1/learn_resource_links")) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (u.includes("/storage/v1/object/sign/schoolflow-learn-files/")) {
+        return new Response(
+          JSON.stringify({ signedURL: "/object/sign/schoolflow-learn-files/signed-token-123" }),
+          { status: 200 }
+        );
+      }
+      if (u.includes("/rest/v1/rpc/schoolflow_reserve_learn_replace_intent")) {
+        return new Response(
+          JSON.stringify({
+            code: "PGRST202",
+            message: "Could not find the function public.schoolflow_reserve_learn_replace_intent in the schema cache",
+          }),
+          { status: 404 }
+        );
+      }
+      return new Response("Unexpected URL: " + u, { status: 404 });
+    };
+
+    const callRealStoreLearn = async ({ method = "GET", url = "/api/learn?view=bootstrap", body = null } = {}) => {
+      let statusCode = 200;
+      let raw = "";
+      const res = {
+        headers: {},
+        setHeader(k, v) { this.headers[k] = v; },
+        writeHead(code) { statusCode = code; },
+        end(d) { raw = String(d || ""); },
+      };
+      await handleLearnRequest(
+        {
+          method,
+          url,
+          headers: {
+            host: "localhost:3000",
+            authorization: `Bearer ${stagingUserJwt}`,
+          },
+          body: body ?? undefined,
+          socket: { remoteAddress: "127.0.0.1" },
+        },
+        res,
+        {
+          authenticate: async () => ({
+            userId: USER_ID,
+            email: "admin@staging.school",
+            role: "admin",
+            portal: "staff",
+            schoolId: SCHOOL_ID,
+            userMetadata: {},
+          }),
+          enforceRateLimit: () => {},
+        }
+      );
+      return { statusCode, json: raw ? JSON.parse(raw) : null };
+    };
+
+    // Bootstrap succeeds on Staging without 20261229120000 and loads active subjects!
+    const boot = await callRealStoreLearn();
+    assert.equal(boot.statusCode, 200, `Bootstrap failed: ${JSON.stringify(boot.json)}`);
+    assert.equal(boot.json.entitled, true);
+    assert.equal(boot.json.collections.length, 1);
+    assert.equal(boot.json.resources.length, 1);
+    assert.equal(boot.json.subjects.length, 1, "Active Staging subject must load using school_subjects.active");
+    assert.equal(boot.json.subjects[0].name, "Mathematics");
+
+    // Reading a PDF (read_url) succeeds without 20261229120000
+    const readResp = await callRealStoreLearn({
+      method: "POST",
+      url: "/api/learn",
+      body: { action: "read_url", resourceId: RES_ID },
+    });
+    assert.equal(readResp.statusCode, 200);
+    assert.ok(readResp.json.signedUrl.includes("jzrxzbejnudzkhbjyxai.supabase.co/storage/v1/"));
+
+    // Cross-device reading progress & bookmark sync succeeds with ZERO PostgREST table dependencies
+    const syncResp = await callRealStoreLearn({
+      method: "POST",
+      url: "/api/learn",
+      body: {
+        action: "sync_reading_state",
+        state: {
+          [RES_ID]: { lastPage: 7, totalPages: 42, saved: true, bookmarks: [3, 7], lastOpenedAt: 1735555555000 },
+        },
+      },
+    });
+    assert.equal(syncResp.statusCode, 200);
+    assert.equal(syncResp.json.syncedCount, 1);
+    assert.ok(syncedMetadataBag?.[SCHOOL_ID]?.r?.[RES_ID], "Reading state must persist via Supabase Auth user_metadata");
+
+    // Calling replace_intent before 20261229120000 returns LEARN_MIGRATION_PENDING (NOT LEARN_SCHEMA_MISSING!)
+    process.env.SUPABASE_SERVICE_ROLE_KEY = makeJwt({ role: "service_role", ref: "jzrxzbejnudzkhbjyxai" });
+    const replaceResp = await callRealStoreLearn({
+      method: "POST",
+      url: "/api/learn",
+      body: {
+        action: "replace_intent",
+        resourceId: RES_ID,
+        filename: "maths-v2.pdf",
+        mimeType: "application/pdf",
+        fileSizeBytes: 50000,
+      },
+    });
+    assert.equal(replaceResp.statusCode, 503);
+    assert.equal(replaceResp.json.code, "LEARN_MIGRATION_PENDING");
+    assert.ok(replaceResp.json.error.includes("20261229120000"));
+    assert.notEqual(replaceResp.json.code, "LEARN_SCHEMA_MISSING");
+  } finally {
+    globalThis.fetch = prevFetch;
+    restoreEnv();
+  }
+});
+
+

@@ -96,6 +96,7 @@ import {
  saveCachedGradingScale,
  validateGradingScale,
 } from "./grading-scales.js";
+import { computeClassRankings } from "./report-card-utils.js";
  import {
  applySchoolBrandLogo,
  compressIdCardWatermarkToDataUrl,
@@ -265,11 +266,18 @@ installMapsQuotaDefense();
 initPhotoShowcases();
 initThemeToggle();
 
-// Use production Supabase on production builds or canonical live hosts; Vercel previews and local dev use staging.
+// Use production Supabase on production builds or canonical live hosts; Vercel previews, staging hosts, and local dev use staging.
 const PROD_HOSTS=new Set(['mento-schoolflow.vercel.app','mento-schoolflow-mento-solutions.vercel.app','mento-schoolflow-git-main-mento-solutions.vercel.app']);
-const isProductionHost=__SCHOOLFLOW_ENV__==='production'||(__SCHOOLFLOW_ENV__!=='preview'&&PROD_HOSTS.has(window.location.hostname));
-const configuredSupabaseUrl=typeof __SCHOOLFLOW_SUPABASE_URL__==='string'?__SCHOOLFLOW_SUPABASE_URL__.trim():'';
-const configuredSupabaseAnonKey=typeof __SCHOOLFLOW_SUPABASE_ANON_KEY__==='string'?__SCHOOLFLOW_SUPABASE_ANON_KEY__.trim():'';
+const currentHostname=String(window.location.hostname||'').toLowerCase();
+const isKnownProdHost=PROD_HOSTS.has(currentHostname);
+const isReadOnlyProdPreview=typeof __SCHOOLFLOW_READ_ONLY_PREVIEW__!=='undefined'&&__SCHOOLFLOW_READ_ONLY_PREVIEW__;
+const isStagingOrLocalHost=!isKnownProdHost&&(currentHostname==='localhost'||currentHostname==='127.0.0.1'||currentHostname.endsWith('.run.app')||currentHostname.includes('staging')||currentHostname.includes('preview')||currentHostname.includes('-git-'));
+const isProductionHost=!isStagingOrLocalHost&&(__SCHOOLFLOW_ENV__==='production'||(__SCHOOLFLOW_ENV__!=='preview'&&isKnownProdHost));
+const rawConfiguredUrl=typeof __SCHOOLFLOW_SUPABASE_URL__==='string'?__SCHOOLFLOW_SUPABASE_URL__.trim():'';
+const rawConfiguredKey=typeof __SCHOOLFLOW_SUPABASE_ANON_KEY__==='string'?__SCHOOLFLOW_SUPABASE_ANON_KEY__.trim():'';
+const blockLeakedProdConfig=!isReadOnlyProdPreview&&(isStagingOrLocalHost||__SCHOOLFLOW_ENV__==='preview')&&rawConfiguredUrl.includes('rkwcfkkckfitcgvstekr.supabase.co');
+const configuredSupabaseUrl=blockLeakedProdConfig?'':rawConfiguredUrl;
+const configuredSupabaseAnonKey=blockLeakedProdConfig?'':rawConfiguredKey;
 const SUPABASE_URL=configuredSupabaseUrl||(isProductionHost?'https://rkwcfkkckfitcgvstekr.supabase.co':'https://jzrxzbejnudzkhbjyxai.supabase.co');
 const SUPABASE_PUBLISHABLE_KEY=configuredSupabaseAnonKey||(isProductionHost?'sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC':'sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o');
 const db=createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,schoolFlowSupabaseClientOptions(SUPABASE_URL));
@@ -5405,7 +5413,136 @@ async function loadReportCardPublishBar(classId,year,term){
     +'</div>')
    :'<span class="muted" style="font-size:12px">Administrators or Head Teachers control final report card publishing.</span>')
   +'</div>';
+ renderBulkClassRemarksEditor();
 }
+const CONDUCT_RATING_OPTIONS=['','Excellent','Very Good','Good','Fair','Needs Improvement'];
+function renderBulkClassRemarksEditor(){
+ const wrap=$('bulkClassRemarksWrap');
+ if(!wrap)return;
+ const classId=$('resultClass')?.value||'';
+ const year=$('resultYear')?.value.trim()||'';
+ const term=$('resultTerm')?.value||'First Term';
+ if(!classId||!year){
+  wrap.innerHTML='<p class="muted">Select a class, academic year, and term above to edit remarks for the entire class.</p>';
+  if($('bulkClassRemarksStatus'))$('bulkClassRemarksStatus').textContent='';
+  return;
+ }
+ const classStudents=getRegisterStudents(classId).slice().sort((a,b)=>String(a.full_name||'').localeCompare(String(b.full_name||'')));
+ if(!classStudents.length){
+  wrap.innerHTML='<p class="muted">No active students found in this class yet.</p>';
+  return;
+ }
+ const isLeadership=['admin','head_teacher'].includes(profile?.role);
+ const scale=normalizeGradingScale(typeof activeGradingScale!=='undefined'?activeGradingScale:DEFAULT_GRADING_SCALE);
+ const rcByStudent=new Map((classReportCardRecords||[]).map(rc=>[rc.student_id,rc]));
+ const affCache=readAffectiveCache();
+ const scoresByStudent=new Map();
+ for(const r of (resultRecords||[])){
+  if(!scoresByStudent.has(r.student_id))scoresByStudent.set(r.student_id,[]);
+  scoresByStudent.get(r.student_id).push(Number(r.percentage||0));
+ }
+ wrap.innerHTML='<div class="sf-bulk-rc-list">'+classStudents.map(st=>{
+  const pcts=scoresByStudent.get(st.id)||[];
+  const avg=pcts.length?(Math.round((pcts.reduce((s,v)=>s+v,0)/pcts.length)*10)/10):null;
+  const grade=avg!==null?gradeForPercentage(avg,scale.bands):'—';
+  const rc=rcByStudent.get(st.id)||{};
+  const aff=affCache[affectiveEntryKey(st.id,year,term)]||{};
+  const teacherVal=rc.teacher_comment||aff.teacher_comment||'';
+  const principalVal=rc.principal_comment||aff.principal_comment||'';
+  const conductVal=rc.conduct_rating||'';
+  const conductOpts=CONDUCT_RATING_OPTIONS.map(opt=>'<option value="'+esc(opt)+'"'+(conductVal===opt?' selected':'')+'>'+(opt?esc(opt):'Conduct…')+'</option>').join('');
+  return '<div class="sf-bulk-rc-card" data-bulk-rc-student="'+esc(st.id)+'" data-bulk-rc-avg="'+(avg!==null?String(avg):'')+'">'
+   +'<div class="sf-bulk-rc-card-head">'
+   +'<div><strong>'+esc(st.full_name)+'</strong>'+(st.student_code?' <small class="muted">· '+esc(st.student_code)+'</small>':'')+'</div>'
+   +'<div class="sf-bulk-rc-score sf-num">'+(avg!==null?('<strong>'+avg.toFixed(1)+'%</strong> · '+esc(grade)+' ('+pcts.length+' subj)'):'<span class="muted">No scores yet</span>')+'</div>'
+   +'</div>'
+   +'<div class="sf-bulk-rc-fields">'
+   +'<label class="sf-bulk-rc-field"><span>Conduct</span><select data-bulk-field="conduct">'+conductOpts+'</select></label>'
+   +'<label class="sf-bulk-rc-field sf-bulk-rc-field--wide"><span>Class Teacher Remark</span><input type="text" maxlength="260" data-bulk-field="teacher" value="'+esc(teacherVal)+'" placeholder="Enter class teacher comment…"></label>'
+   +(isLeadership
+    ?'<label class="sf-bulk-rc-field sf-bulk-rc-field--wide"><span>Principal / Head Teacher Comment</span><input type="text" maxlength="260" data-bulk-field="principal" value="'+esc(principalVal)+'" placeholder="Enter principal comment…"></label>'
+    :'')
+   +'</div>'
+   +'</div>';
+ }).join('')+'</div>';
+ if($('bulkClassRemarksStatus'))$('bulkClassRemarksStatus').textContent=classStudents.length+' students ready for batch editing.';
+}
+$('bulkAutoFillRemarksBtn')?.addEventListener('click',()=>{
+ const wrap=$('bulkClassRemarksWrap');
+ if(!wrap)return;
+ const term=$('resultTerm')?.value||'First Term';
+ const rows=wrap.querySelectorAll('[data-bulk-rc-student]');
+ if(!rows.length){msg('Select a class with students first.','error');return;}
+ let filled=0;
+ rows.forEach(row=>{
+  const avgRaw=row.dataset.bulkRcAvg;
+  const avg=avgRaw!==''?Number(avgRaw):NaN;
+  const suggested=suggestTermRemarksFromAvg(avg,term);
+  const teacherInput=row.querySelector('[data-bulk-field="teacher"]');
+  const principalInput=row.querySelector('[data-bulk-field="principal"]');
+  const conductSel=row.querySelector('[data-bulk-field="conduct"]');
+  if(teacherInput&&!teacherInput.value.trim()){teacherInput.value=suggested.teacher;filled++;}
+  if(principalInput&&!principalInput.value.trim()){principalInput.value=suggested.principal;filled++;}
+  if(conductSel&&!conductSel.value&&Number.isFinite(avg)){
+   conductSel.value=avg>=75?'Excellent':avg>=60?'Very Good':'Good';
+  }
+ });
+ if($('bulkClassRemarksStatus')){
+  $('bulkClassRemarksStatus').textContent=filled>0?('Auto-filled '+filled+' empty remark fields. Review and tap Save all class remarks.'):'All students already have remarks entered.';
+ }
+ msg(filled>0?'Auto-filled empty remarks based on term averages. Review before saving.':'Every student already has remarks filled in.','success');
+});
+$('saveBulkClassRemarksBtn')?.addEventListener('click',async()=>{
+ const btn=$('saveBulkClassRemarksBtn');
+ const wrap=$('bulkClassRemarksWrap');
+ const classId=$('resultClass')?.value||'';
+ const year=$('resultYear')?.value.trim()||'';
+ const term=$('resultTerm')?.value||'First Term';
+ if(!classId||!year||!wrap){msg('Select a class and academic year first.','error');return;}
+ const isLeadership=['admin','head_teacher'].includes(profile?.role);
+ const rows=[...wrap.querySelectorAll('[data-bulk-rc-student]')];
+ if(!rows.length){msg('No students available to save.','error');return;}
+ const cards=rows.map(row=>{
+  const sid=row.dataset.bulkRcStudent;
+  const teacher_comment=(row.querySelector('[data-bulk-field="teacher"]')?.value||'').trim().slice(0,260);
+  const conduct_rating=(row.querySelector('[data-bulk-field="conduct"]')?.value||'').trim().slice(0,60);
+  const entry={student_id:sid,teacher_comment,conduct_rating};
+  if(isLeadership){
+   entry.principal_comment=(row.querySelector('[data-bulk-field="principal"]')?.value||'').trim().slice(0,260);
+  }
+  return entry;
+ });
+ btn.disabled=true;
+ const orig=btn.textContent;
+ btn.textContent='Saving…';
+ try{
+  const json=await academicsApiFetch('/api/report-cards',{
+   method:'POST',
+   body:{action:'bulk_save_cards',class_id:classId,academic_year:year,term,cards}
+  });
+  // Keep local affective cache in sync so single & bulk print immediately show updated comments
+  const cache=readAffectiveCache();
+  for(const c of cards){
+   const key=affectiveEntryKey(c.student_id,year,term);
+   const prev=cache[key]||{punctuality:4,neatness:4,politeness:4,honesty:4,attentiveness:4,handwriting:4,sports:4};
+   cache[key]={
+    ...prev,
+    teacher_comment:c.teacher_comment,
+    ...(isLeadership?{principal_comment:c.principal_comment}:{}),
+    conduct_rating:c.conduct_rating,
+   };
+  }
+  writeAffectiveCache(cache);
+  if(Array.isArray(json?.reportCards))classReportCardRecords=json.reportCards;
+  if($('bulkClassRemarksStatus'))$('bulkClassRemarksStatus').textContent='Saved remarks for '+(json?.count||cards.length)+' students.';
+  msg('Saved report card remarks & conduct for '+(json?.count||cards.length)+' students.','success');
+ }catch(err){
+  msg(err?.message||'Could not save class remarks.','error');
+ }finally{
+  btn.disabled=false;
+  btn.textContent=orig;
+ }
+});
 $('reportCardPublishBar')?.addEventListener('click',async e=>{
  const btn=e.target.closest('[data-rc-bulk-publish]');
  if(!btn)return;
@@ -10125,7 +10262,8 @@ function buildReportCardHtml(ctx,tpl){
  const {student,className,year,term,rows,schoolName,classStats,attendanceSummary,cumulativeSummary,affective}=ctx;
  const sum=rows.reduce((a,r)=>a+Number(r.percentage||0),0);
  const average=rows.length?sum/rows.length:0;
- const overall=average>=70?'A':average>=60?'B':average>=50?'C':average>=45?'D':average>=40?'E':'F';
+ const activeScale=normalizeGradingScale(typeof activeGradingScale!=='undefined'?activeGradingScale:DEFAULT_GRADING_SCALE);
+ const overall=rows.length?gradeForPercentage(average,activeScale.bands):'—';
  const logoHtml=tpl.logoDataUrl?'<img class="sf-rc-logo" src="'+esc(tpl.logoDataUrl)+'" alt="School crest">':'';
  const headerHtml='<div class="sf-rc-header">'+logoHtml+'<div style="flex:1;min-width:0"><h1 class="sf-rc-school">'+esc(schoolName)+'</h1>'+(tpl.motto?'<div class="sf-rc-motto">'+esc(tpl.motto)+'</div>':'')+(tpl.address?'<div class="sf-rc-sub">'+esc(tpl.address)+'</div>':'')+'<div class="sf-rc-title">'+esc(tpl.docTitle||'STUDENT REPORT CARD')+'</div><div class="sf-rc-sub sf-rc-meta">'+esc(year)+' · '+esc(term)+'</div></div></div>';
  const infoHtml='<div class="sf-rc-info-grid">'
@@ -12533,6 +12671,9 @@ $('printAllClassCardsBtn')?.addEventListener('click',async()=>{
   const classId=$('resultClass')?.value||'';
   const year=($('cardYear')?.value||$('resultYear')?.value||'').trim();
   const term=$('cardTerm')?.value||$('resultTerm')?.value||'First Term';
+  const sortOrder=$('bulkPrintSortOrder')?.value||'rank';
+  const includeCover=$('bulkPrintIncludeCover')?.checked!==false;
+  const compactA4=$('bulkPrintCompactA4')?.checked!==false;
   if(!classId||!year)throw new Error('Select a class and academic year first.');
   const clsName=classes.find(c=>c.id===classId)?.name||'Class';
   const {data:allResults,error}=await db.from('student_results').select('student_id,subject,ca_score,ca_max,exam_score,exam_max,total_score,total_max,percentage,grade,remarks').eq('school_id',profile.school_id).eq('class_id',classId).eq('academic_year',year).eq('term',term).order('subject');
@@ -12543,36 +12684,107 @@ $('printAllClassCardsBtn')?.addEventListener('click',async()=>{
    if(!byStudent.has(row.student_id))byStudent.set(row.student_id,[]);
    byStudent.get(row.student_id).push(row);
   }
-  const ranked=[...byStudent.entries()].map(([id,rows])=>{
-   const avg=rows.reduce((sum,r)=>sum+Number(r.percentage||0),0)/(rows.length||1);
-   return {id,avg};
-  }).sort((a,b)=>b.avg-a.avg);
-  const classAverage=ranked.reduce((sum,x)=>sum+x.avg,0)/(ranked.length||1);
-  const rankMap=new Map(ranked.map((x,idx)=>[x.id,idx+1]));
-
-  const attByStudent=new Map();
-  try{
-   const studentIds=[...byStudent.keys()];
-   const {data:attRows}=await db.from('attendance_records').select('student_id,status,attendance_sessions!inner(school_id)').in('student_id',studentIds).eq('attendance_sessions.school_id',profile.school_id);
-   for(const r of (attRows||[])){
-    const bucket=attByStudent.get(r.student_id)||{total:0,present:0,late:0,absent:0};
-    bucket.total++;
-    if(r.status==='present')bucket.present++;
-    else if(r.status==='late')bucket.late++;
-    else if(r.status==='absent')bucket.absent++;
-    attByStudent.set(r.student_id,bucket);
-   }
-  }catch(_e){}
-
-  const tpl=readReportTemplateFromUi();
   const studentById=new Map(students.map(s=>[s.id,s]));
-  const orderedIds=[...byStudent.keys()].sort((a,b)=>String(studentById.get(a)?.full_name||'').localeCompare(String(studentById.get(b)?.full_name||'')));
-  const cumulativeMap=await computeCumulativeSummaryForStudents(orderedIds,year);
-  const affectiveEntries=await Promise.all(orderedIds.map(async sid=>[sid,await getAffectiveRating(sid,year,term)]));
-  const affectiveByStudent=new Map(affectiveEntries);
-  const pagesHtml=orderedIds.map(sid=>{
+  const scale=normalizeGradingScale(typeof activeGradingScale!=='undefined'?activeGradingScale:DEFAULT_GRADING_SCALE);
+  const lowestBand=scale.bands[scale.bands.length-1]?.grade||'F';
+  const studentIds=[...byStudent.keys()];
+  const rankingData=computeClassRankings(studentIds.map(sid=>{
+   const rows=byStudent.get(sid)||[];
+   const avg=rows.length?(rows.reduce((sum,r)=>sum+Number(r.percentage||0),0)/rows.length):0;
+   return {studentId:sid,studentName:studentById.get(sid)?.full_name||'Student',averagePct:avg};
+  }));
+  const classAverage=rankingData.classAverage;
+
+  // Fetch attendance, cumulative summaries, affective ratings, and saved report card remarks in parallel batches (ZERO N+1 queries!)
+  const [attByStudent,cumulativeMap,affectiveByStudent,savedCardsRes]=await Promise.all([
+   (async()=>{
+    const map=new Map();
+    try{
+     const {data:attRows}=await db.from('attendance_records').select('student_id,status,attendance_sessions!inner(school_id)').in('student_id',studentIds).eq('attendance_sessions.school_id',profile.school_id);
+     for(const r of (attRows||[])){
+      const bucket=map.get(r.student_id)||{total:0,present:0,late:0,absent:0};
+      bucket.total++;
+      if(r.status==='present')bucket.present++;
+      else if(r.status==='late')bucket.late++;
+      else if(r.status==='absent')bucket.absent++;
+      map.set(r.student_id,bucket);
+     }
+    }catch(_e){}
+    return map;
+   })(),
+   computeCumulativeSummaryForStudents(studentIds,year),
+   (async()=>{
+    const map=new Map();
+    const cache=readAffectiveCache();
+    for(const sid of studentIds){
+     const cached=cache[affectiveEntryKey(sid,year,term)];
+     if(cached)map.set(sid,cached);
+    }
+    if(affectiveTableAvailable&&profile?.school_id){
+     try{
+      const {data:affRows,error:affErr}=await db.from('student_affective_ratings').select('student_id,punctuality,neatness,politeness,honesty,attentiveness,handwriting,sports,teacher_comment,principal_comment').eq('school_id',profile.school_id).eq('academic_year',year).eq('term',term).in('student_id',studentIds);
+      if(affErr&&(String(affErr.message||'').toLowerCase().includes('does not exist')||String(affErr.code||'')==='42P01'||String(affErr.code||'')==='PGRST205')){
+       affectiveTableAvailable=false;
+      }else if(Array.isArray(affRows)){
+       for(const row of affRows){
+        map.set(row.student_id,row);
+       }
+      }
+     }catch(_e){}
+    }
+    return map;
+   })(),
+   academicsApiFetch('/api/report-cards?academic_year='+encodeURIComponent(year)+'&term='+encodeURIComponent(term)+'&class_id='+encodeURIComponent(classId)).catch(()=>({reportCards:classReportCardRecords||[]})),
+  ]);
+
+  const rcByStudent=new Map((Array.isArray(savedCardsRes?.reportCards)?savedCardsRes.reportCards:[]).map(rc=>[rc.student_id,rc]));
+  const tpl=readReportTemplateFromUi();
+  const orderedRanked=sortOrder==='name'
+   ?[...rankingData.ranked].sort((a,b)=>a.studentName.localeCompare(b.studentName))
+   :rankingData.ranked;
+
+  let coverHtml='';
+  if(includeCover){
+   const passCount=rankingData.ranked.filter(r=>gradeForPercentage(r.averagePct,scale.bands)!==lowestBand).length;
+   const passRate=rankingData.totalStudents?Math.round((passCount/rankingData.totalStudents)*100):0;
+   const coverRows=orderedRanked.map(r=>{
+    const st=studentById.get(r.studentId)||{full_name:r.studentName,student_code:''};
+    const rows=byStudent.get(r.studentId)||[];
+    const grade=gradeForPercentage(r.averagePct,scale.bands);
+    const rc=rcByStudent.get(r.studentId);
+    return '<tr><td><strong>'+esc(formatOrdinal(r.position))+'</strong></td><td>'+esc(st.full_name)+'</td><td>'+esc(st.student_code||'—')+'</td><td style="text-align:right">'+rows.length+'</td><td style="text-align:right"><strong>'+r.averagePct.toFixed(1)+'%</strong></td><td style="text-align:center"><strong>'+esc(grade)+'</strong></td><td>'+esc(rc?.conduct_rating||'—')+'</td></tr>';
+   }).join('');
+   coverHtml='<div class="sf-rc-batch-page"><div class="sf-rc-doc sf-rc-'+esc(tpl.layout)+'" style="--rc-primary:'+esc(tpl.primaryColor)+';--rc-accent:'+esc(tpl.accentColor)+'">'
+    +'<div class="sf-rc-header">'+(tpl.logoDataUrl?'<img class="sf-rc-logo" src="'+esc(tpl.logoDataUrl)+'" alt="School crest">':'')+'<div style="flex:1;min-width:0"><h1 class="sf-rc-school">'+esc(schoolDisplayName)+'</h1><div class="sf-rc-title">CLASS REPORT CARD SUMMARY · '+esc(clsName)+'</div><div class="sf-rc-sub sf-rc-meta">'+esc(year)+' · '+esc(term)+' · '+rankingData.totalStudents+' Students</div></div></div>'
+    +'<div class="sf-rc-kpis">'
+    +'<div class="sf-rc-kpi">Students<strong>'+rankingData.totalStudents+'</strong></div>'
+    +'<div class="sf-rc-kpi">Class Average<strong>'+classAverage.toFixed(1)+'%</strong></div>'
+    +'<div class="sf-rc-kpi">Highest Average<strong>'+rankingData.highestAverage.toFixed(1)+'%</strong></div>'
+    +'<div class="sf-rc-kpi">Pass Rate<strong>'+passRate+'% ('+passCount+'/'+rankingData.totalStudents+')</strong></div>'
+    +'</div>'
+    +'<table class="sf-rc-table"><thead><tr><th>Pos</th><th>Student Name</th><th>ID</th><th style="text-align:right">Subjects</th><th style="text-align:right">Avg %</th><th style="text-align:center">Grade</th><th>Conduct</th></tr></thead><tbody>'+coverRows+'</tbody></table>'
+    +'</div></div>';
+  }
+
+  const pagesHtml=coverHtml+orderedRanked.map(rankedItem=>{
+   const sid=rankedItem.studentId;
    const st=studentById.get(sid)||{id:sid,full_name:'Student',student_code:''};
    const rows=byStudent.get(sid)||[];
+   const aff=affectiveByStudent.get(sid)||null;
+   const rc=rcByStudent.get(sid)||null;
+   const mergedAffective=(aff||rc)?{
+    punctuality:aff?.punctuality||4,
+    neatness:aff?.neatness||4,
+    politeness:aff?.politeness||4,
+    honesty:aff?.honesty||4,
+    attentiveness:aff?.attentiveness||4,
+    handwriting:aff?.handwriting||4,
+    sports:aff?.sports||4,
+    teacher_comment:rc?.teacher_comment||aff?.teacher_comment||'',
+    principal_comment:rc?.principal_comment||aff?.principal_comment||'',
+    conduct_rating:rc?.conduct_rating||'',
+   }:null;
+   const effectiveTpl=rc?.next_term_begins&&!tpl.nextTermDate?{...tpl,nextTermDate:rc.next_term_begins}:tpl;
    const ctx={
     student:st,
     className:clsName,
@@ -12580,16 +12792,20 @@ $('printAllClassCardsBtn')?.addEventListener('click',async()=>{
     term,
     rows,
     schoolName:schoolDisplayName,
-    classStats:{position:rankMap.get(sid)||null,totalStudents:ranked.length,classAverage},
+    classStats:{position:rankedItem.position,totalStudents:rankingData.totalStudents,classAverage},
     attendanceSummary:attByStudent.get(sid)||null,
     cumulativeSummary:cumulativeMap.get(sid)||null,
-    affective:affectiveByStudent.get(sid)||null
+    affective:mergedAffective
    };
-   return '<div class="sf-rc-batch-page">'+buildReportCardHtml(ctx,tpl)+'</div>';
+   return '<div class="sf-rc-batch-page">'+buildReportCardHtml(ctx,effectiveTpl)+'</div>';
   }).join('');
-  const batchCss=getReportCardPrintCss()+'.sf-rc-batch-page{margin-bottom:24px}@media print{.sf-rc-batch-page{margin-bottom:0;page-break-after:always;break-after:page}.sf-rc-batch-page:last-child{page-break-after:auto;break-after:auto}}';
-  printHtmlViaHiddenFrame(clsName+' — '+year+' '+term+' Report Cards ('+orderedIds.length+' students)',pagesHtml,batchCss);
-  msg('Prepared '+orderedIds.length+' branded report cards for '+clsName+'. Choose "Save as PDF" or your printer in the print dialog.','success');
+
+  const compactPrintCss=compactA4
+   ?'@page{size:A4 portrait;margin:9mm}@media print{.sf-rc-doc{padding:14px 16px!important;border-radius:0!important;max-width:none!important}.sf-rc-header{padding-bottom:10px!important;margin-bottom:10px!important}.sf-rc-school{font-size:18px!important}.sf-rc-info-grid{padding:8px 10px!important;margin-bottom:10px!important;font-size:11.5px!important;gap:5px 14px!important}.sf-rc-table{font-size:11px!important;margin-bottom:10px!important}.sf-rc-table th,.sf-rc-table td{padding:4px 7px!important}.sf-rc-kpis{gap:7px!important;margin-bottom:10px!important}.sf-rc-kpi{padding:6px 9px!important;font-size:11px!important}.sf-rc-kpi strong{font-size:15px!important}.sf-rc-box{padding:8px 10px!important;margin-bottom:8px!important;font-size:11px!important}.sf-rc-sigs{margin-top:18px!important}.sf-rc-box,.sf-rc-principal-grid,.sf-rc-sigs,.sf-rc-table tr{break-inside:avoid;page-break-inside:avoid}}'
+   :'@page{size:A4 portrait;margin:12mm}@media print{.sf-rc-box,.sf-rc-principal-grid,.sf-rc-sigs,.sf-rc-table tr{break-inside:avoid;page-break-inside:avoid}}';
+  const batchCss=getReportCardPrintCss()+compactPrintCss+'.sf-rc-batch-page{margin-bottom:24px}@media print{.sf-rc-batch-page{margin-bottom:0;page-break-after:always;break-after:page}.sf-rc-batch-page:last-child{page-break-after:auto;break-after:auto}}';
+  printHtmlViaHiddenFrame(clsName+' — '+year+' '+term+' Report Cards ('+orderedRanked.length+' students)',pagesHtml,batchCss);
+  msg('Prepared '+orderedRanked.length+' branded report cards'+(includeCover?' + class summary cover sheet':'')+' for '+clsName+'. Choose "Save as PDF" or your printer in the print dialog.','success');
  }catch(err){
   msg(err.message||'Could not prepare batch class report cards.','error');
  }finally{

@@ -15,6 +15,7 @@ import {
   buildLearnBreadcrumbs,
   buildLearnReadingStorageKey,
   buildPersonalLibraryData,
+  compactReadingStateForSync,
   computeReadingProgressPercent,
   filterLearnResources,
   formatFileSize,
@@ -23,6 +24,7 @@ import {
   getLearnFirstName,
   getLicenseTypeLabel,
   isSafeSignedReadUrl,
+  mergeReadingStates,
   normalizeReadingEntry,
   recordResourceProgress,
   resolveClassEducationLevel,
@@ -158,6 +160,7 @@ function SchoolFlowLearnApp({
 }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [errorCode, setErrorCode] = useState("");
   const [data, setData] = useState(null);
 
   // Top-level Learn section: home | browse | personal | scripture | practical
@@ -182,8 +185,12 @@ function SchoolFlowLearnApp({
   const [statusFilter, setStatusFilter] = useState("all"); // all | pending_review | my_uploads
   const [selectedResourceId, setSelectedResourceId] = useState("");
 
-  // Per-user device-local reading state (progress, page bookmarks, saved resources)
+  // Per-user reading state (instant device-local cache + cross-device account sync)
   const [readingState, setReadingState] = useState({});
+  const [syncStatus, setSyncStatus] = useState("idle"); // idle | syncing | synced | offline
+  const syncTimerRef = useRef(null);
+  const pendingSyncStateRef = useRef(null);
+  const hydratedSyncScopeRef = useRef("");
 
   // Modals & reader state
   const [readerState, setReaderState] = useState(null); // { resource, signedUrl, canDownload, filename, initialPage }
@@ -291,6 +298,7 @@ function SchoolFlowLearnApp({
         const err = new Error(message);
         err.status = res.status;
         err.code = json?.code || "";
+        err.diagnostic = json?.diagnostic || null;
         throw err;
       }
       return json;
@@ -302,6 +310,7 @@ function SchoolFlowLearnApp({
     async ({ silent = false } = {}) => {
       if (!silent) setLoading(true);
       setError("");
+      setErrorCode("");
       try {
         const payload = await apiCall("GET", "/api/learn?view=bootstrap");
         if (!mountedRef.current) return;
@@ -310,6 +319,7 @@ function SchoolFlowLearnApp({
       } catch (err) {
         if (!mountedRef.current) return;
         setError(err?.message || "Unable to load SchoolFlow Learn.");
+        setErrorCode(err?.code || "");
       } finally {
         if (mountedRef.current && !silent) setLoading(false);
       }
@@ -340,8 +350,107 @@ function SchoolFlowLearnApp({
     }
   }, [readingStorageKey, effectiveSchoolId]);
 
+  const pushReadingStateToCloud = useCallback(
+    async (stateSnapshot) => {
+      if (!stateSnapshot || typeof stateSnapshot !== "object" || !effectiveSchoolId) return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        if (mountedRef.current) setSyncStatus("offline");
+        return;
+      }
+      if (mountedRef.current) setSyncStatus("syncing");
+      try {
+        const compact = compactReadingStateForSync(stateSnapshot, { requireUuidKeys: true });
+        await apiCall("POST", "/api/learn", {
+          action: "sync_reading_state",
+          state: compact,
+        });
+        pendingSyncStateRef.current = null;
+        if (mountedRef.current) setSyncStatus("synced");
+      } catch {
+        if (mountedRef.current) setSyncStatus("offline");
+      }
+    },
+    [apiCall, effectiveSchoolId]
+  );
+
+  const scheduleCloudSync = useCallback(
+    (nextState, { delayMs = 1500 } = {}) => {
+      pendingSyncStateRef.current = nextState;
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+      }
+      syncTimerRef.current = setTimeout(() => {
+        syncTimerRef.current = null;
+        const snapshot = pendingSyncStateRef.current;
+        if (snapshot) {
+          pushReadingStateToCloud(snapshot);
+        }
+      }, delayMs);
+    },
+    [pushReadingStateToCloud]
+  );
+
+  const flushCloudSync = useCallback(() => {
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    const snapshot = pendingSyncStateRef.current;
+    if (snapshot) {
+      pushReadingStateToCloud(snapshot);
+    }
+  }, [pushReadingStateToCloud]);
+
+  useEffect(() => {
+    return () => {
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Merge cloud-synced reading state returned by bootstrap with local cache once per school+user
+  useEffect(() => {
+    if (!data?.entitled || !effectiveSchoolId) return;
+    const scopeKey = `${effectiveSchoolId}:${effectiveUserId || "anon"}`;
+    if (hydratedSyncScopeRef.current === scopeKey) return;
+    hydratedSyncScopeRef.current = scopeKey;
+
+    const remoteState =
+      data.readingState && typeof data.readingState === "object" ? data.readingState : {};
+    let localState = {};
+    try {
+      const raw = window.localStorage.getItem(readingStorageKey);
+      const parsed = raw ? JSON.parse(raw) : {};
+      if (parsed && typeof parsed === "object") localState = parsed;
+    } catch {
+      localState = {};
+    }
+
+    const merged = mergeReadingStates(localState, remoteState);
+    setReadingState(merged);
+    try {
+      window.localStorage.setItem(readingStorageKey, JSON.stringify(merged));
+    } catch {
+      // ignore localStorage quota errors
+    }
+
+    const localCompact = JSON.stringify(
+      compactReadingStateForSync(merged, { requireUuidKeys: true })
+    );
+    const remoteCompact = JSON.stringify(
+      compactReadingStateForSync(remoteState, { requireUuidKeys: true })
+    );
+    if (localCompact !== remoteCompact && Object.keys(merged).length > 0) {
+      scheduleCloudSync(merged, { delayMs: 1400 });
+    } else if (Object.keys(remoteState).length > 0) {
+      setSyncStatus("synced");
+    }
+  }, [data?.entitled, data?.readingState, effectiveSchoolId, effectiveUserId, readingStorageKey, scheduleCloudSync]);
+
   const updateReadingState = useCallback(
-    (updater) => {
+    (updater, { syncDelayMs = 1500 } = {}) => {
       setReadingState((prev) => {
         const next = updater(prev || {});
         try {
@@ -349,10 +458,13 @@ function SchoolFlowLearnApp({
         } catch {
           // ignore localStorage quota errors
         }
+        if (effectiveSchoolId) {
+          scheduleCloudSync(next, { delayMs: syncDelayMs });
+        }
         return next;
       });
     },
-    [readingStorageKey]
+    [readingStorageKey, effectiveSchoolId, scheduleCloudSync]
   );
 
   const role = data?.role || (portalMode === "student" ? "student" : portalMode === "parent" ? "parent" : "teacher");
@@ -752,7 +864,7 @@ function SchoolFlowLearnApp({
 
   const handleToggleSaveResource = (resourceId) => {
     const wasSaved = Boolean(normalizeReadingEntry(readingState[resourceId]).saved);
-    updateReadingState((prev) => toggleResourceSaved(prev, resourceId));
+    updateReadingState((prev) => toggleResourceSaved(prev, resourceId), { syncDelayMs: 700 });
     notify(
       wasSaved ? "Removed from Personal Library." : "Saved to Personal Library.",
       "info"
@@ -763,7 +875,7 @@ function SchoolFlowLearnApp({
     const hadBookmark = normalizeReadingEntry(readingState[resourceId]).bookmarkedPages.includes(
       page
     );
-    updateReadingState((prev) => toggleResourceBookmark(prev, resourceId, page));
+    updateReadingState((prev) => toggleResourceBookmark(prev, resourceId, page), { syncDelayMs: 700 });
     notify(
       hadBookmark ? `Removed bookmark on page ${page}.` : `Bookmarked page ${page}.`,
       "info"
@@ -774,8 +886,9 @@ function SchoolFlowLearnApp({
     (page, totalPages) => {
       const resId = readerState?.resource?.id;
       if (!resId) return;
-      updateReadingState((prev) =>
-        recordResourceProgress(prev, resId, { page, totalPages })
+      updateReadingState(
+        (prev) => recordResourceProgress(prev, resId, { page, totalPages }),
+        { syncDelayMs: 2500 }
       );
     },
     [readerState?.resource?.id, updateReadingState]
@@ -1284,13 +1397,23 @@ function SchoolFlowLearnApp({
 
   // Error State
   if (error && !data) {
+    const errorTitle =
+      errorCode === "SUPABASE_ENVIRONMENT_MISMATCH"
+        ? "Environment Configuration Mismatch"
+        : errorCode === "LEARN_DB_PERMISSION_DENIED" || errorCode === "LEARN_ROLE_FORBIDDEN"
+          ? "SchoolFlow Learn Access Denied"
+          : errorCode === "LEARN_DB_UNREACHABLE"
+            ? "SchoolFlow Learn Is Temporarily Unavailable"
+            : errorCode === "LEARN_MIGRATION_PENDING" || errorCode === "LEARN_SCHEMA_MISMATCH"
+              ? "SchoolFlow Learn Update Pending"
+              : "Could not open SchoolFlow Learn";
     return (
       <div className="sf-learn-shell">
         <div className="sf-learn-empty-card">
           <div className="sf-learn-empty-icon" aria-hidden="true">
             <CategoryIcon categoryKey="books" />
           </div>
-          <h3>Could not open SchoolFlow Learn</h3>
+          <h3>{errorTitle}</h3>
           <p className="muted">{error}</p>
           <button type="button" className="sf-learn-btn-primary" onClick={() => loadLibrary()}>
             Try Again
@@ -2177,8 +2300,14 @@ function SchoolFlowLearnApp({
               <span className="sf-learn-kicker">Your Reading Shelf</span>
               <h2 className="sf-learn-section-title">Personal Library</h2>
               <p className="sf-learn-section-desc">
-                Saved resources, bookmarked pages, and recently opened study materials saved on this
-                device.
+                Saved resources, bookmarked pages, and reading progress synced across your devices.
+                {syncStatus === "syncing" ? (
+                  <span className="sf-learn-sync-note"> · Syncing…</span>
+                ) : syncStatus === "synced" ? (
+                  <span className="sf-learn-sync-note is-synced"> · Synced</span>
+                ) : syncStatus === "offline" ? (
+                  <span className="sf-learn-sync-note is-offline"> · Saved on this device</span>
+                ) : null}
               </p>
             </div>
             <div className="sf-learn-segmented" role="tablist" aria-label="Personal Library sections">
@@ -3946,11 +4075,15 @@ function SchoolFlowLearnApp({
           }
           isSaved={Boolean(normalizeReadingEntry(readingState[readerState.resource?.id]).saved)}
           canDownload={readerState.canDownload}
+          syncStatus={syncStatus}
           onToggleBookmark={(page) => handleToggleBookmarkPage(readerState.resource?.id, page)}
           onToggleSave={() => handleToggleSaveResource(readerState.resource?.id)}
           onProgressChange={handleReaderProgressChange}
           onDownload={() => downloadResourcePdf(readerState.resource)}
-          onClose={() => setReaderState(null)}
+          onClose={() => {
+            flushCloudSync();
+            setReaderState(null);
+          }}
           onRefreshUrl={() =>
             openResourceInReader(
               readerState.resource,

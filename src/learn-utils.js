@@ -659,3 +659,229 @@ export function buildPersonalLibraryData(resources = [], stateMap = {}) {
   return { savedItems, bookmarkedPages, recentItems };
 }
 
+export const LEARN_SYNC_METADATA_KEY = "sf_learn_sync_v1";
+export const LEARN_SYNC_MAX_BYTES = 1800;
+export const LEARN_SYNC_MAX_ITEMS = 24;
+export const LEARN_SYNC_MAX_BOOKMARKS = 12;
+
+const LEARN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isoToEpochSec(iso) {
+  if (!iso || typeof iso !== "string") return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+}
+
+function epochSecToIso(sec) {
+  const n = Math.floor(Number(sec) || 0);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  try {
+    return new Date(n * 1000).toISOString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compacts per-user reading progress, bookmarks, and saved items into a tiny,
+ * JWT-safe JSON payload strictly bounded by maxBytes (default 1,800 bytes).
+ */
+export function compactReadingStateForSync(
+  stateMap = {},
+  {
+    maxItems = LEARN_SYNC_MAX_ITEMS,
+    maxBookmarks = LEARN_SYNC_MAX_BOOKMARKS,
+    maxBytes = LEARN_SYNC_MAX_BYTES,
+    requireUuidKeys = false,
+  } = {}
+) {
+  const safeLimitItems = Math.max(1, Math.min(40, Math.floor(Number(maxItems) || LEARN_SYNC_MAX_ITEMS)));
+  const safeLimitBookmarks = Math.max(1, Math.min(24, Math.floor(Number(maxBookmarks) || LEARN_SYNC_MAX_BOOKMARKS)));
+  const safeMaxBytes = Math.max(256, Math.min(LEARN_SYNC_MAX_BYTES, Math.floor(Number(maxBytes) || LEARN_SYNC_MAX_BYTES)));
+
+  const candidates = [];
+  for (const [resourceId, rawEntry] of Object.entries(stateMap || {})) {
+    const id = String(resourceId || "").trim();
+    if (!id || id.length > 64) continue;
+    if (requireUuidKeys && !LEARN_UUID_RE.test(id)) continue;
+
+    const entry = normalizeReadingEntry(rawEntry);
+    const hasProgress = entry.lastPage >= 1 && Boolean(entry.lastOpenedAt);
+    const hasBookmarks = entry.bookmarkedPages.length > 0;
+    const hasSaved = Boolean(entry.saved);
+    if (!hasProgress && !hasBookmarks && !hasSaved) continue;
+
+    const openedSec = isoToEpochSec(entry.lastOpenedAt);
+    const savedSec = isoToEpochSec(entry.savedAt);
+    const sortSec = Math.max(openedSec, savedSec);
+
+    const compactItem = {};
+    if (entry.lastPage >= 1) compactItem.p = entry.lastPage;
+    if (entry.totalPages >= 1) compactItem.t = entry.totalPages;
+    if (hasBookmarks) {
+      compactItem.b = entry.bookmarkedPages.slice(0, safeLimitBookmarks);
+    }
+    if (hasSaved) compactItem.s = 1;
+    if (openedSec > 0) compactItem.o = openedSec;
+    if (hasSaved && savedSec > 0 && savedSec !== openedSec) compactItem.a = savedSec;
+
+    candidates.push({
+      id,
+      sortSec,
+      priority: (hasSaved || hasBookmarks ? 1 : 0),
+      item: compactItem,
+    });
+  }
+
+  // Keep most recently interacted resources first, favoring saved/bookmarked items on equal timestamp
+  candidates.sort((a, b) => {
+    if (b.sortSec !== a.sortSec) return b.sortSec - a.sortSec;
+    return b.priority - a.priority;
+  });
+
+  const packed = { v: 1, r: {} };
+  let count = 0;
+  for (const cand of candidates) {
+    if (count >= safeLimitItems) break;
+    packed.r[cand.id] = cand.item;
+    const serialized = JSON.stringify(packed);
+    if (serialized.length > safeMaxBytes) {
+      delete packed.r[cand.id];
+      // Try trimming bookmarks on this candidate before skipping
+      if (Array.isArray(cand.item.b) && cand.item.b.length > 3) {
+        const trimmed = { ...cand.item, b: cand.item.b.slice(0, 3) };
+        packed.r[cand.id] = trimmed;
+        if (JSON.stringify(packed).length > safeMaxBytes) {
+          delete packed.r[cand.id];
+        } else {
+          count += 1;
+        }
+      }
+      continue;
+    }
+    count += 1;
+  }
+
+  return packed;
+}
+
+/**
+ * Expands a compact synced reading payload back into standard normalized reading state.
+ */
+export function expandSyncedReadingState(compactPayload) {
+  if (!compactPayload || typeof compactPayload !== "object") return {};
+  const rawRecords =
+    compactPayload.r && typeof compactPayload.r === "object"
+      ? compactPayload.r
+      : compactPayload;
+
+  const expanded = {};
+  for (const [resourceId, raw] of Object.entries(rawRecords)) {
+    const id = String(resourceId || "").trim();
+    if (!id || id.length > 64 || !raw || typeof raw !== "object") continue;
+
+    // Support both compact keys (p, t, b, s, o, a) and full normalized entries
+    const isCompact =
+      "p" in raw || "t" in raw || "b" in raw || "s" in raw || "o" in raw || "a" in raw;
+    if (isCompact) {
+      const openedIso = epochSecToIso(raw.o);
+      const saved = Boolean(raw.s);
+      const savedIso = saved ? epochSecToIso(raw.a || raw.o) : null;
+      expanded[id] = normalizeReadingEntry({
+        lastPage: Number(raw.p) || 0,
+        totalPages: Number(raw.t) || 0,
+        lastOpenedAt: openedIso,
+        bookmarkedPages: Array.isArray(raw.b) ? raw.b : [],
+        saved,
+        savedAt: savedIso,
+      });
+    } else {
+      expanded[id] = normalizeReadingEntry(raw);
+    }
+  }
+  return expanded;
+}
+
+/**
+ * Deterministically merges local device reading state with cloud-synced reading state
+ * without dropping reading progress, bookmarks, or saved books from either device.
+ */
+export function mergeReadingStates(localMap = {}, remoteMap = {}) {
+  const local = localMap && typeof localMap === "object" ? localMap : {};
+  const remote = remoteMap && typeof remoteMap === "object" ? remoteMap : {};
+  const allIds = new Set([...Object.keys(local), ...Object.keys(remote)]);
+  const merged = {};
+
+  for (const id of allIds) {
+    const hasLocal = Object.prototype.hasOwnProperty.call(local, id);
+    const hasRemote = Object.prototype.hasOwnProperty.call(remote, id);
+    if (hasLocal && !hasRemote) {
+      merged[id] = normalizeReadingEntry(local[id]);
+      continue;
+    }
+    if (!hasLocal && hasRemote) {
+      merged[id] = normalizeReadingEntry(remote[id]);
+      continue;
+    }
+
+    const l = normalizeReadingEntry(local[id]);
+    const r = normalizeReadingEntry(remote[id]);
+    const lOpen = isoToEpochSec(l.lastOpenedAt);
+    const rOpen = isoToEpochSec(r.lastOpenedAt);
+    const totalPages = Math.max(l.totalPages, r.totalPages);
+
+    let lastPage = Math.max(l.lastPage, r.lastPage);
+    let lastOpenedAt = l.lastOpenedAt || r.lastOpenedAt;
+    if (rOpen > lOpen) {
+      lastPage = r.lastPage || l.lastPage;
+      lastOpenedAt = r.lastOpenedAt;
+    } else if (lOpen > rOpen) {
+      lastPage = l.lastPage || r.lastPage;
+      lastOpenedAt = l.lastOpenedAt;
+    }
+    if (totalPages > 0 && lastPage > totalPages) {
+      lastPage = totalPages;
+    }
+
+    const bookmarkedPages = [...new Set([...l.bookmarkedPages, ...r.bookmarkedPages])]
+      .sort((a, b) => a - b)
+      .slice(0, 60);
+
+    const saved = Boolean(l.saved || r.saved);
+    const lSavedSec = isoToEpochSec(l.savedAt);
+    const rSavedSec = isoToEpochSec(r.savedAt);
+    const savedAt = saved
+      ? rSavedSec > lSavedSec
+        ? r.savedAt
+        : l.savedAt || r.savedAt
+      : null;
+
+    merged[id] = {
+      lastPage,
+      totalPages,
+      lastOpenedAt,
+      bookmarkedPages,
+      saved,
+      savedAt,
+    };
+  }
+
+  return merged;
+}
+
+/**
+ * Detects budget / low-data mobile environments so the PDF reader automatically
+ * defaults to Data Saver (lower canvas RAM & bandwidth) on constrained Android phones.
+ */
+export function detectLowDataEnvironment(nav = typeof navigator !== "undefined" ? navigator : null) {
+  if (!nav || typeof nav !== "object") return false;
+  const conn = nav.connection || nav.mozConnection || nav.webkitConnection;
+  if (conn?.saveData === true) return true;
+  const eff = String(conn?.effectiveType || "").toLowerCase();
+  if (eff === "slow-2g" || eff === "2g") return true;
+  const mem = Number(nav.deviceMemory);
+  if (Number.isFinite(mem) && mem > 0 && mem <= 2) return true;
+  return false;
+}
+
+

@@ -1,9 +1,22 @@
 import React, { useEffect, useRef, useState, useCallback } from "react";
 import * as pdfjsLib from "pdfjs-dist";
-import { computeReadingProgressPercent } from "./learn-utils.js";
+import { computeReadingProgressPercent, detectLowDataEnvironment } from "./learn-utils.js";
 
 // Self-hosted worker copied into dist/assets/pdf.worker.min.mjs by build.mjs
 pdfjsLib.GlobalWorkerOptions.workerSrc = "/assets/pdf.worker.min.mjs";
+
+const DATA_SAVER_STORAGE_KEY = "sf_learn_data_saver_v1";
+
+function readInitialDataSaver() {
+  try {
+    const saved = window.localStorage.getItem(DATA_SAVER_STORAGE_KEY);
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+  } catch {
+    // ignore storage errors
+  }
+  return detectLowDataEnvironment(typeof navigator !== "undefined" ? navigator : null);
+}
 
 export function LearnPdfReader({
   title,
@@ -14,6 +27,7 @@ export function LearnPdfReader({
   bookmarkedPages = [],
   isSaved = false,
   canDownload = false,
+  syncStatus = "idle",
   onToggleBookmark,
   onToggleSave,
   onProgressChange,
@@ -46,6 +60,20 @@ export function LearnPdfReader({
   const [downloading, setDownloading] = useState(false);
   const [showBookmarksPanel, setShowBookmarksPanel] = useState(false);
   const [linkExpired, setLinkExpired] = useState(false);
+  const [dataSaver, setDataSaver] = useState(readInitialDataSaver);
+  const touchStartRef = useRef(null);
+
+  const toggleDataSaver = useCallback(() => {
+    setDataSaver((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(DATA_SAVER_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const normalizedBookmarks = Array.isArray(bookmarkedPages) ? bookmarkedPages : [];
   const isCurrentPageBookmarked = normalizedBookmarks.includes(pageNumber);
@@ -179,8 +207,9 @@ export function LearnPdfReader({
       const effectiveScale = Math.max(0.5, Math.min(3.0, fitScale * zoom));
       const viewport = page.getViewport({ scale: effectiveScale });
 
-      // Cap DPR at 2 to keep canvas memory safe on budget Android phones
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // Cap DPR lower in Data Saver mode (1.25x vs 2x) to slash canvas RAM on budget Android phones
+      const maxDpr = dataSaver ? 1.25 : 2;
+      const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
       const context = canvas.getContext("2d", { alpha: false });
       canvas.width = Math.floor(viewport.width * dpr);
       canvas.height = Math.floor(viewport.height * dpr);
@@ -206,7 +235,7 @@ export function LearnPdfReader({
       if (err?.name === "RenderingCancelledException") return;
       setRenderingPage(false);
     }
-  }, [pageNumber, zoom, loadingDoc]);
+  }, [pageNumber, zoom, loadingDoc, dataSaver]);
 
   useEffect(() => {
     renderCurrentPage();
@@ -286,6 +315,34 @@ export function LearnPdfReader({
       await onDownload();
     } finally {
       setDownloading(false);
+    }
+  };
+
+  // One-handed horizontal touch swipe for fast page turning on mobile phones (disabled while zoomed in)
+  const handleStageTouchStart = (e) => {
+    if (zoom > 1.05 || loadingDoc || !numPages || e.touches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+  };
+
+  const handleStageTouchEnd = (e) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || zoom > 1.05 || loadingDoc || !numPages || !e.changedTouches.length) return;
+    const elapsed = Date.now() - start.time;
+    if (elapsed > 650) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= 56 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (dx < 0 && pageNumber < numPages) {
+        goToPage(pageNumber + 1);
+      } else if (dx > 0 && pageNumber > 1) {
+        goToPage(pageNumber - 1);
+      }
     }
   };
 
@@ -473,7 +530,12 @@ export function LearnPdfReader({
       ) : null}
 
       <div className="sf-learn-reader-body">
-        <div ref={stageRef} className="sf-learn-reader-stage">
+        <div
+          ref={stageRef}
+          className={`sf-learn-reader-stage ${zoom <= 1.05 ? "is-swipeable" : ""}`}
+          onTouchStart={handleStageTouchStart}
+          onTouchEnd={handleStageTouchEnd}
+        >
           {loadingDoc ? (
             <div className="sf-learn-reader-state">
               <div className="sf-learn-spinner" aria-hidden="true" />
@@ -552,7 +614,13 @@ export function LearnPdfReader({
               </p>
             )}
             <p className="sf-learn-reader-bookmarks-note">
-              Bookmarks and reading progress are saved on this device.
+              {syncStatus === "syncing"
+                ? "Syncing bookmarks and reading progress to your account…"
+                : syncStatus === "synced"
+                  ? "Bookmarks and reading progress sync automatically across your devices."
+                  : syncStatus === "offline"
+                    ? "Saved on this device — will sync automatically when back online."
+                    : "Bookmarks and reading progress are saved to your account and device."}
             </p>
           </aside>
         ) : null}
@@ -603,6 +671,34 @@ export function LearnPdfReader({
         </div>
 
         <div className="sf-learn-reader-zoom-group">
+          <button
+            type="button"
+            className={`sf-learn-reader-btn sf-learn-reader-datasaver ${dataSaver ? "is-active" : ""}`}
+            onClick={toggleDataSaver}
+            disabled={loadingDoc}
+            aria-pressed={dataSaver}
+            aria-label={dataSaver ? "Disable Data Saver low-memory mode" : "Enable Data Saver low-memory mode"}
+            title={
+              dataSaver
+                ? "Data Saver ON — uses less phone memory and mobile data"
+                : "Turn on Data Saver for faster rendering on budget Android phones"
+            }
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+            </svg>
+            <span className="sf-learn-reader-btn-label">{dataSaver ? "Lite ON" : "Lite"}</span>
+          </button>
           <button
             type="button"
             className="sf-learn-reader-btn"

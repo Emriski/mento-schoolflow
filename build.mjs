@@ -4,9 +4,36 @@ import path from "node:path";
 
 await rm("dist", { recursive: true, force: true });
 await mkdir("dist/assets", { recursive: true });
-const buildEnvironment = JSON.stringify(process.env.VERCEL_ENV || "development");
+const rawVercelEnv = String(process.env.VERCEL_ENV || "development").trim().toLowerCase();
+const rawGitRef = String(process.env.VERCEL_GIT_COMMIT_REF || "").trim().toLowerCase();
 const buildReadOnlyPreview = process.env.SCHOOLFLOW_READ_ONLY_PREVIEW === "true";
+const rawVercelHost = String(
+  process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || ""
+)
+  .trim()
+  .toLowerCase();
+const PROD_BUILD_HOSTS = new Set([
+  "mento-schoolflow.vercel.app",
+  "mento-schoolflow-mento-solutions.vercel.app",
+  "mento-schoolflow-git-main-mento-solutions.vercel.app",
+]);
+const isNonMainGitBranch = Boolean(rawGitRef) && rawGitRef !== "main" && rawGitRef !== "master";
+const isStagingBuildHost =
+  Boolean(rawVercelHost) &&
+  !PROD_BUILD_HOSTS.has(rawVercelHost) &&
+  (rawVercelHost.includes("staging") || rawVercelHost.includes("-git-"));
+const isNonProdBuild =
+  !buildReadOnlyPreview &&
+  (rawVercelEnv !== "production" || isNonMainGitBranch || isStagingBuildHost);
+const effectiveBuildEnv = isNonProdBuild
+  ? rawVercelEnv === "development"
+    ? "development"
+    : "preview"
+  : rawVercelEnv || "production";
+const buildEnvironment = JSON.stringify(effectiveBuildEnv);
+
 const rawSupabaseUrl = (
+  (isNonProdBuild ? process.env.STAGING_SUPABASE_URL || "" : "") ||
   process.env.NEXT_PUBLIC_SUPABASE_URL ||
   process.env.VITE_SUPABASE_URL ||
   process.env.SUPABASE_URL ||
@@ -16,6 +43,9 @@ const rawSupabaseUrl = (
   .replace(/\/+$/, "");
 
 const rawSupabaseAnonKey = (
+  (isNonProdBuild
+    ? process.env.STAGING_SUPABASE_ANON_KEY || process.env.STAGING_SUPABASE_PUBLISHABLE_KEY || ""
+    : "") ||
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
   process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
   process.env.VITE_SUPABASE_ANON_KEY ||
@@ -41,10 +71,18 @@ function isValidPublicSupabaseKey(value) {
   return value.startsWith("sb_publishable_") || value.startsWith("eyJ");
 }
 
-function doesBuildKeyMatchUrl(url, key) {
+function getBuildSupabaseRef(url) {
   try {
     const host = new URL(url).hostname.toLowerCase();
-    const urlRef = host.endsWith(".supabase.co") ? host.split(".")[0] : "";
+    return host.endsWith(".supabase.co") ? host.split(".")[0] : "";
+  } catch {
+    return "";
+  }
+}
+
+function doesBuildKeyMatchUrl(url, key) {
+  try {
+    const urlRef = getBuildSupabaseRef(url);
     if (!urlRef) return true;
     if (key.startsWith("eyJ")) {
       const parts = key.split(".");
@@ -68,7 +106,10 @@ function doesBuildKeyMatchUrl(url, key) {
   }
 }
 
+const isLeakedProdPairOnNonProd =
+  isNonProdBuild && getBuildSupabaseRef(rawSupabaseUrl) === "rkwcfkkckfitcgvstekr";
 const hasValidPair =
+  !isLeakedProdPairOnNonProd &&
   isValidSupabaseUrl(rawSupabaseUrl) &&
   isValidPublicSupabaseKey(rawSupabaseAnonKey) &&
   doesBuildKeyMatchUrl(rawSupabaseUrl, rawSupabaseAnonKey);

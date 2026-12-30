@@ -59,7 +59,13 @@ export function getJwtProjectRef(token) {
     const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
     const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
     const decoded = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
-    return typeof decoded?.ref === "string" ? decoded.ref.trim().toLowerCase() : "";
+    if (typeof decoded?.ref === "string" && decoded.ref.trim()) {
+      return decoded.ref.trim().toLowerCase();
+    }
+    if (typeof decoded?.iss === "string" && decoded.iss.trim()) {
+      return getSupabaseProjectRefFromUrl(decoded.iss);
+    }
+    return "";
   } catch {
     return "";
   }
@@ -91,33 +97,21 @@ export function getMatchingServiceRoleKey(url) {
   return raw;
 }
 
+const PROD_PROJECT_REF = getSupabaseProjectRefFromUrl(DEFAULT_PROD_SUPABASE_URL);
+
+function isStagingOrPreviewHostname(rawHost, isKnownProdHost) {
+  if (!rawHost || isKnownProdHost) return false;
+  return (
+    rawHost === "localhost" ||
+    rawHost === "127.0.0.1" ||
+    rawHost.endsWith(".run.app") ||
+    rawHost.includes("-git-") ||
+    rawHost.includes("staging") ||
+    rawHost.includes("preview")
+  );
+}
+
 export function getSupabaseServerConfig(req) {
-  const envUrl = String(
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-      process.env.VITE_SUPABASE_URL ||
-      process.env.SUPABASE_URL ||
-      ""
-  )
-    .trim()
-    .replace(/\/+$/, "");
-  const envKey = String(
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-      process.env.VITE_SUPABASE_ANON_KEY ||
-      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-      process.env.SUPABASE_ANON_KEY ||
-      process.env.SUPABASE_PUBLISHABLE_KEY ||
-      ""
-  ).trim();
-
-  if (
-    isValidSupabaseUrl(envUrl) &&
-    isValidPublicSupabaseKey(envKey) &&
-    doesSupabaseKeyMatchUrl(envKey, envUrl)
-  ) {
-    return { url: envUrl, anonKey: envKey };
-  }
-
   const rawHost = String(
     req?.headers?.["x-forwarded-host"] || req?.headers?.host || ""
   )
@@ -131,13 +125,72 @@ export function getSupabaseServerConfig(req) {
     .map((h) => h.trim().toLowerCase())
     .filter(Boolean);
 
+  const vercelEnv = String(process.env.VERCEL_ENV || "").trim().toLowerCase();
+  const gitRef = String(process.env.VERCEL_GIT_COMMIT_REF || "").trim().toLowerCase();
+  const readOnlyPreview =
+    String(process.env.SCHOOLFLOW_READ_ONLY_PREVIEW || "").trim().toLowerCase() === "true";
+
+  const isKnownProdHost = PROD_HOSTS.has(rawHost) || extraProdHosts.includes(rawHost);
+  const isNonMainGitBranch = Boolean(gitRef) && gitRef !== "main" && gitRef !== "master";
+  const isPreviewOrStagingHost = isStagingOrPreviewHostname(rawHost, isKnownProdHost);
+
+  const isNonProdDeployment =
+    !readOnlyPreview &&
+    (vercelEnv === "preview" ||
+      vercelEnv === "development" ||
+      isNonMainGitBranch ||
+      isPreviewOrStagingHost);
+
   const isProd =
-    String(process.env.VERCEL_ENV || "").trim().toLowerCase() === "production" ||
-    PROD_HOSTS.has(rawHost) ||
-    extraProdHosts.includes(rawHost);
+    !isNonProdDeployment &&
+    (isKnownProdHost || (vercelEnv === "production" && !isNonMainGitBranch));
+
+  const envUrl = String(
+    (isNonProdDeployment ? process.env.STAGING_SUPABASE_URL || "" : "") ||
+      process.env.NEXT_PUBLIC_SUPABASE_URL ||
+      process.env.VITE_SUPABASE_URL ||
+      process.env.SUPABASE_URL ||
+      ""
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const envKey = String(
+    (isNonProdDeployment
+      ? process.env.STAGING_SUPABASE_ANON_KEY || process.env.STAGING_SUPABASE_PUBLISHABLE_KEY || ""
+      : "") ||
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
+      ""
+  ).trim();
+
+  if (
+    isValidSupabaseUrl(envUrl) &&
+    isValidPublicSupabaseKey(envKey) &&
+    doesSupabaseKeyMatchUrl(envKey, envUrl)
+  ) {
+    const envProjectRef = getSupabaseProjectRefFromUrl(envUrl);
+    // Guard: never let Production Supabase env vars leak into a Staging/Preview deployment
+    // unless read-only Production preview mode is explicitly enabled.
+    if (!(isNonProdDeployment && envProjectRef === PROD_PROJECT_REF)) {
+      return {
+        url: envUrl,
+        anonKey: envKey,
+        projectRef: envProjectRef,
+        environment: envProjectRef === PROD_PROJECT_REF ? "production" : "staging",
+      };
+    }
+  }
+
+  const resolvedUrl = isProd ? DEFAULT_PROD_SUPABASE_URL : DEFAULT_STAGING_SUPABASE_URL;
   return {
-    url: isProd ? DEFAULT_PROD_SUPABASE_URL : DEFAULT_STAGING_SUPABASE_URL,
+    url: resolvedUrl,
     anonKey: isProd ? DEFAULT_PROD_SUPABASE_KEY : DEFAULT_STAGING_SUPABASE_KEY,
+    projectRef: getSupabaseProjectRefFromUrl(resolvedUrl),
+    environment: isProd ? "production" : "staging",
   };
 }
 
@@ -147,9 +200,10 @@ export function extractBearerToken(req) {
   return header.slice(7).trim();
 }
 
-function httpError(statusCode, message) {
+function httpError(statusCode, message, code = "") {
   const err = new Error(message);
   err.statusCode = statusCode;
+  if (code) err.code = code;
   return err;
 }
 
@@ -159,7 +213,15 @@ export async function authenticateSupabaseRequest(req) {
     throw httpError(401, "Sign in is required to use this service.");
   }
 
-  const { url, anonKey } = getSupabaseServerConfig(req);
+  const { url, anonKey, projectRef: serverProjectRef } = getSupabaseServerConfig(req);
+  const tokenProjectRef = getJwtProjectRef(token);
+  if (tokenProjectRef && serverProjectRef && tokenProjectRef !== serverProjectRef) {
+    throw httpError(
+      409,
+      `Environment mismatch: your sign-in session belongs to Supabase project ${tokenProjectRef}, while this server is configured for ${serverProjectRef}. Please sign out and sign in again on the Staging environment.`,
+      "SUPABASE_ENVIRONMENT_MISMATCH"
+    );
+  }
   const authHeaders = {
     apikey: anonKey,
     Authorization: `Bearer ${token}`,
@@ -285,6 +347,7 @@ export async function authenticateSupabaseRequest(req) {
       classId: studentRecord?.class_id || null,
       studentCode: studentRecord?.student_code || "",
       fullName: studentRecord?.full_name || user.user_metadata?.full_name || "",
+      userMetadata: user.user_metadata && typeof user.user_metadata === "object" ? user.user_metadata : {},
       memberships,
     };
   }
@@ -379,6 +442,7 @@ export async function authenticateSupabaseRequest(req) {
         role: activeRole,
         schoolId: activeSchoolId,
         fullName: profile?.full_name || user.user_metadata?.full_name || "",
+        userMetadata: user.user_metadata && typeof user.user_metadata === "object" ? user.user_metadata : {},
         memberships,
       };
     }
@@ -413,6 +477,7 @@ export async function authenticateSupabaseRequest(req) {
         schoolIds,
         studentIds,
         fullName: user.user_metadata?.full_name || "",
+        userMetadata: user.user_metadata && typeof user.user_metadata === "object" ? user.user_metadata : {},
       };
     }
   }

@@ -21695,6 +21695,23 @@ body.sf-call-open {
   background: #1e293b;
 }
 
+.sf-learn-reader-stage.is-swipeable {
+  touch-action: pan-y;
+}
+
+.sf-learn-sync-note {
+  font-weight: 600;
+  color: #475569;
+}
+
+.sf-learn-sync-note.is-synced {
+  color: #15803d;
+}
+
+.sf-learn-sync-note.is-offline {
+  color: #b45309;
+}
+
 .sf-learn-reader-canvas-wrap {
   position: relative;
   display: inline-flex;
@@ -27427,3 +27444,106 @@ body.sf-call-open {
     min-height: 44px;
   }
 }
+
+/* Bulk Class Remarks & Bulk Report Card Print Pack */
+.sf-bulk-rc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sf-bulk-rc-card {
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--surface, #ffffff);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+:root.dark .sf-bulk-rc-card,
+:root.dark .sf-bulk-print-options {
+  background: var(--sf-surface-2, #1e293b);
+  border-color: var(--sf-border, #334155);
+}
+
+.sf-bulk-rc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sf-bulk-rc-score {
+  font-size: 13px;
+  color: var(--ink-muted, #475569);
+}
+
+.sf-bulk-rc-fields {
+  display: grid;
+  grid-template-columns: minmax(140px, 180px) repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.sf-bulk-rc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+.sf-bulk-rc-field span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted, #475569);
+}
+
+.sf-bulk-rc-field input,
+.sf-bulk-rc-field select {
+  min-height: 44px;
+}
+
+.sf-bulk-print-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: var(--surface-alt, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+}
+
+.sf-bulk-print-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.sf-bulk-print-sort select {
+  min-height: 40px;
+  width: auto;
+}
+
+@media (max-width: 720px) {
+  .sf-bulk-rc-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .sf-bulk-print-options {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .sf-bulk-print-sort,
+  .sf-bulk-print-sort select {
+    width: 100%;
+  }
+}
+

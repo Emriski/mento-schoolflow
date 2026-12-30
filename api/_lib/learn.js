@@ -21,6 +21,10 @@ import {
   LEARN_DEFAULT_STORAGE_QUOTA_BYTES,
   LEARN_MAX_FILE_SIZE_BYTES,
   LEARN_STORAGE_BUCKET,
+  LEARN_SYNC_MAX_BYTES,
+  LEARN_SYNC_METADATA_KEY,
+  compactReadingStateForSync,
+  expandSyncedReadingState,
   hasValidPdfSignature,
   isLearnEntitlementActive,
   isValidLearnStoragePathForSchool,
@@ -75,10 +79,25 @@ const VALID_REVIEW_DECISIONS = new Set(["approved", "rejected", "archived", "pen
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SIGNED_READ_TTL_SECONDS = 300;
 
-function httpError(statusCode, message, code = "") {
+const LEARN_CORE_TABLES = new Set([
+  "school_learn_entitlements",
+  "learn_collections",
+  "learn_resources",
+  "learn_resource_classes",
+  "learn_resource_links",
+  "learn_upload_intents",
+]);
+
+const LEARN_REPLACE_RPCS = new Set([
+  "schoolflow_reserve_learn_replace_intent",
+  "schoolflow_finalize_learn_replace",
+]);
+
+function httpError(statusCode, message, code = "", diagnostic = null) {
   const err = new Error(message);
   err.statusCode = statusCode;
   if (code) err.code = code;
+  if (diagnostic) err.diagnostic = diagnostic;
   return err;
 }
 
@@ -97,15 +116,203 @@ function isPlatformOwnerEmail(email) {
   return getPlatformAdminEmails().has(clean);
 }
 
-function isMissingRelationError(status, text) {
-  if (status === 404) return true;
-  const s = String(text || "");
-  return (
-    s.includes("PGRST205") ||
-    s.includes("42P01") ||
-    s.includes("Could not find the table") ||
-    s.includes("Could not find the function")
-  );
+function parsePostgrestTarget(path) {
+  const base = String(path || "").split("?")[0].replace(/^\/+/, "");
+  if (base.startsWith("rpc/")) {
+    return { kind: "rpc", name: base.slice(4).split("/")[0] || base };
+  }
+  return { kind: "table", name: base.split("/")[0] || base };
+}
+
+export function classifyLearnDatabaseError({
+  status = 0,
+  text = "",
+  path = "",
+  projectRef = "",
+  environment = "",
+  networkError = false,
+} = {}) {
+  const target = parsePostgrestTarget(path);
+  const safeDiagnostic = {
+    category: "unknown",
+    target: target.name || "database",
+    targetKind: target.kind,
+    ...(environment ? { environment } : {}),
+    ...(projectRef ? { projectRef } : {}),
+  };
+
+  if (networkError || status === 0) {
+    return {
+      statusCode: 503,
+      code: "LEARN_DB_UNREACHABLE",
+      message: "Could not reach the SchoolFlow Learn database right now. Please check your connection and try again.",
+      diagnostic: { ...safeDiagnostic, category: "connection" },
+    };
+  }
+
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  const pgCode = String(parsed?.code || "").trim();
+  const parsedMsg = String(parsed?.message || parsed?.error || parsed?.hint || text || "").trim();
+  const combined = `${pgCode} ${parsedMsg} ${String(text || "")}`;
+
+  // 1. Domain business exceptions raised by SchoolFlow Learn SQL RPCs
+  if (parsedMsg.includes("LEARN_QUOTA_EXCEEDED")) {
+    return {
+      statusCode: 413,
+      code: "LEARN_QUOTA_EXCEEDED",
+      message:
+        parsedMsg.replace(/^.*LEARN_QUOTA_EXCEEDED:\s*/i, "") ||
+        "This upload would exceed your school's SchoolFlow Learn storage quota.",
+      diagnostic: { ...safeDiagnostic, category: "quota_exceeded" },
+    };
+  }
+  if (parsedMsg.includes("LEARN_ENTITLEMENT_REQUIRED")) {
+    return {
+      statusCode: 403,
+      code: "LEARN_ENTITLEMENT_REQUIRED",
+      message:
+        parsedMsg.replace(/^.*LEARN_ENTITLEMENT_REQUIRED:\s*/i, "") ||
+        "SchoolFlow Learn is not active for this school.",
+      diagnostic: { ...safeDiagnostic, category: "entitlement_required" },
+    };
+  }
+  if (parsedMsg.includes("LEARN_INVALID_FILE")) {
+    return {
+      statusCode: 400,
+      code: "LEARN_INVALID_FILE",
+      message:
+        parsedMsg.replace(/^.*LEARN_INVALID_FILE:\s*/i, "") ||
+        "Uploaded file is not a valid PDF within the 25 MB limit.",
+      diagnostic: { ...safeDiagnostic, category: "invalid_file" },
+    };
+  }
+  if (parsedMsg.includes("LEARN_INTENT_EXPIRED")) {
+    return {
+      statusCode: 409,
+      code: "LEARN_INTENT_EXPIRED",
+      message:
+        parsedMsg.replace(/^.*LEARN_INTENT_EXPIRED:\s*/i, "") ||
+        "Upload authorization expired before completion. Please try again.",
+      diagnostic: { ...safeDiagnostic, category: "intent_expired" },
+    };
+  }
+  if (parsedMsg.includes("LEARN_INTENT_INVALID")) {
+    return {
+      statusCode: 409,
+      code: "LEARN_INTENT_INVALID",
+      message:
+        parsedMsg.replace(/^.*LEARN_INTENT_INVALID:\s*/i, "") ||
+        "No pending upload authorization found for this file.",
+      diagnostic: { ...safeDiagnostic, category: "intent_invalid" },
+    };
+  }
+
+  // 2. Missing RPC / database function (PGRST202 / 42883) — distinct from missing tables!
+  const isMissingRpc =
+    target.kind === "rpc" &&
+    (pgCode === "PGRST202" ||
+      pgCode === "42883" ||
+      /could not find the function/i.test(combined) ||
+      /function\s+[^\s]+\s+does not exist/i.test(combined));
+  if (isMissingRpc) {
+    const isReplaceRpc = LEARN_REPLACE_RPCS.has(target.name);
+    return {
+      statusCode: 503,
+      code: "LEARN_MIGRATION_PENDING",
+      message: isReplaceRpc
+        ? `PDF replacement requires SchoolFlow Learn migration 20261229120000 (function ${target.name} is not installed yet). Core library browsing and reading remain available.`
+        : `A required SchoolFlow Learn database function (${target.name}) is missing in this environment. Please apply the SchoolFlow Learn migrations and reload the schema cache.`,
+      diagnostic: { ...safeDiagnostic, category: "missing_rpc", pgCode: pgCode || "PGRST202" },
+    };
+  }
+
+  // 3. Missing core SchoolFlow Learn table (PGRST205 / 42P01)
+  const isMissingTable =
+    pgCode === "PGRST205" ||
+    pgCode === "42P01" ||
+    /could not find the table/i.test(combined) ||
+    /relation\s+["']?(?:public\.)?[a-z0-9_]+["']?\s+does not exist/i.test(combined);
+  if (isMissingTable && LEARN_CORE_TABLES.has(target.name)) {
+    const envHint =
+      projectRef === "rkwcfkkckfitcgvstekr"
+        ? ` (table ${target.name} is not provisioned on Production Supabase project ${projectRef}; confirm Staging deployments connect to Staging Supabase)`
+        : ` (table ${target.name} was not found${projectRef ? ` on project ${projectRef}` : ""})`;
+    return {
+      statusCode: 503,
+      code: "LEARN_SCHEMA_MISSING",
+      message: `SchoolFlow Learn database tables are not yet provisioned in this environment${envHint}. Please run the SchoolFlow Learn migrations first.`,
+      diagnostic: { ...safeDiagnostic, category: "missing_table", pgCode: pgCode || "PGRST205" },
+    };
+  }
+
+  // 4. Missing column or stale PostgREST schema cache (42703 / PGRST204)
+  const isMissingColumn =
+    pgCode === "42703" ||
+    pgCode === "PGRST204" ||
+    /column\s+[^\s]+\s+does not exist/i.test(combined) ||
+    /could not find the ['"][^'"]+['"] column/i.test(combined);
+  if (isMissingColumn) {
+    return {
+      statusCode: 503,
+      code: "LEARN_SCHEMA_MISMATCH",
+      message: `SchoolFlow Learn encountered a database column mismatch on ${target.name}. Please apply pending migrations and reload the Supabase schema cache.`,
+      diagnostic: { ...safeDiagnostic, category: "missing_column", pgCode: pgCode || "42703" },
+    };
+  }
+
+  // 5. Permission / RLS / auth errors (42501 / HTTP 401 / HTTP 403)
+  const isPermissionError =
+    status === 401 ||
+    status === 403 ||
+    pgCode === "42501" ||
+    /permission denied/i.test(combined) ||
+    /row-level security/i.test(combined);
+  if (isPermissionError) {
+    const isExpiredJwt =
+      status === 401 &&
+      pgCode !== "42501" &&
+      !/permission denied/i.test(combined);
+    return {
+      statusCode: isExpiredJwt ? 401 : 403,
+      code: isExpiredJwt ? "LEARN_AUTH_EXPIRED" : "LEARN_DB_PERMISSION_DENIED",
+      message: isExpiredJwt
+        ? "Your sign-in session could not be verified by the database. Please sign in again."
+        : `Database permissions prevented access to ${target.name}. Verify your workspace role and authenticated database grants.`,
+      diagnostic: { ...safeDiagnostic, category: "permission_denied", pgCode: pgCode || String(status) },
+    };
+  }
+
+  // 6. Non-Learn table missing or unexpected 404 (never falsely blame Learn tables)
+  if (status === 404 || isMissingTable) {
+    return {
+      statusCode: 503,
+      code: "LEARN_DB_NOT_FOUND",
+      message: `Database resource "${target.name}" could not be found (HTTP ${status}). Verify your environment Supabase configuration and schema cache.`,
+      diagnostic: { ...safeDiagnostic, category: "not_found", pgCode: pgCode || "404" },
+    };
+  }
+
+  // 7. Upstream database 5xx / transient service outage
+  if (status >= 500) {
+    return {
+      statusCode: 503,
+      code: "LEARN_DB_UNREACHABLE",
+      message: `The SchoolFlow Learn database is temporarily unavailable (HTTP ${status}). Please try again shortly.`,
+      diagnostic: { ...safeDiagnostic, category: "upstream_error", pgCode: pgCode || String(status) },
+    };
+  }
+
+  return {
+    statusCode: status >= 400 && status < 500 ? status : 502,
+    code: "LEARN_DB_REQUEST_FAILED",
+    message: parsedMsg || "Database request failed.",
+    diagnostic: { ...safeDiagnostic, category: "request_failed", pgCode: pgCode || String(status) },
+  };
 }
 
 function cleanText(value, maxLen = 200) {
@@ -121,7 +328,7 @@ function encodeStorageObjectPath(objectPath) {
 }
 
 function buildSupabaseRestStore(req) {
-  const { url, anonKey } = getSupabaseServerConfig(req);
+  const { url, anonKey, projectRef, environment } = getSupabaseServerConfig(req);
   const serviceKey = getMatchingServiceRoleKey(url);
   const userToken = extractBearerToken(req);
 
@@ -139,68 +346,33 @@ function buildSupabaseRestStore(req) {
   }
 
   async function rest(path, { method = "GET", body, useServiceRole = false, prefer = "" } = {}) {
-    const res = await fetch(`${url}/rest/v1/${path}`, {
-      method,
-      headers: headers({ useServiceRole, prefer }),
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    let res;
+    try {
+      res = await fetch(`${url}/rest/v1/${path}`, {
+        method,
+        headers: headers({ useServiceRole, prefer }),
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      const classified = classifyLearnDatabaseError({
+        status: 0,
+        path,
+        projectRef,
+        environment,
+        networkError: true,
+      });
+      throw httpError(classified.statusCode, classified.message, classified.code, classified.diagnostic);
+    }
     const text = await res.text();
     if (!res.ok) {
-      if (isMissingRelationError(res.status, text)) {
-        throw httpError(
-          503,
-          "SchoolFlow Learn database tables are not yet provisioned in this environment. Please run the SchoolFlow Learn migrations first.",
-          "LEARN_SCHEMA_MISSING"
-        );
-      }
-      let parsedMsg = text;
-      try {
-        const parsed = JSON.parse(text);
-        parsedMsg = parsed?.message || parsed?.error || parsed?.hint || text;
-      } catch {
-        // use raw text
-      }
-      if (parsedMsg.includes("LEARN_QUOTA_EXCEEDED")) {
-        throw httpError(
-          413,
-          parsedMsg.replace(/^.*LEARN_QUOTA_EXCEEDED:\s*/i, "") ||
-            "This upload would exceed your school's SchoolFlow Learn storage quota.",
-          "LEARN_QUOTA_EXCEEDED"
-        );
-      }
-      if (parsedMsg.includes("LEARN_ENTITLEMENT_REQUIRED")) {
-        throw httpError(
-          403,
-          parsedMsg.replace(/^.*LEARN_ENTITLEMENT_REQUIRED:\s*/i, "") ||
-            "SchoolFlow Learn is not active for this school.",
-          "LEARN_ENTITLEMENT_REQUIRED"
-        );
-      }
-      if (parsedMsg.includes("LEARN_INVALID_FILE")) {
-        throw httpError(
-          400,
-          parsedMsg.replace(/^.*LEARN_INVALID_FILE:\s*/i, "") ||
-            "Uploaded file is not a valid PDF within the 25 MB limit.",
-          "LEARN_INVALID_FILE"
-        );
-      }
-      if (parsedMsg.includes("LEARN_INTENT_EXPIRED")) {
-        throw httpError(
-          409,
-          parsedMsg.replace(/^.*LEARN_INTENT_EXPIRED:\s*/i, "") ||
-            "Upload authorization expired before completion. Please try again.",
-          "LEARN_INTENT_EXPIRED"
-        );
-      }
-      if (parsedMsg.includes("LEARN_INTENT_INVALID")) {
-        throw httpError(
-          409,
-          parsedMsg.replace(/^.*LEARN_INTENT_INVALID:\s*/i, "") ||
-            "No pending upload authorization found for this file.",
-          "LEARN_INTENT_INVALID"
-        );
-      }
-      throw httpError(res.status >= 400 && res.status < 500 ? res.status : 502, parsedMsg || "Database request failed.");
+      const classified = classifyLearnDatabaseError({
+        status: res.status,
+        text,
+        path,
+        projectRef,
+        environment,
+      });
+      throw httpError(classified.statusCode, classified.message, classified.code, classified.diagnostic);
     }
     if (!text) return null;
     try {
@@ -297,7 +469,8 @@ function buildSupabaseRestStore(req) {
       const rows = await rest(
         `classes?school_id=eq.${encodeURIComponent(schoolId)}&select=id,school_id,name,teacher_id,education_level&order=name.asc`,
         { useServiceRole: Boolean(serviceKey) }
-      ).catch(async () => {
+      ).catch(async (err) => {
+        if (err?.code !== "LEARN_SCHEMA_MISMATCH") throw err;
         // Fallback if education_level column hasn't been added yet
         return rest(
           `classes?school_id=eq.${encodeURIComponent(schoolId)}&select=id,school_id,name,teacher_id&order=name.asc`,
@@ -309,10 +482,20 @@ function buildSupabaseRestStore(req) {
 
     async getSubjects(schoolId) {
       const rows = await rest(
-        `school_subjects?school_id=eq.${encodeURIComponent(schoolId)}&select=id,name,code,is_active&order=name.asc`,
+        `school_subjects?school_id=eq.${encodeURIComponent(schoolId)}&select=id,name,code,active&order=name.asc`,
         { useServiceRole: Boolean(serviceKey) }
-      ).catch(() => []);
-      return Array.isArray(rows) ? rows.filter((s) => s.is_active !== false) : [];
+      ).catch(async (err) => {
+        if (err?.code === "LEARN_SCHEMA_MISMATCH") {
+          return rest(
+            `school_subjects?school_id=eq.${encodeURIComponent(schoolId)}&select=id,name,code&order=name.asc`,
+            { useServiceRole: Boolean(serviceKey) }
+          ).catch(() => []);
+        }
+        return [];
+      });
+      return Array.isArray(rows)
+        ? rows.filter((s) => s.active !== false && s.is_active !== false)
+        : [];
     },
 
     async getTeacherAssignedClassIds(schoolId, userId) {
@@ -847,6 +1030,65 @@ function buildSupabaseRestStore(req) {
         headers: headers({ useServiceRole: Boolean(serviceKey) }),
       }).catch(() => {});
     },
+
+    async getUserReadingState(schoolId, userMetadata = null) {
+      const meta =
+        userMetadata && typeof userMetadata === "object"
+          ? userMetadata
+          : null;
+      const syncBag = meta?.[LEARN_SYNC_METADATA_KEY];
+      if (syncBag && typeof syncBag === "object" && syncBag[schoolId]) {
+        return expandSyncedReadingState(syncBag[schoolId]);
+      }
+      return {};
+    },
+
+    async saveUserReadingState(schoolId, compactState, existingUserMetadata = null) {
+      if (!userToken) {
+        throw httpError(401, "Valid sign-in token is required to sync reading progress.");
+      }
+      const existingBag =
+        existingUserMetadata &&
+        typeof existingUserMetadata === "object" &&
+        existingUserMetadata[LEARN_SYNC_METADATA_KEY] &&
+        typeof existingUserMetadata[LEARN_SYNC_METADATA_KEY] === "object"
+          ? existingUserMetadata[LEARN_SYNC_METADATA_KEY]
+          : {};
+
+      // Keep current school + at most 1 other school so JWT user_metadata stays tiny (<= 1,800 bytes)
+      const nextBag = { [schoolId]: compactState };
+      for (const [otherSchoolId, otherVal] of Object.entries(existingBag)) {
+        if (otherSchoolId === schoolId || !UUID_PATTERN.test(otherSchoolId)) continue;
+        const candidate = { ...nextBag, [otherSchoolId]: otherVal };
+        if (JSON.stringify(candidate).length <= LEARN_SYNC_MAX_BYTES) {
+          nextBag[otherSchoolId] = otherVal;
+          break;
+        }
+      }
+
+      const res = await fetch(`${url}/auth/v1/user`, {
+        method: "PUT",
+        headers: {
+          apikey: anonKey,
+          Authorization: `Bearer ${userToken}`,
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          data: {
+            [LEARN_SYNC_METADATA_KEY]: nextBag,
+          },
+        }),
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw httpError(
+          res.status >= 400 && res.status < 500 ? res.status : 502,
+          text ? "Could not save reading sync state." : "Reading sync service is temporarily unavailable."
+        );
+      }
+      return compactState;
+    },
   };
 }
 
@@ -1171,6 +1413,23 @@ export async function handleLearnRequest(req, res, deps = {}) {
         .reduce((sum, r) => sum + Number(r.file_size_bytes || 0), 0);
 
       const studentClass = auth.classId ? classMap.get(auth.classId) || null : null;
+      const visibleResourceIds = new Set(visibleResources.map((r) => r.id));
+      let syncedReadingState = {};
+      try {
+        const rawReadingState =
+          typeof store.getUserReadingState === "function"
+            ? await store.getUserReadingState(schoolId, auth.userMetadata)
+            : {};
+        if (rawReadingState && typeof rawReadingState === "object") {
+          for (const [rid, entry] of Object.entries(rawReadingState)) {
+            if (visibleResourceIds.has(rid)) {
+              syncedReadingState[rid] = entry;
+            }
+          }
+        }
+      } catch {
+        syncedReadingState = {};
+      }
 
       return sendJson(res, 200, {
         entitled: true,
@@ -1190,6 +1449,7 @@ export async function handleLearnRequest(req, res, deps = {}) {
         classes,
         subjects,
         teacherAssignedClassIds,
+        readingState: syncedReadingState,
         stats: {
           totalResources: visibleResources.filter((r) => r.approval_status === "approved").length,
           pendingReview: LEADERSHIP_ROLES.has(role)
@@ -2087,6 +2347,29 @@ export async function handleLearnRequest(req, res, deps = {}) {
       });
     }
 
+    if (action === "sync_reading_state") {
+      const incomingState =
+        parsedBody?.state && typeof parsedBody.state === "object" ? parsedBody.state : null;
+      if (!incomingState) {
+        throw httpError(400, "Reading state object is required.");
+      }
+      const expandedIncoming = expandSyncedReadingState(incomingState);
+      const compact = compactReadingStateForSync(expandedIncoming, {
+        maxBytes: LEARN_SYNC_MAX_BYTES - 120,
+        requireUuidKeys: true,
+      });
+      if (typeof store.saveUserReadingState === "function") {
+        await store.saveUserReadingState(schoolId, compact, auth.userMetadata);
+      }
+      const serializedBytes = JSON.stringify(compact).length;
+      return sendJson(res, 200, {
+        ok: true,
+        syncedCount: Object.keys(compact.r || {}).length,
+        syncedBytes: serializedBytes,
+        readingState: expandSyncedReadingState(compact),
+      });
+    }
+
     throw httpError(400, "Unsupported SchoolFlow Learn action.");
   } catch (err) {
     const statusCode = Number(err?.statusCode) || 500;
@@ -2098,6 +2381,9 @@ export async function handleLearnRequest(req, res, deps = {}) {
           : err?.message || "SchoolFlow Learn request failed.",
     };
     if (err?.code) payload.code = err.code;
+    if (err?.diagnostic && typeof err.diagnostic === "object") {
+      payload.diagnostic = err.diagnostic;
+    }
     if (err?.retryAfterSec) {
       res.setHeader?.("Retry-After", String(err.retryAfterSec));
     }

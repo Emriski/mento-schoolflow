@@ -103,11 +103,18 @@ installMapsQuotaDefense();
 initPhotoShowcases();
 initThemeToggle();
 
-// Use production Supabase on production builds or canonical live hosts; Vercel previews and local dev use staging.
+// Use production Supabase on production builds or canonical live hosts; Vercel previews, staging hosts, and local dev use staging.
 const PROD_HOSTS=['mento-schoolflow.vercel.app','mento-schoolflow-mento-solutions.vercel.app','mento-schoolflow-git-main-mento-solutions.vercel.app'];
-const isProductionHost=__SCHOOLFLOW_ENV__==='production'||(__SCHOOLFLOW_ENV__!=='preview'&&PROD_HOSTS.includes(window.location.hostname));
-const SUPABASE_URL=__SCHOOLFLOW_SUPABASE_URL__||(isProductionHost?'https://rkwcfkkckfitcgvstekr.supabase.co':'https://jzrxzbejnudzkhbjyxai.supabase.co');
-const SUPABASE_PUBLISHABLE_KEY=__SCHOOLFLOW_SUPABASE_ANON_KEY__||(isProductionHost?'sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC':'sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o');
+const currentHostname=String(window.location.hostname||'').toLowerCase();
+const isKnownProdHost=PROD_HOSTS.includes(currentHostname);
+const isReadOnlyProdPreview=typeof __SCHOOLFLOW_READ_ONLY_PREVIEW__!=='undefined'&&__SCHOOLFLOW_READ_ONLY_PREVIEW__;
+const isStagingOrLocalHost=!isKnownProdHost&&(currentHostname==='localhost'||currentHostname==='127.0.0.1'||currentHostname.endsWith('.run.app')||currentHostname.includes('staging')||currentHostname.includes('preview')||currentHostname.includes('-git-'));
+const isProductionHost=!isStagingOrLocalHost&&(__SCHOOLFLOW_ENV__==='production'||(__SCHOOLFLOW_ENV__!=='preview'&&isKnownProdHost));
+const rawConfiguredUrl=typeof __SCHOOLFLOW_SUPABASE_URL__==='string'?__SCHOOLFLOW_SUPABASE_URL__.trim():'';
+const rawConfiguredKey=typeof __SCHOOLFLOW_SUPABASE_ANON_KEY__==='string'?__SCHOOLFLOW_SUPABASE_ANON_KEY__.trim():'';
+const blockLeakedProdConfig=!isReadOnlyProdPreview&&(isStagingOrLocalHost||__SCHOOLFLOW_ENV__==='preview')&&rawConfiguredUrl.includes('rkwcfkkckfitcgvstekr.supabase.co');
+const SUPABASE_URL=(blockLeakedProdConfig?'':rawConfiguredUrl)||(isProductionHost?'https://rkwcfkkckfitcgvstekr.supabase.co':'https://jzrxzbejnudzkhbjyxai.supabase.co');
+const SUPABASE_PUBLISHABLE_KEY=(blockLeakedProdConfig?'':rawConfiguredKey)||(isProductionHost?'sb_publishable_eFBNcaDH6ZtRBo2lIRORug_BDmCDFyC':'sb_publishable_nzT3M1YesKsa451fkW3Q5g_F5TPW19o');
 const db=createClient(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY,{...schoolFlowSupabaseClientOptions(SUPABASE_URL),auth:{storageKey:'schoolflow-parent-auth-token'}});
 const getSessionAccessToken=async()=>{const {data:{session}}=await db.auth.getSession();return session?.access_token||''};
 setAiAuthTokenProvider(getSessionAccessToken);

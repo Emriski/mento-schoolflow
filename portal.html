@@ -2425,6 +2425,28 @@
         </div>
       </details>
 
+      <details id="bulkClassRemarksDetails" class="sf-tool-disclosure sub-section">
+        <summary class="sf-tool-summary">
+          <div>
+            <strong>Bulk class remarks &amp; conduct (entire class at once)</strong>
+            <span class="muted">Enter or auto-fill conduct ratings, teacher comments, and principal comments for every student in the class and save in one tap.</span>
+          </div>
+          <span class="status">Fast batch entry</span>
+        </summary>
+        <div class="sf-csv-body">
+          <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+            <div class="row-tight" style="flex-wrap:wrap;gap:8px">
+              <button id="bulkAutoFillRemarksBtn" type="button" class="secondary btn-sm">Auto-fill empty remarks from scores</button>
+              <button id="saveBulkClassRemarksBtn" type="button" class="btn-sm">Save all class remarks</button>
+            </div>
+            <span id="bulkClassRemarksStatus" class="muted" style="font-size:13px" aria-live="polite"></span>
+          </div>
+          <div id="bulkClassRemarksWrap" class="sf-bulk-rc-wrap">
+            <p class="muted">Select a class, academic year, and term above to edit remarks for the entire class.</p>
+          </div>
+        </div>
+      </details>
+
       <div class="sub-section">
         <div class="row-tight" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
           <h3 style="margin:0">Class results</h3>
@@ -2529,6 +2551,17 @@
           <div class="field"><label for="cardStudent">Student</label><select id="cardStudent"><option value="">Choose a student</option></select></div>
           <div class="field"><label for="cardYear">Academic year</label><input id="cardYear" maxlength="20" placeholder="2026/2027"></div>
           <div class="field"><label for="cardTerm">Term</label><select id="cardTerm"><option>First Term</option><option>Second Term</option><option>Third Term</option></select></div>
+        </div>
+        <div class="sf-bulk-print-options" role="group" aria-label="Bulk report card print options">
+          <label class="sf-bulk-print-sort">
+            <span>Class pack order</span>
+            <select id="bulkPrintSortOrder">
+              <option value="rank">By Class Position (1st–Last)</option>
+              <option value="name">Alphabetical (A–Z)</option>
+            </select>
+          </label>
+          <label class="sf-check-label" for="bulkPrintIncludeCover"><input id="bulkPrintIncludeCover" type="checkbox" checked><span>Include class summary cover sheet</span></label>
+          <label class="sf-check-label" for="bulkPrintCompactA4"><input id="bulkPrintCompactA4" type="checkbox" checked><span>Fit each card cleanly on 1 A4 page</span></label>
         </div>
         <div class="row-tight" style="flex-wrap:wrap;gap:8px">
           <button id="generateCard" type="button">Generate report card</button>

@@ -494,5 +494,125 @@ export async function handleReportCardsRequest(req, res) {
     });
   }
 
+  // 3) Bulk save class report card remarks & conduct ratings in one round-trip (zero N+1 queries)
+  if (action === "bulk_save_cards") {
+    const academicYear = String(body?.academic_year || "").trim().slice(0, 20);
+    const term = String(body?.term || "").trim().slice(0, 40);
+    const classId = String(body?.class_id || "").trim();
+    const rawCards = Array.isArray(body?.cards) ? body.cards : [];
+
+    if (!academicYear || !term) {
+      return sendJson(res, 400, { error: "academic_year and term are required." });
+    }
+    if (classId && !UUID_RE.test(classId)) {
+      return sendJson(res, 400, { error: "Invalid class_id." });
+    }
+    if (!rawCards.length) {
+      return sendJson(res, 400, { error: "At least one student report card entry is required." });
+    }
+    if (rawCards.length > 200) {
+      return sendJson(res, 400, { error: "A maximum of 200 student report cards can be saved per batch." });
+    }
+
+    const dedupedByStudent = new Map();
+    for (const item of rawCards) {
+      const sid = String(item?.student_id || "").trim();
+      if (!UUID_RE.test(sid)) {
+        return sendJson(res, 400, { error: "Every entry must include a valid student_id." });
+      }
+      dedupedByStudent.set(sid, item);
+    }
+
+    const requestedIds = [...dedupedByStudent.keys()];
+    const inList = requestedIds.map((id) => encodeURIComponent(id)).join(",");
+    const stuQuery = `${url}/rest/v1/students?select=id,class_id,full_name&${schoolFilter}&id=in.(${inList})${
+      classId ? `&class_id=eq.${encodeURIComponent(classId)}` : ""
+    }&limit=250`;
+    const stuOut = await safeSelect(stuQuery, readHeaders);
+    const validStudents = new Map((stuOut.rows || []).map((s) => [s.id, s]));
+
+    if (validStudents.size !== requestedIds.length) {
+      return sendJson(res, 403, {
+        error: "One or more selected students do not belong to your school or selected class.",
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const rows = requestedIds.map((sid) => {
+      const item = dedupedByStudent.get(sid);
+      const stu = validStudents.get(sid);
+      const record = {
+        school_id: auth.schoolId,
+        student_id: sid,
+        class_id: stu.class_id || classId || null,
+        academic_year: academicYear,
+        term,
+        updated_by: auth.userId,
+        updated_at: nowIso,
+      };
+      if (item?.teacher_comment !== undefined) {
+        record.teacher_comment = String(item.teacher_comment || "").trim().slice(0, 500);
+      }
+      if (item?.conduct_rating !== undefined) {
+        record.conduct_rating = String(item.conduct_rating || "").trim().slice(0, 60);
+      }
+      if (isLeadership) {
+        if (item?.principal_comment !== undefined) {
+          record.principal_comment = String(item.principal_comment || "").trim().slice(0, 500);
+        }
+        if (item?.next_term_begins !== undefined) {
+          const dt = String(item.next_term_begins || "").trim();
+          record.next_term_begins = /^\d{4}-\d{2}-\d{2}$/.test(dt) ? dt : null;
+        }
+      }
+      return record;
+    });
+
+    const upsertRes = await fetch(
+      `${url}/rest/v1/student_report_cards?on_conflict=school_id,student_id,academic_year,term`,
+      {
+        method: "POST",
+        headers: { ...userHeaders, Prefer: "resolution=merge-duplicates,return=representation" },
+        body: JSON.stringify(rows),
+      }
+    ).catch(() => null);
+
+    let storageMode = "supabase";
+    let savedRows = [];
+    if (upsertRes?.ok) {
+      savedRows = await upsertRes.json().catch(() => []);
+    } else {
+      const errText = upsertRes ? await upsertRes.text().catch(() => "") : "network_error";
+      if (!upsertRes || isMissingReportCardsRelation(upsertRes.status, errText)) {
+        storageMode = "fallback";
+        const map = getFallbackMap(auth.schoolId);
+        savedRows = rows.map((r) => {
+          const key = cardKey(r.student_id, academicYear, term);
+          const prev = map.get(key) || {
+            id: crypto.randomUUID(),
+            teacher_comment: "",
+            principal_comment: "",
+            conduct_rating: "",
+            next_term_begins: null,
+            is_published: false,
+            created_at: nowIso,
+          };
+          const merged = { ...prev, ...r };
+          map.set(key, merged);
+          return merged;
+        });
+      } else {
+        return sendJson(res, 400, { error: "Could not bulk save report card remarks." });
+      }
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      storageMode,
+      count: savedRows.length,
+      reportCards: savedRows,
+    });
+  }
+
   return sendJson(res, 400, { error: "Unsupported Report Cards action." });
 }

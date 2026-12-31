@@ -67,17 +67,19 @@ END $$;
 
 -- 3. Prevent self-escalation of member_role via radio_channel_members_update_own while still allowing
 --    members to toggle their own muted / last_read_at settings.
+--    Uses SECURITY INVOKER (least privilege) so trusted SECURITY DEFINER RPCs owned by postgres/service_role
+--    can perform vetted membership syncs without being blocked by direct-UPDATE caller restrictions.
 CREATE OR REPLACE FUNCTION private.schoolflow_radio_guard_member_role_update()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = ''
 AS $$
 DECLARE
   v_uid uuid := (SELECT auth.uid());
 BEGIN
-  -- Allow service_role / SECURITY DEFINER RPC maintenance when auth.uid() is NULL
-  IF v_uid IS NULL THEN
+  -- Allow trusted server/service_role and vetted SECURITY DEFINER RPC updates (cannot be spoofed by authenticated)
+  IF pg_catalog.current_user IN ('postgres', 'supabase_admin', 'service_role') OR v_uid IS NULL THEN
     RETURN NEW;
   END IF;
 
@@ -111,6 +113,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION private.schoolflow_radio_guard_member_role_update() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.schoolflow_radio_guard_member_role_update() TO authenticated, service_role;
 
 DO $$
 BEGIN
@@ -212,8 +215,11 @@ BEGIN
   LIMIT 1;
 
   IF v_channel_id IS NULL THEN
-    SELECT COALESCE(NULLIF(btrim(p.full_name), ''), 'Direct Radio') INTO v_target_name
-    FROM public.profiles p WHERE p.id = p_target_user_id LIMIT 1;
+    SELECT COALESCE(NULLIF(pg_catalog.btrim(p.full_name), ''), 'Direct Radio') INTO v_target_name
+    FROM public.profiles p
+    WHERE p.id = p_target_user_id
+      AND p.school_id = p_school_id
+    LIMIT 1;
 
     INSERT INTO public.radio_channels (
       school_id, channel_type, channel_category, name, direct_pair_key, created_by
@@ -222,7 +228,7 @@ BEGIN
       p_school_id, 'private', 'private', COALESCE(v_target_name, 'Direct Radio'), v_pair_key, v_uid
     )
     ON CONFLICT (school_id, direct_pair_key) WHERE channel_type = 'private' AND direct_pair_key IS NOT NULL
-    DO UPDATE SET updated_at = now()
+    DO UPDATE SET updated_at = pg_catalog.now()
     RETURNING id INTO v_channel_id;
   END IF;
 

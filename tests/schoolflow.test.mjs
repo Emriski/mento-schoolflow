@@ -13022,6 +13022,9 @@ test("84. SchoolFlow Radio Authorization & Resilience: reproduces and fixes inte
   assert.match(sql, /c\.school_id = radio_upload_intents\.school_id/, "radio_upload_intents insert policy must bind school_id to channel");
   assert.match(sql, /c\.school_id = radio_voice_messages\.school_id/, "radio_voice_messages insert policy must bind school_id to channel");
   assert.match(sql, /WHEN public\.radio_channel_members\.member_role = 'listener' THEN 'member'/, "ensure_private_channel must restore member talk permission on conflict");
+  assert.match(sql, /SECURITY INVOKER/, "Member role guard trigger must use least-privilege SECURITY INVOKER");
+  assert.match(sql, /pg_catalog\.current_user IN \('postgres', 'supabase_admin', 'service_role'\)/, "Guard trigger must allow vetted SECURITY DEFINER RPC syncs while blocking authenticated self-escalation");
+  assert.match(sql, /WHERE p\.id = p_target_user_id\s+AND p\.school_id = p_school_id/, "Private channel target profile lookup must be tenant-bound to p_school_id");
 });
 
 

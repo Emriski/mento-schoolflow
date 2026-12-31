@@ -12059,6 +12059,22 @@ test("83. SchoolFlow Learn DB readiness diagnostics, Staging routing isolation, 
     assert.equal(stagingProjectCfg.projectRef, "jzrxzbejnudzkhbjyxai");
     assert.equal(stagingProjectCfg.environment, "staging");
 
+    // 2b. Non-canonical *.vercel.app deployment hash or separate staging project URLs MUST resolve to Staging
+    //     even if VERCEL_ENV=production and VERCEL_GIT_COMMIT_REF is unset (e.g. CLI/ZIP deploy)
+    process.env.VERCEL_ENV = "production";
+    delete process.env.VERCEL_GIT_COMMIT_REF;
+    const hashVercelCfg = getSupabaseServerConfig({
+      headers: { host: "mento-schoolflow-8x3k9p2q-mento-solutions.vercel.app" },
+    });
+    assert.equal(hashVercelCfg.projectRef, "jzrxzbejnudzkhbjyxai");
+    assert.equal(hashVercelCfg.environment, "staging");
+
+    const customStagingVercelCfg = getSupabaseServerConfig({
+      headers: { host: "schoolflow-learn.vercel.app" },
+    });
+    assert.equal(customStagingVercelCfg.projectRef, "jzrxzbejnudzkhbjyxai");
+    assert.equal(customStagingVercelCfg.environment, "staging");
+
     // 3. Canonical Production (main branch + PROD_HOSTS) MUST continue resolving to Production
     process.env.VERCEL_ENV = "production";
     process.env.VERCEL_GIT_COMMIT_REF = "main";
@@ -12081,6 +12097,7 @@ test("83. SchoolFlow Learn DB readiness diagnostics, Staging routing isolation, 
       headers: { host: "mento-schoolflow-git-feat-preview-mento-solutions.vercel.app" },
     });
     assert.equal(roPreviewCfg.projectRef, "rkwcfkkckfitcgvstekr");
+    assert.equal(roPreviewCfg.readOnlyPreview, true);
     delete process.env.SCHOOLFLOW_READ_ONLY_PREVIEW;
 
     // 5. getJwtProjectRef extracts ref from both `ref` and `iss` claims, and detects environment mismatch
@@ -12114,11 +12131,28 @@ test("83. SchoolFlow Learn DB readiness diagnostics, Staging routing isolation, 
       path: "school_learn_entitlements?school_id=eq.123",
       projectRef: "rkwcfkkckfitcgvstekr",
       environment: "production",
+      host: "mento-schoolflow.vercel.app",
     });
     assert.equal(missingTable.code, "LEARN_SCHEMA_MISSING");
     assert.equal(missingTable.statusCode, 503);
     assert.equal(missingTable.diagnostic.category, "missing_table");
     assert.equal(missingTable.diagnostic.target, "school_learn_entitlements");
+    assert.ok(missingTable.message.includes("mento-schoolflow.vercel.app"));
+
+    const roMissingTable = classifyLearnDatabaseError({
+      status: 404,
+      text: JSON.stringify({
+        code: "PGRST205",
+        message: "Could not find the table 'public.school_learn_entitlements' in the schema cache",
+      }),
+      path: "school_learn_entitlements?school_id=eq.123",
+      projectRef: "rkwcfkkckfitcgvstekr",
+      environment: "production",
+      host: "mento-schoolflow-git-feat-schoolflow-learn-staging-clean-mento-solutions.vercel.app",
+      readOnlyPreview: true,
+    });
+    assert.equal(roMissingTable.code, "LEARN_SCHEMA_MISSING");
+    assert.ok(roMissingTable.message.includes("SCHOOLFLOW_READ_ONLY_PREVIEW=true"));
 
     const missingReplaceRpc = classifyLearnDatabaseError({
       status: 404,

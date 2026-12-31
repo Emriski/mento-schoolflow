@@ -105,6 +105,7 @@ function isStagingOrPreviewHostname(rawHost, isKnownProdHost) {
     rawHost === "localhost" ||
     rawHost === "127.0.0.1" ||
     rawHost.endsWith(".run.app") ||
+    rawHost.endsWith(".vercel.app") ||
     rawHost.includes("-git-") ||
     rawHost.includes("staging") ||
     rawHost.includes("preview")
@@ -181,6 +182,9 @@ export function getSupabaseServerConfig(req) {
         anonKey: envKey,
         projectRef: envProjectRef,
         environment: envProjectRef === PROD_PROJECT_REF ? "production" : "staging",
+        host: rawHost,
+        vercelEnv,
+        readOnlyPreview,
       };
     }
   }
@@ -191,6 +195,9 @@ export function getSupabaseServerConfig(req) {
     anonKey: isProd ? DEFAULT_PROD_SUPABASE_KEY : DEFAULT_STAGING_SUPABASE_KEY,
     projectRef: getSupabaseProjectRefFromUrl(resolvedUrl),
     environment: isProd ? "production" : "staging",
+    host: rawHost,
+    vercelEnv,
+    readOnlyPreview,
   };
 }
 

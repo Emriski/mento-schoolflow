@@ -21,7 +21,10 @@ const isNonMainGitBranch = Boolean(rawGitRef) && rawGitRef !== "main" && rawGitR
 const isStagingBuildHost =
   Boolean(rawVercelHost) &&
   !PROD_BUILD_HOSTS.has(rawVercelHost) &&
-  (rawVercelHost.includes("staging") || rawVercelHost.includes("-git-"));
+  (rawVercelHost.endsWith(".vercel.app") ||
+    rawVercelHost.includes("staging") ||
+    rawVercelHost.includes("preview") ||
+    rawVercelHost.includes("-git-"));
 const isNonProdBuild =
   !buildReadOnlyPreview &&
   (rawVercelEnv !== "production" || isNonMainGitBranch || isStagingBuildHost);

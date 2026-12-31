@@ -43,6 +43,7 @@ const isStagingOrLocalHost =
   (currentHostname === "localhost" ||
     currentHostname === "127.0.0.1" ||
     currentHostname.endsWith(".run.app") ||
+    currentHostname.endsWith(".vercel.app") ||
     currentHostname.includes("staging") ||
     currentHostname.includes("preview") ||
     currentHostname.includes("-git-"));

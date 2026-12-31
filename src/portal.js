@@ -271,7 +271,7 @@ const PROD_HOSTS=new Set(['mento-schoolflow.vercel.app','mento-schoolflow-mento-
 const currentHostname=String(window.location.hostname||'').toLowerCase();
 const isKnownProdHost=PROD_HOSTS.has(currentHostname);
 const isReadOnlyProdPreview=typeof __SCHOOLFLOW_READ_ONLY_PREVIEW__!=='undefined'&&__SCHOOLFLOW_READ_ONLY_PREVIEW__;
-const isStagingOrLocalHost=!isKnownProdHost&&(currentHostname==='localhost'||currentHostname==='127.0.0.1'||currentHostname.endsWith('.run.app')||currentHostname.includes('staging')||currentHostname.includes('preview')||currentHostname.includes('-git-'));
+const isStagingOrLocalHost=!isKnownProdHost&&(currentHostname==='localhost'||currentHostname==='127.0.0.1'||currentHostname.endsWith('.run.app')||currentHostname.endsWith('.vercel.app')||currentHostname.includes('staging')||currentHostname.includes('preview')||currentHostname.includes('-git-'));
 const isProductionHost=!isStagingOrLocalHost&&(__SCHOOLFLOW_ENV__==='production'||(__SCHOOLFLOW_ENV__!=='preview'&&isKnownProdHost));
 const rawConfiguredUrl=typeof __SCHOOLFLOW_SUPABASE_URL__==='string'?__SCHOOLFLOW_SUPABASE_URL__.trim():'';
 const rawConfiguredKey=typeof __SCHOOLFLOW_SUPABASE_ANON_KEY__==='string'?__SCHOOLFLOW_SUPABASE_ANON_KEY__.trim():'';

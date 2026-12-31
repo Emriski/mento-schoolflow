@@ -130,6 +130,8 @@ export function classifyLearnDatabaseError({
   path = "",
   projectRef = "",
   environment = "",
+  host = "",
+  readOnlyPreview = false,
   networkError = false,
 } = {}) {
   const target = parsePostgrestTarget(path);
@@ -139,6 +141,8 @@ export function classifyLearnDatabaseError({
     targetKind: target.kind,
     ...(environment ? { environment } : {}),
     ...(projectRef ? { projectRef } : {}),
+    ...(host ? { host } : {}),
+    ...(readOnlyPreview ? { readOnlyPreview: true } : {}),
   };
 
   if (networkError || status === 0) {
@@ -238,10 +242,19 @@ export function classifyLearnDatabaseError({
     /could not find the table/i.test(combined) ||
     /relation\s+["']?(?:public\.)?[a-z0-9_]+["']?\s+does not exist/i.test(combined);
   if (isMissingTable && LEARN_CORE_TABLES.has(target.name)) {
+    if (projectRef === "rkwcfkkckfitcgvstekr" && readOnlyPreview) {
+      return {
+        statusCode: 503,
+        code: "LEARN_SCHEMA_MISSING",
+        message: `This deployment${host ? ` (${host})` : ""} is running in Read-Only Production Preview mode (SCHOOLFLOW_READ_ONLY_PREVIEW=true) connected to Production Supabase (${projectRef}), where SchoolFlow Learn is not yet enabled. To open SchoolFlow Learn on Staging, unset SCHOOLFLOW_READ_ONLY_PREVIEW in your Preview environment variables and redeploy.`,
+        diagnostic: { ...safeDiagnostic, category: "missing_table", pgCode: pgCode || "PGRST205" },
+      };
+    }
+    const hostSuffix = host ? ` for host ${host}` : "";
     const envHint =
       projectRef === "rkwcfkkckfitcgvstekr"
-        ? ` (table ${target.name} is not provisioned on Production Supabase project ${projectRef}; confirm Staging deployments connect to Staging Supabase)`
-        : ` (table ${target.name} was not found${projectRef ? ` on project ${projectRef}` : ""})`;
+        ? ` (table ${target.name} is not provisioned on Production Supabase project ${projectRef}${hostSuffix}; open a Staging deployment connected to Staging Supabase jzrxzbejnudzkhbjyxai)`
+        : ` (table ${target.name} was not found${projectRef ? ` on project ${projectRef}` : ""}${hostSuffix})`;
     return {
       statusCode: 503,
       code: "LEARN_SCHEMA_MISSING",
@@ -328,7 +341,7 @@ function encodeStorageObjectPath(objectPath) {
 }
 
 function buildSupabaseRestStore(req) {
-  const { url, anonKey, projectRef, environment } = getSupabaseServerConfig(req);
+  const { url, anonKey, projectRef, environment, host, readOnlyPreview } = getSupabaseServerConfig(req);
   const serviceKey = getMatchingServiceRoleKey(url);
   const userToken = extractBearerToken(req);
 
@@ -359,6 +372,8 @@ function buildSupabaseRestStore(req) {
         path,
         projectRef,
         environment,
+        host,
+        readOnlyPreview,
         networkError: true,
       });
       throw httpError(classified.statusCode, classified.message, classified.code, classified.diagnostic);
@@ -371,6 +386,8 @@ function buildSupabaseRestStore(req) {
         path,
         projectRef,
         environment,
+        host,
+        readOnlyPreview,
       });
       throw httpError(classified.statusCode, classified.message, classified.code, classified.diagnostic);
     }

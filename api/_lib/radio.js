@@ -1097,6 +1097,12 @@ function serializeFallbackChannel(channel, userId, userRole, staffById, schoolNa
     const reads = fallbackVoiceReadsByMessage.get(m.id);
     return !(reads && reads.has(userId));
   }).length;
+  let lastMessageAt = null;
+  for (const m of msgs) {
+    if (m.created_at && (!lastMessageAt || Date.parse(m.created_at) > Date.parse(lastMessageAt))) {
+      lastMessageAt = m.created_at;
+    }
+  }
 
   let displayName = channel.name;
   let peerUserId = null;
@@ -1168,6 +1174,7 @@ function serializeFallbackChannel(channel, userId, userRole, staffById, schoolNa
         }
       : null,
     unread_voice_count: unreadVoiceCount,
+    last_message_at: lastMessageAt,
   };
 }
 
@@ -1734,11 +1741,20 @@ export async function handleRadioRequest(req, res) {
           });
           const categoryByChannelId = new Map(visibleChannels.map((c) => [c.id, c.channel_category]));
           const unreadByChannel = new Map();
+          const lastMessageAtByChannel = new Map();
+          const nowMs = Date.now();
           for (const vm of Array.isArray(msgRes.json) ? msgRes.json : []) {
-            if (vm.sender_user_id === auth.userId || readSet.has(String(vm.id))) continue;
+            if (vm.expires_at && Date.parse(vm.expires_at) <= nowMs) continue;
             const cat = categoryByChannelId.get(vm.channel_id);
             if (!cat) continue;
             if (!canUserReadChannelMessage(cat, vm.sender_user_id, auth.userId, normalizedRole)) continue;
+            if (vm.created_at) {
+              const prevTs = lastMessageAtByChannel.get(vm.channel_id);
+              if (!prevTs || Date.parse(vm.created_at) > Date.parse(prevTs)) {
+                lastMessageAtByChannel.set(vm.channel_id, vm.created_at);
+              }
+            }
+            if (vm.sender_user_id === auth.userId || readSet.has(String(vm.id))) continue;
             unreadByChannel.set(vm.channel_id, (unreadByChannel.get(vm.channel_id) || 0) + 1);
           }
 
@@ -1863,6 +1879,7 @@ export async function handleRadioRequest(req, res) {
                   ["owner", "moderator"].includes(myMem?.member_role || "")),
               lock: activeLock,
               unread_voice_count: unreadByChannel.get(ch.id) || 0,
+              last_message_at: lastMessageAtByChannel.get(ch.id) || null,
             };
           });
 
@@ -1904,6 +1921,7 @@ export async function handleRadioRequest(req, res) {
             teacherBroadcastAudiences: isRadioTeacherRole(normalizedRole)
               ? buildTeacherBroadcastAudienceOptions(auth.schoolId, channels)
               : [],
+            totalUnreadVoiceCount: channels.reduce((sum, c) => sum + (Number(c.unread_voice_count) || 0), 0),
             channels,
           });
         }
@@ -1980,6 +1998,7 @@ export async function handleRadioRequest(req, res) {
       teacherBroadcastAudiences: isRadioTeacherRole(normalizedRole)
         ? buildTeacherBroadcastAudienceOptions(auth.schoolId, channels)
         : [],
+      totalUnreadVoiceCount: channels.reduce((sum, c) => sum + (Number(c.unread_voice_count) || 0), 0),
       channels,
     });
   }

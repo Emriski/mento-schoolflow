@@ -14436,6 +14436,9 @@ test("87. SchoolFlow Radio Teacher-Controlled Staff Broadcast Audiences (All Sta
   // 9. UI & SQL Migration Contract Assertions
   const uiSrc = fs.readFileSync(path.resolve("src/radio-ui.js"), "utf8");
   assert.match(uiSrc, /sfRadioTeacherAudienceSelector/, "Teacher Radio UI must render audience selector");
+  assert.match(uiSrc, /sfRadioAudienceAllStaffBtn/, "Teacher Radio UI must render dedicated All Staff audience option");
+  assert.match(uiSrc, /sfRadioActiveAudienceBanner/, "Teacher Radio UI must display selected broadcast audience banner in console");
+  assert.match(uiSrc, /Broadcast to All Staff/, "Teacher Radio UI must guide teachers from listen-only feed to All Staff broadcast");
   assert.match(uiSrc, /data-radio-select-teacher-audience/, "Teacher Radio UI must bind audience selection actions");
   assert.match(uiSrc, /Select Audience First/, "PTT button must stay guarded until audience is selected");
   assert.match(uiSrc, /Audience: \$\{esc\(msgAudienceLabel\)\}/, "Voice messages must display selected audience to recipients");
@@ -14457,6 +14460,275 @@ test("87. SchoolFlow Radio Teacher-Controlled Staff Broadcast Audiences (All Sta
     "Migration must never drop trg_radio_channel_members_guard_role_update"
   );
 });
+
+test("88. SchoolFlow Radio mobile teacher ergonomics, RBAC-safe last_message_at metadata, haptic feedback & zero new SQL migrations", async () => {
+  const { handleRadioRequest } = await import("../api/_lib/radio.js");
+  const { createRadioEngine } = await import("../src/radio-engine.js");
+
+  const SCHOOL_M = "88888888-8888-4888-8888-888888888801";
+  const USERS = {
+    admin: { id: "88888888-8888-4888-8888-888888888810", role: "admin", school_id: SCHOOL_M, full_name: "Principal M" },
+    teacher1: { id: "88888888-8888-4888-8888-888888888811", role: "teacher", school_id: SCHOOL_M, full_name: "Teacher One" },
+    teacher2: { id: "88888888-8888-4888-8888-888888888812", role: "teacher", school_id: SCHOOL_M, full_name: "Teacher Two" },
+  };
+  const staffRows = Object.values(USERS).map((u) => ({
+    id: u.id,
+    school_id: u.school_id,
+    role: u.role,
+    full_name: u.full_name,
+    is_active: true,
+  }));
+
+  const makeJwt = (sub) =>
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." +
+    Buffer.from(
+      JSON.stringify({
+        sub,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        iss: "https://jzrxzbejnudzkhbjyxai.supabase.co/auth/v1",
+      })
+    ).toString("base64url") +
+    ".sig";
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const authHeader = String(init?.headers?.Authorization || init?.headers?.authorization || "");
+    const tok = authHeader.replace(/^Bearer\s+/i, "").trim();
+    const payload = tok.split(".")[1] ? JSON.parse(Buffer.from(tok.split(".")[1], "base64url").toString("utf8")) : {};
+    const caller = Object.values(USERS).find((x) => x.id === payload.sub);
+
+    if (u.includes("/auth/v1/user")) {
+      if (!caller) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+      return new Response(JSON.stringify({ id: caller.id, email: `${caller.role}@schoolm.edu` }), { status: 200 });
+    }
+    if (u.includes("/rest/v1/profiles?")) {
+      const idMatch = u.match(/id=eq\.([^&]+)/);
+      if (idMatch) {
+        const targetId = decodeURIComponent(idMatch[1]);
+        const found = staffRows.find((r) => r.id === targetId);
+        return new Response(JSON.stringify(found ? [found] : []), { status: 200 });
+      }
+      return new Response(JSON.stringify(staffRows), { status: 200 });
+    }
+    if (u.includes("/rest/v1/school_memberships?")) {
+      const uidMatch = u.match(/user_id=eq\.([^&]+)/);
+      if (uidMatch) {
+        const uid = decodeURIComponent(uidMatch[1]);
+        const found = staffRows.find((r) => r.id === uid);
+        return new Response(
+          JSON.stringify(found ? [{ school_id: found.school_id, user_id: found.id, role_key: found.role, status: "active" }] : []),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify(staffRows.map((r) => ({ school_id: r.school_id, user_id: r.id, role_key: r.role, status: "active" }))),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/rest/v1/schools?")) {
+      return new Response(JSON.stringify([{ id: SCHOOL_M, name: "School M Academy" }]), { status: 200 });
+    }
+    if (u.includes("/rest/v1/rpc/schoolflow_radio_") || u.includes("/rest/v1/radio_")) {
+      return new Response(JSON.stringify({ message: 'relation "radio_channels" does not exist' }), {
+        status: 404,
+      });
+    }
+    return new Response("[]", { status: 200 });
+  };
+
+  async function callRadio(user, { method = "GET", url = "/api/radio?view=bootstrap", body = null } = {}) {
+    let statusCode = 200;
+    let out = null;
+    const req = {
+      method,
+      url,
+      headers: { host: "localhost:3000", authorization: `Bearer ${makeJwt(user.id)}` },
+      body,
+    };
+    const res = {
+      writeHead(code) {
+        statusCode = code;
+      },
+      end(raw) {
+        out = raw ? JSON.parse(String(raw)) : null;
+      },
+    };
+    await handleRadioRequest(req, res);
+    return { statusCode, json: out };
+  }
+
+  try {
+    // 1. Teacher 1 selects Administrators Only and posts a voice message
+    const selAdmins = await callRadio(USERS.teacher1, {
+      method: "POST",
+      url: "/api/radio",
+      body: { action: "select_teacher_audience", audience: "admins_only" },
+    });
+    assert.equal(selAdmins.statusCode, 200);
+    const teacherAdminsChId = selAdmins.json.channel?.id || selAdmins.json.channelId;
+
+    const intent = await callRadio(USERS.teacher1, {
+      method: "POST",
+      url: "/api/radio",
+      body: {
+        action: "create_upload_intent",
+        channelId: teacherAdminsChId,
+        mimeType: "audio/webm",
+        fileSizeBytes: 512,
+        durationMs: 1800,
+        broadcastAudience: "admins_only",
+      },
+    });
+    assert.equal(intent.statusCode, 200);
+
+    const finalized = await callRadio(USERS.teacher1, {
+      method: "POST",
+      url: "/api/radio",
+      body: {
+        action: "finalize_voice_message",
+        intentId: intent.json.intent.id,
+        fileSizeBytes: 512,
+        durationMs: 1800,
+        broadcastAudience: "admins_only",
+        audioBase64: Buffer.from("mock-audio-admins-only").toString("base64"),
+      },
+    });
+    assert.equal(finalized.statusCode, 201);
+
+    // 2. Verify RBAC-safe last_message_at + totalUnreadVoiceCount across Teacher 1, Admin, and Teacher 2
+    const t1Boot = await callRadio(USERS.teacher1);
+    const adminBoot = await callRadio(USERS.admin);
+    const t2Boot = await callRadio(USERS.teacher2);
+
+    const t1AdminsCh = t1Boot.json.channels.find((c) => c.id === teacherAdminsChId);
+    const adminAdminsCh = adminBoot.json.channels.find((c) => c.id === teacherAdminsChId);
+    const t2AdminsCh = t2Boot.json.channels.find((c) => c.id === teacherAdminsChId);
+
+    assert.ok(t1AdminsCh?.last_message_at, "Sender Teacher 1 should see last_message_at on their own teacher_admins message");
+    assert.ok(adminAdminsCh?.last_message_at, "Admin should see last_message_at on teacher_admins message");
+    assert.ok(adminAdminsCh.unread_voice_count >= 1, "Admin should see unread voice count for teacher_admins message");
+    assert.ok(adminBoot.json.totalUnreadVoiceCount >= 1, "Bootstrap must expose totalUnreadVoiceCount");
+    assert.equal(
+      t2AdminsCh?.last_message_at,
+      null,
+      "Fellow Teacher 2 MUST NOT see last_message_at for Teacher 1's Administrators Only broadcast"
+    );
+    assert.equal(
+      t2AdminsCh?.unread_voice_count,
+      0,
+      "Fellow Teacher 2 MUST see 0 unread messages on teacher_admins"
+    );
+
+    // 3. Teacher 1 opens Private 1:1 with Teacher 2 and posts a voice message -> Teacher 2 gets last_message_at + unread count
+    const privOpen = await callRadio(USERS.teacher1, {
+      method: "POST",
+      url: "/api/radio",
+      body: { action: "open_private", targetUserId: USERS.teacher2.id },
+    });
+    assert.equal(privOpen.statusCode, 200);
+    const privChId = privOpen.json.channel.id;
+
+    const privIntent = await callRadio(USERS.teacher1, {
+      method: "POST",
+      url: "/api/radio",
+      body: {
+        action: "create_upload_intent",
+        channelId: privChId,
+        mimeType: "audio/webm",
+        fileSizeBytes: 512,
+        durationMs: 1400,
+      },
+    });
+    assert.equal(privIntent.statusCode, 200);
+    const privFin = await callRadio(USERS.teacher1, {
+      method: "POST",
+      url: "/api/radio",
+      body: {
+        action: "finalize_voice_message",
+        intentId: privIntent.json.intent.id,
+        fileSizeBytes: 512,
+        durationMs: 1400,
+        audioBase64: Buffer.from("mock-audio-private-1to1").toString("base64"),
+      },
+    });
+    assert.equal(privFin.statusCode, 201);
+
+    const t2BootAfterPriv = await callRadio(USERS.teacher2);
+    const t2PrivCh = t2BootAfterPriv.json.channels.find((c) => c.id === privChId);
+    assert.ok(t2PrivCh?.last_message_at, "Teacher 2 must receive last_message_at on active private channel");
+    assert.equal(t2PrivCh?.unread_voice_count, 1);
+    assert.ok(t2BootAfterPriv.json.totalUnreadVoiceCount >= 1);
+
+    // 4. Tactile haptic helper fires on PTT start/stop without breaking when navigator.vibrate is present
+    const vibrateCalls = [];
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, "navigator", {
+      value: { vibrate: (p) => { vibrateCalls.push(p); return true; } },
+      configurable: true,
+    });
+    try {
+      const engine = createRadioEngine({
+        getSchoolId: () => SCHOOL_M,
+        getUserId: () => USERS.teacher1.id,
+        getAccessToken: async () => makeJwt(USERS.teacher1.id),
+        apiFetch: async (url, opts = {}) => {
+          const parsedBody = opts.body ? JSON.parse(opts.body) : undefined;
+          const out = await callRadio(USERS.teacher1, { method: opts.method || "GET", url, body: parsedBody });
+          return { ok: out.statusCode >= 200 && out.statusCode < 300, status: out.statusCode, json: async () => out.json };
+        },
+        getUserMediaFn: async () => ({
+          getTracks: () => [{ readyState: "live", stop: () => {} }],
+          getAudioTracks: () => [],
+        }),
+        mediaRecorderFactory: () => {
+          const rec = {
+            state: "inactive",
+            start() { this.state = "recording"; },
+            stop() { this.state = "inactive"; this.onstop?.(); },
+          };
+          return rec;
+        },
+      });
+      await engine.start();
+      const selAll = await engine.selectTeacherBroadcastAudience("all_staff");
+      assert.equal(selAll.ok, true);
+      const started = await engine.startTransmission(selAll.channel.id, { broadcastAudience: "all_staff" });
+      assert.equal(started.ok, true);
+      await engine.stopTransmission({ abort: true });
+      engine.stop();
+      assert.ok(vibrateCalls.includes(25), "PTT floor grant should trigger 25ms tactile haptic pulse");
+      assert.ok(vibrateCalls.includes(15), "PTT release should trigger 15ms tactile haptic pulse");
+    } finally {
+      Object.defineProperty(globalThis, "navigator", { value: origNav, configurable: true });
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 5. Frontend Mobile Teacher Ergonomics UI & CSS Contracts
+  const uiSrc = fs.readFileSync(path.resolve("src/radio-ui.js"), "utf8");
+  assert.match(uiSrc, /id="sfRadioQuickStrip"/, "Radio UI must render one-tap quick switch strip");
+  assert.match(uiSrc, /id="sfRadioMobileRailToggle"/, "Radio UI must provide collapsible mobile Channels & Staff drawer toggle");
+  assert.match(uiSrc, /id="sfRadioQuickBusyBtn"/, "Radio UI must provide one-tap In Class availability toggle");
+  assert.match(uiSrc, /id="sfRadioPlaybackRateBtn"/, "Radio UI must provide 1x/1.25x/1.5x playback speed control");
+  assert.match(uiSrc, /id="sfRadioPlayNextUnreadBtn"/, "Radio UI must provide Play Unread sequential queue button");
+  assert.match(uiSrc, /data-radio-quick-audience="all_staff"/, "Quick strip must provide one-tap All Staff audience shortcut");
+  assert.match(uiSrc, /addEventListener\("contextmenu"/, "PTT button must suppress Android long-press context menu");
+
+  const cssSrc = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.match(cssSrc, /\.sf-radio-stage\s*\{[^}]*order:\s*-1;/, "Mobile CSS must place PTT stage first before channel rail");
+  assert.match(cssSrc, /\.sf-radio-rail\.is-mobile-open\s*\{[^}]*display:\s*flex;/, "Mobile CSS must toggle channel rail cleanly");
+  assert.match(cssSrc, /\.sf-radio-ptt-btn\s*\{[^}]*width:\s*156px;/, "Mobile CSS must enlarge Hold-to-Talk button to 156px");
+  assert.match(cssSrc, /:root\.dark \.sf-radio-quick-strip/, "Dark mode must style quick strip with high contrast");
+
+  // 6. Zero new SQL migrations check (must remain exactly 60 local migrations)
+  const migrationFiles = fs
+    .readdirSync(path.resolve("supabase/migrations"))
+    .filter((f) => f.endsWith(".sql"));
+  assert.equal(migrationFiles.length, 60, "Zero new SQL migrations may be added in this ergonomics pass");
+});
+
 
 
 

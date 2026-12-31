@@ -139,8 +139,9 @@ manifest = {
     "radio_security_trigger_fix_included": True,
     "radio_teacher_and_parent_broadcast_included": True,
     "radio_teacher_broadcast_audiences_included": True,
+    "radio_mobile_teacher_ergonomics_included": True,
     "pwa_install_detection_fix_included": True,
-    "test_suite_summary": "87/87 automated tests passing (includes Test 84 Radio authorization & resilience, Test 85 Teacher Communication & Admin-to-Parent Broadcast, Test 86 PWA install-state detection, and Test 87 Teacher-Controlled Staff Broadcast Audiences)",
+    "test_suite_summary": "88/88 automated tests passing (includes Test 84 Radio authorization & resilience, Test 85 Teacher Communication & Admin-to-Parent Broadcast, Test 86 PWA install-state detection, Test 87 Teacher-Controlled Staff Broadcast Audiences, and Test 88 Mobile Teacher Radio Ergonomics with zero new SQL migrations)",
     "files": files_manifest,
 }
 

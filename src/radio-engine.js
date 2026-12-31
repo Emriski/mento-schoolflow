@@ -98,6 +98,16 @@ function playRadioTone(kind = "roger") {
   }
 }
 
+function triggerRadioHaptic(patternMs) {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(patternMs);
+    }
+  } catch {
+    // Ignore devices or browsers without Vibration API support
+  }
+}
+
 function mapMicErrorMessage(err) {
   const name = String(err?.name || "");
   if (name === "NotAllowedError" || name === "PermissionDeniedError") {
@@ -1237,6 +1247,7 @@ export function createRadioEngine({
     }
 
     playRadioTone(activeIsEmergency ? "emergency" : "start");
+    triggerRadioHaptic(activeIsEmergency ? [35, 40, 35] : 25);
 
     // Broadcast floor start to listeners across school/channel (or parent broadcast topic)
     if (ch.channel_category === "parents_broadcast") {
@@ -1429,6 +1440,7 @@ export function createRadioEngine({
     }
 
     playRadioTone("roger");
+    triggerRadioHaptic(15);
     if (ch?.channel_category === "parents_broadcast") {
       sendParentBroadcastSignal("radio:parent-floor-end", { channelId: cid, transmissionId: txId });
     } else if (ch?.channel_category !== "teacher_admins") {

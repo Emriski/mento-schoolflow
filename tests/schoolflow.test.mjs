@@ -63,11 +63,17 @@ import {
 import {
   handleRadioRequest,
   __resetFallbackRadioForTests,
+  getDeterministicTeachersChannelId,
+  getDeterministicParentsBroadcastChannelId,
 } from "../api/_lib/radio.js";
 import {
   RADIO_STAFF_ROLES,
   shouldDeliverRadioAudioAlert,
   selectRecommendedRadioTransport,
+  canAccessTeachersChannel,
+  canTransmitTeachersChannel,
+  canAccessParentsBroadcast,
+  canTransmitParentsBroadcast,
 } from "../src/radio-utils.js";
 import { createRadioEngine } from "../src/radio-engine.js";
 import { mountNotificationCenter } from "../src/notifications-center.js";
@@ -76,6 +82,12 @@ import {
   resolveInitialTheme,
   initThemeToggle,
 } from "../src/theme-toggle.js";
+import {
+  isStandalonePwa,
+  isIosSafari,
+  checkRelatedInstalledApps,
+  mountPwaInstallPrompt,
+} from "../src/pwa-helper.js";
 import {
   getDefaultCategoriesForRole,
   getDefaultPresetsForRole,
@@ -8721,9 +8733,22 @@ test("67. SchoolFlow Radio API: enforces staff-only access, tenant isolation, at
   const unauth = await callRadio(USERS.adminA, { token: "" });
   assert.equal(unauth.statusCode, 401);
 
-  // 2. Parent & Student strictly excluded (403)
+  // 2. Parent gets strictly receive-only Parents Broadcast (never staff channels or transmit); Student strictly excluded (403)
   const parentBoot = await callRadio(USERS.parentA);
-  assert.equal(parentBoot.statusCode, 403);
+  assert.equal(parentBoot.statusCode, 200);
+  assert.equal(parentBoot.json.me.role, "parent");
+  assert.equal(parentBoot.json.me.receiveOnly, true);
+  assert.equal(parentBoot.json.staff.length, 0);
+  assert.equal(parentBoot.json.channels.length, 1);
+  assert.equal(parentBoot.json.channels[0].channel_category, "parents_broadcast");
+  assert.equal(parentBoot.json.channels[0].can_transmit, false);
+  const parentTxDenied = await callRadio(USERS.parentA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: parentBoot.json.channels[0].id },
+  });
+  assert.equal(parentTxDenied.statusCode, 403);
+  assert.equal(parentTxDenied.json.code, "PARENT_RECEIVE_ONLY");
   const studentBoot = await callRadio(USERS.studentA);
   assert.equal(studentBoot.statusCode, 403);
 
@@ -12477,6 +12502,7 @@ test("84. SchoolFlow Radio Authorization & Resilience: reproduces and fixes inte
       }
       if (s.includes("/rest/v1/profiles?")) {
         if (s.includes(`id=eq.${user.id}`)) {
+          if (user.role === "parent" || user.role === "student") return jsonResponse([]);
           return jsonResponse([{ id: user.id, school_id: user.schoolId, role: user.role, full_name: user.fullName }]);
         }
         if (s.includes(`school_id=eq.${SCHOOL_B}`)) {
@@ -12488,7 +12514,14 @@ test("84. SchoolFlow Radio Authorization & Resilience: reproduces and fixes inte
         return jsonResponse([{ school_id: user.schoolId, role_key: user.role, status: "active" }]);
       }
       if (s.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+        if (user.role === "parent" || user.role === "student") return jsonResponse([]);
         return jsonResponse([{ school_id: user.schoolId, school_role: user.role }]);
+      }
+      if (s.includes("/rest/v1/student_guardians?")) {
+        return jsonResponse(user.role === "parent" ? [{ school_id: user.schoolId, student_id: "33333333-3333-4333-8333-333333333333" }] : []);
+      }
+      if (s.includes("/rest/v1/student_accounts?")) {
+        return jsonResponse(user.role === "student" ? [{ school_id: user.schoolId, student_id: "44444444-4444-4444-8444-444444444444" }] : []);
       }
       return jsonResponse({ code: "PGRST205", message: "Could not find the table in schema cache" }, 404);
     };
@@ -12512,7 +12545,7 @@ test("84. SchoolFlow Radio Authorization & Resilience: reproduces and fixes inte
   // --- SCENARIOS 1, 2, 3, 4: All authorized staff roles join and transmit ---
   const bootAdminA = await callRadioFallback(USERS.adminA);
   assert.equal(bootAdminA.statusCode, 200);
-  const broadcastAId = bootAdminA.json.channels.find((c) => c.channel_type === "broadcast")?.id;
+  const broadcastAId = bootAdminA.json.channels.find((c) => c.channel_category === "broadcast")?.id;
   assert.ok(broadcastAId, "Admin must receive deterministic School A broadcast channel");
 
   // Scenario 1 (Admin) & Scenario 2 (Head Teacher) can transmit on Broadcast
@@ -12594,18 +12627,27 @@ test("84. SchoolFlow Radio Authorization & Resilience: reproduces and fixes inte
   });
   assert.equal(nonMemberPriv.statusCode, 403, "Non-member staff MUST NEVER transmit on another pair's Private channel");
 
-  // --- SCENARIO 10: Unauthorized Parent & Student strictly blocked ---
-  for (const outsider of [USERS.parentA, USERS.studentA]) {
-    const outBoot = await callRadioFallback(outsider);
-    assert.equal(outBoot.statusCode, 403, `${outsider.role} must be blocked from Radio bootstrap`);
-    const outUpload = await callRadioFallback(outsider, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: broadcastAId, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1500 } });
-    assert.equal(outUpload.statusCode, 403, `${outsider.role} must be blocked from transmitting`);
-  }
+  // --- SCENARIO 10: Student strictly excluded; Parent strictly receive-only on Parents Broadcast and blocked from all staff channels/transmit ---
+  const studentBootOut = await callRadioFallback(USERS.studentA);
+  assert.equal(studentBootOut.statusCode, 403, "student must be blocked from Radio bootstrap");
+  const studentUploadOut = await callRadioFallback(USERS.studentA, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: broadcastAId, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1500 } });
+  assert.equal(studentUploadOut.statusCode, 403, "student must be blocked from transmitting");
+
+  const parentBootOut = await callRadioFallback(USERS.parentA);
+  assert.equal(parentBootOut.statusCode, 200, "active parent receives receive-only Parents Broadcast bootstrap");
+  assert.equal(parentBootOut.json.channels.length, 1);
+  assert.equal(parentBootOut.json.channels[0].channel_category, "parents_broadcast");
+  assert.equal(parentBootOut.json.channels[0].can_transmit, false);
+  assert.equal(parentBootOut.json.staff.length, 0);
+  const parentStaffMsgsOut = await callRadioFallback(USERS.parentA, { method: "GET", url: `/api/radio?view=messages&channelId=${broadcastAId}` });
+  assert.equal(parentStaffMsgsOut.statusCode, 403, "parent must be blocked from reading staff broadcast messages");
+  const parentUploadOut = await callRadioFallback(USERS.parentA, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: broadcastAId, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1500 } });
+  assert.equal(parentUploadOut.statusCode, 403, "parent must be blocked from transmitting on any channel");
 
   // --- SCENARIO 11: Cross-school isolation ---
   const bootAdminB = await callRadioFallback(USERS.adminB);
   assert.equal(bootAdminB.statusCode, 200);
-  const broadcastBId = bootAdminB.json.channels.find((c) => c.channel_type === "broadcast")?.id;
+  const broadcastBId = bootAdminB.json.channels.find((c) => c.channel_category === "broadcast")?.id;
   assert.ok(broadcastBId);
   assert.notEqual(broadcastAId, broadcastBId, "Deterministic Broadcast UUIDs must be strictly isolated per school");
 
@@ -13026,6 +13068,849 @@ test("84. SchoolFlow Radio Authorization & Resilience: reproduces and fixes inte
   assert.match(sql, /pg_catalog\.current_user IN \('postgres', 'supabase_admin', 'service_role'\)/, "Guard trigger must allow vetted SECURITY DEFINER RPC syncs while blocking authenticated self-escalation");
   assert.match(sql, /WHERE p\.id = p_target_user_id\s+AND p\.school_id = p_school_id/, "Private channel target profile lookup must be tenant-bound to p_school_id");
 });
+
+test("85. SchoolFlow Radio Teacher Communication, Admin-to-Parent Broadcast, Immediate Parent Revocation & Multi-School Isolation", async () => {
+  __resetFallbackRadioForTests();
+
+  const SCHOOL_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+  const SCHOOL_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+  const SCHOOL_NAMES = {
+    [SCHOOL_A]: "Greenfield Academy",
+    [SCHOOL_B]: "Lakeside College",
+  };
+
+  const USERS = {
+    adminA: { id: "10000000-0000-4000-8000-000000000101", schoolId: SCHOOL_A, role: "admin", portal: "staff", fullName: "Principal Ada" },
+    headA: { id: "10000000-0000-4000-8000-000000000102", schoolId: SCHOOL_A, role: "head_teacher", portal: "staff", fullName: "Head Teacher Musa" },
+    teacherA1: { id: "10000000-0000-4000-8000-000000000103", schoolId: SCHOOL_A, role: "teacher", portal: "staff", fullName: "Mr. Chidi" },
+    teacherA2: { id: "10000000-0000-4000-8000-000000000104", schoolId: SCHOOL_A, role: "teacher", portal: "staff", fullName: "Mrs. Ngozi" },
+    teacherA3: { id: "10000000-0000-4000-8000-000000000105", schoolId: SCHOOL_A, role: "teacher", portal: "staff", fullName: "Mr. Tunde" },
+    securityA: { id: "10000000-0000-4000-8000-000000000106", schoolId: SCHOOL_A, role: "security", portal: "staff", fullName: "Officer Dan" },
+    parentA1: { id: "10000000-0000-4000-8000-000000000107", schoolId: SCHOOL_A, role: "parent", portal: "parent", fullName: "Mrs. Amaka Parent", studentId: "30000000-0000-4000-8000-000000000101" },
+    parentA2: { id: "10000000-0000-4000-8000-000000000108", schoolId: SCHOOL_A, role: "parent", portal: "parent", fullName: "Mr. Emeka Parent", studentId: "30000000-0000-4000-8000-000000000102" },
+    studentA: { id: "10000000-0000-4000-8000-000000000109", schoolId: SCHOOL_A, role: "student", portal: "student", fullName: "Student Kemi" },
+
+    adminB: { id: "20000000-0000-4000-8000-000000000201", schoolId: SCHOOL_B, role: "admin", portal: "staff", fullName: "Principal Bola" },
+    teacherB1: { id: "20000000-0000-4000-8000-000000000202", schoolId: SCHOOL_B, role: "teacher", portal: "staff", fullName: "Mr. Yusuf" },
+    parentB1: { id: "20000000-0000-4000-8000-000000000203", schoolId: SCHOOL_B, role: "parent", portal: "parent", fullName: "Mrs. Zainab Parent", studentId: "30000000-0000-4000-8000-000000000201" },
+  };
+
+  // Dynamic parent state so Scenario 9 can revoke parents mid-session via membership, guardian link, or student active status
+  const parentState = {
+    [USERS.parentA1.id]: { membershipStatus: "active", guardianLinked: true, studentActive: true },
+    [USERS.parentA2.id]: { membershipStatus: "active", guardianLinked: true, studentActive: true },
+    [USERS.parentB1.id]: { membershipStatus: "active", guardianLinked: true, studentActive: true },
+  };
+
+  const makeJwt = (sub) => {
+    const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+    const p = Buffer.from(JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+    return `${h}.${p}.sig`;
+  };
+
+  function makeFetchForUser(u) {
+    return async (url) => {
+      const s = String(url);
+      if (s.includes("/auth/v1/user")) {
+        return jsonResponse({ id: u.id, email: `${u.role}@school.test`, user_metadata: { full_name: u.fullName } });
+      }
+      if (s.includes("/rest/v1/schools?")) {
+        const match = s.match(/id=eq\.([0-9a-f-]+)/i);
+        const sid = match ? match[1] : u.schoolId;
+        return jsonResponse([{ id: sid, name: SCHOOL_NAMES[sid] || "School" }]);
+      }
+      if (s.includes("/rest/v1/profiles?")) {
+        if (s.includes("school_id=eq.")) {
+          const match = s.match(/school_id=eq\.([0-9a-f-]+)/i);
+          const sid = match ? match[1] : u.schoolId;
+          return jsonResponse(
+            Object.values(USERS)
+              .filter((x) => x.portal === "staff" && x.schoolId === sid)
+              .map((x) => ({ id: x.id, school_id: x.schoolId, role: x.role, full_name: x.fullName }))
+          );
+        }
+        return jsonResponse(u.portal === "staff" ? [{ id: u.id, school_id: u.schoolId, role: u.role, full_name: u.fullName }] : []);
+      }
+      if (s.includes("/rest/v1/school_memberships?")) {
+        if (s.includes("role_key=eq.parent") && u.portal === "parent") {
+          const st = parentState[u.id];
+          return jsonResponse(st ? [{ school_id: u.schoolId, user_id: u.id, role_key: "parent", status: st.membershipStatus }] : []);
+        }
+        if (s.includes("school_id=eq.") && !s.includes("user_id=eq.")) {
+          const match = s.match(/school_id=eq\.([0-9a-f-]+)/i);
+          const sid = match ? match[1] : u.schoolId;
+          return jsonResponse(
+            Object.values(USERS)
+              .filter((x) => x.portal === "staff" && x.schoolId === sid)
+              .map((x) => ({ user_id: x.id, school_id: x.schoolId, role_key: x.role, status: "active" }))
+          );
+        }
+        if (u.portal === "staff") {
+          return jsonResponse([{ school_id: u.schoolId, user_id: u.id, role_key: u.role, status: "active" }]);
+        }
+        if (u.portal === "parent") {
+          const st = parentState[u.id];
+          return jsonResponse(st ? [{ school_id: u.schoolId, user_id: u.id, role_key: "parent", status: st.membershipStatus }] : []);
+        }
+        return jsonResponse([]);
+      }
+      if (s.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+        if (u.portal === "staff") return jsonResponse([{ school_id: u.schoolId, school_role: u.role }]);
+        return jsonResponse([]);
+      }
+      if (s.includes("/rest/v1/rpc/schoolflow_my_school_id")) return jsonResponse(u.schoolId);
+      if (s.includes("/rest/v1/rpc/schoolflow_my_role")) return jsonResponse(u.role);
+      if (s.includes("/rest/v1/student_guardians?")) {
+        if (u.portal === "parent") {
+          const st = parentState[u.id];
+          return jsonResponse(st?.guardianLinked ? [{ school_id: u.schoolId, student_id: u.studentId }] : []);
+        }
+        return jsonResponse([]);
+      }
+      if (s.includes("/rest/v1/students?")) {
+        if (u.portal === "parent") {
+          const st = parentState[u.id];
+          return jsonResponse([{ id: u.studentId, school_id: u.schoolId, active: Boolean(st?.studentActive) }]);
+        }
+        return jsonResponse([]);
+      }
+      if (s.includes("/rest/v1/student_accounts?")) {
+        return jsonResponse(u.portal === "student" ? [{ school_id: u.schoolId, student_id: "40000000-0000-4000-8000-000000000101" }] : []);
+      }
+      return jsonResponse({ code: "PGRST205", message: "Could not find the table in schema cache" }, 404);
+    };
+  }
+
+  async function callRadio(u, { method = "GET", url = "/api/radio?view=bootstrap", body, schoolHeader } = {}) {
+    return withMockFetch(makeFetchForUser(u), async () => {
+      const res = makeRes();
+      await handleRadioRequest(
+        makeReq({
+          method,
+          url,
+          token: makeJwt(u.id),
+          headers: { "x-schoolflow-school-id": schoolHeader || u.schoolId },
+          body,
+        }),
+        res
+      );
+      return res.out;
+    });
+  }
+
+  // Pure helper contract assertions
+  assert.equal(canAccessTeachersChannel("teacher"), true);
+  assert.equal(canTransmitTeachersChannel("teacher"), true);
+  assert.equal(canAccessTeachersChannel("admin"), false);
+  assert.equal(canAccessTeachersChannel("head_teacher"), false);
+  assert.equal(canAccessTeachersChannel("parent"), false);
+  assert.equal(canAccessParentsBroadcast("admin"), true);
+  assert.equal(canTransmitParentsBroadcast("admin"), true);
+  assert.equal(canAccessParentsBroadcast("parent"), true);
+  assert.equal(canTransmitParentsBroadcast("parent"), false);
+  assert.equal(canAccessParentsBroadcast("teacher"), false);
+  assert.equal(canTransmitParentsBroadcast("teacher"), false);
+  assert.equal(canAccessParentsBroadcast("head_teacher"), false);
+  assert.equal(selectRecommendedRadioTransport({ channelType: "broadcast", channelCategory: "parents_broadcast", participantCount: 1 }), "ptt_burst");
+
+  // --- SCENARIO 1: Teachers communicating privately 1:1 ---
+  const privOpen = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "open_private", targetUserId: USERS.teacherA2.id },
+  });
+  assert.equal(privOpen.statusCode, 200);
+  const teacherPrivId = privOpen.json.channel.id;
+  assert.equal(privOpen.json.channel.channel_type, "private");
+  assert.equal(privOpen.json.channel.can_transmit, true);
+
+  const privFloor = await callRadio(USERS.teacherA1, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: teacherPrivId } });
+  assert.equal(privFloor.statusCode, 200);
+  const privIntent = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: teacherPrivId, mimeType: "audio/webm", fileSizeBytes: 3200, durationMs: 2100 },
+  });
+  assert.equal(privIntent.statusCode, 200);
+  const privFinal = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "finalize_voice_message", channelId: teacherPrivId, intentId: privIntent.json.intent.id, durationMs: 2100, mimeType: "audio/webm", fileSizeBytes: 3200 },
+  });
+  assert.equal(privFinal.statusCode, 201);
+  await callRadio(USERS.teacherA1, { method: "POST", url: "/api/radio", body: { action: "release_floor", channelId: teacherPrivId } });
+
+  // Teacher 2 reads & plays Teacher 1's 1:1 voice message
+  const privMsgsT2 = await callRadio(USERS.teacherA2, { method: "GET", url: `/api/radio?view=messages&channelId=${teacherPrivId}` });
+  assert.equal(privMsgsT2.statusCode, 200);
+  assert.equal(privMsgsT2.json.messages.length, 1);
+  assert.equal(privMsgsT2.json.messages[0].sender_name, "Mr. Chidi");
+
+  // Teacher 3 (not in the 1:1) is blocked
+  const privMsgsT3 = await callRadio(USERS.teacherA3, { method: "GET", url: `/api/radio?view=messages&channelId=${teacherPrivId}` });
+  assert.equal(privMsgsT3.statusCode, 403);
+
+  // --- SCENARIO 2: Teachers communicating in authorised teacher group channels ---
+  const tGroupCreate = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_group", name: "JSS Science Teachers", channelCategory: "colleague", memberUserIds: [USERS.teacherA2.id] },
+  });
+  assert.equal(tGroupCreate.statusCode, 201);
+  const tGroupId = tGroupCreate.json.channel.id;
+  assert.equal(tGroupCreate.json.channel.channel_category, "colleague");
+
+  // Teacher 2 participates and transmits in the authorized teacher group
+  const t2GrpFloor = await callRadio(USERS.teacherA2, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: tGroupId } });
+  assert.equal(t2GrpFloor.statusCode, 200);
+  const t2GrpIntent = await callRadio(USERS.teacherA2, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: tGroupId, mimeType: "audio/webm", fileSizeBytes: 2800, durationMs: 1800 },
+  });
+  assert.equal(t2GrpIntent.statusCode, 200);
+  await callRadio(USERS.teacherA2, { method: "POST", url: "/api/radio", body: { action: "release_floor", channelId: tGroupId } });
+
+  // Non-member Teacher 3 cannot access or transmit in the group
+  const t3GrpBlocked = await callRadio(USERS.teacherA3, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: tGroupId } });
+  assert.equal(t3GrpBlocked.statusCode, 403);
+
+  // Teacher CANNOT create department, broadcast, or parents_broadcast channels (no privilege escalation)
+  for (const forbiddenCat of ["department", "broadcast", "parents_broadcast", "teachers"]) {
+    const forbiddenGroup = await callRadio(USERS.teacherA1, {
+      method: "POST",
+      url: "/api/radio",
+      body: { action: "create_group", name: `Escalated ${forbiddenCat}`, channelCategory: forbiddenCat, memberUserIds: [USERS.teacherA2.id] },
+    });
+    assert.equal(forbiddenGroup.statusCode, 403, `Teacher must not create ${forbiddenCat} group`);
+  }
+
+  // --- SCENARIO 3: Teacher-only channel (teachers-only) ---
+  const bootT1 = await callRadio(USERS.teacherA1);
+  assert.equal(bootT1.statusCode, 200);
+  const teachersOnlyChanA = bootT1.json.channels.find((c) => c.channel_category === "teachers");
+  assert.ok(teachersOnlyChanA, "Teacher bootstrap must include dedicated Teachers Channel");
+  assert.equal(teachersOnlyChanA.id, getDeterministicTeachersChannelId(SCHOOL_A));
+  assert.equal(teachersOnlyChanA.slug, "teachers-only");
+  assert.equal(teachersOnlyChanA.can_transmit, true);
+  assert.equal(bootT1.json.channels.some((c) => c.channel_category === "parents_broadcast"), false, "Teacher must NOT see Parents Broadcast channel");
+  const staffBroadcastA = bootT1.json.channels.find((c) => c.channel_category === "broadcast");
+  assert.equal(staffBroadcastA?.can_transmit, false, "Teacher must remain receive-only on School-Wide Broadcast");
+
+  // Teacher 1 & Teacher 2 communicate on Teachers Channel
+  const tcFloor = await callRadio(USERS.teacherA1, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: teachersOnlyChanA.id } });
+  assert.equal(tcFloor.statusCode, 200);
+  const tcIntent = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: teachersOnlyChanA.id, mimeType: "audio/webm", fileSizeBytes: 2500, durationMs: 1600 },
+  });
+  assert.equal(tcIntent.statusCode, 200);
+  const tcFinal = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "finalize_voice_message", channelId: teachersOnlyChanA.id, intentId: tcIntent.json.intent.id, durationMs: 1600, mimeType: "audio/webm", fileSizeBytes: 2500 },
+  });
+  assert.equal(tcFinal.statusCode, 201);
+  await callRadio(USERS.teacherA1, { method: "POST", url: "/api/radio", body: { action: "release_floor", channelId: teachersOnlyChanA.id } });
+
+  const tcMsgsT2 = await callRadio(USERS.teacherA2, { method: "GET", url: `/api/radio?view=messages&channelId=${teachersOnlyChanA.id}` });
+  assert.equal(tcMsgsT2.statusCode, 200);
+  assert.equal(tcMsgsT2.json.messages.length, 1);
+
+  // Admin, Head Teacher, Security, Parent, Student, and School B Teacher are ALL blocked from School A Teachers Channel!
+  const bootAdminA = await callRadio(USERS.adminA);
+  assert.equal(bootAdminA.json.channels.some((c) => c.channel_category === "teachers"), false, "Admin must not see teacher-only channel");
+  for (const deniedUser of [USERS.adminA, USERS.headA, USERS.securityA, USERS.parentA1, USERS.studentA, USERS.teacherB1]) {
+    const rMsg = await callRadio(deniedUser, { method: "GET", url: `/api/radio?view=messages&channelId=${teachersOnlyChanA.id}` });
+    assert.equal(rMsg.statusCode, 403, `${deniedUser.role} (${deniedUser.schoolId}) must be blocked from reading Teachers Channel`);
+    const rFloor = await callRadio(deniedUser, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: teachersOnlyChanA.id } });
+    assert.equal(rFloor.statusCode, 403, `${deniedUser.role} (${deniedUser.schoolId}) must be blocked from transmitting on Teachers Channel`);
+  }
+
+  // --- SCENARIO 4: Administrator broadcasting to all parents in own school ---
+  const parentsBcA = bootAdminA.json.channels.find((c) => c.channel_category === "parents_broadcast");
+  assert.ok(parentsBcA, "Admin bootstrap must include Parents Broadcast channel");
+  assert.equal(parentsBcA.id, getDeterministicParentsBroadcastChannelId(SCHOOL_A));
+  assert.equal(parentsBcA.slug, "parents-broadcast");
+  assert.equal(parentsBcA.can_transmit, true);
+  assert.equal(parentsBcA.school_name, "Greenfield Academy");
+
+  // Head Teacher (non-admin leadership) must NOT have Parents Broadcast access
+  const bootHeadA = await callRadio(USERS.headA);
+  assert.equal(bootHeadA.json.channels.some((c) => c.channel_category === "parents_broadcast"), false);
+  const headParentsFloor = await callRadio(USERS.headA, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: parentsBcA.id } });
+  assert.equal(headParentsFloor.statusCode, 403);
+  assert.equal(headParentsFloor.json.code, "PARENT_BROADCAST_ADMIN_ONLY");
+
+  // Admin acquires floor, creates upload intent, and finalizes broadcast to School A parents
+  const pbcFloor = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: parentsBcA.id, transportMode: "webrtc" },
+  });
+  assert.equal(pbcFloor.statusCode, 200);
+  assert.equal(pbcFloor.json.lock.transport_mode, "ptt_burst", "Parents Broadcast must enforce ptt_burst transport");
+
+  const pbcIntent = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: parentsBcA.id, mimeType: "audio/webm", fileSizeBytes: 6400, durationMs: 4200 },
+  });
+  assert.equal(pbcIntent.statusCode, 200);
+
+  const pbcFinal = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "finalize_voice_message", channelId: parentsBcA.id, intentId: pbcIntent.json.intent.id, durationMs: 4200, mimeType: "audio/webm", fileSizeBytes: 6400 },
+  });
+  assert.equal(pbcFinal.statusCode, 201);
+  assert.equal(pbcFinal.json.message.sender_name, "Principal Ada");
+  assert.equal(pbcFinal.json.message.sender_role, "admin");
+  assert.equal(pbcFinal.json.message.sender_role_label, "Administrator");
+  assert.equal(pbcFinal.json.message.school_name, "Greenfield Academy");
+  const broadcastMsgAId = pbcFinal.json.message.id;
+  await callRadio(USERS.adminA, { method: "POST", url: "/api/radio", body: { action: "release_floor", channelId: parentsBcA.id } });
+
+  // --- SCENARIO 5: Parents receiving broadcasts from their own school with clear sender & school identity ---
+  for (const parentUser of [USERS.parentA1, USERS.parentA2]) {
+    const pBoot = await callRadio(parentUser);
+    assert.equal(pBoot.statusCode, 200);
+    assert.equal(pBoot.json.me.role, "parent");
+    assert.equal(pBoot.json.me.receiveOnly, true);
+    assert.equal(pBoot.json.school.id, SCHOOL_A);
+    assert.equal(pBoot.json.school.name, "Greenfield Academy");
+    assert.equal(pBoot.json.staff.length, 0, "Parents must NEVER receive staff directory");
+    assert.equal(pBoot.json.channels.length, 1, "Parents must ONLY see Parents Broadcast channel");
+    assert.equal(pBoot.json.channels[0].id, parentsBcA.id);
+    assert.equal(pBoot.json.channels[0].can_transmit, false);
+
+    const pMsgs = await callRadio(parentUser, { method: "GET", url: `/api/radio?view=messages&channelId=${parentsBcA.id}` });
+    assert.equal(pMsgs.statusCode, 200);
+    assert.equal(pMsgs.json.schoolName, "Greenfield Academy");
+    assert.equal(pMsgs.json.messages.length, 1);
+    assert.equal(pMsgs.json.messages[0].id, broadcastMsgAId);
+    assert.equal(pMsgs.json.messages[0].sender_name, "Principal Ada");
+    assert.equal(pMsgs.json.messages[0].sender_role, "admin");
+    assert.equal(pMsgs.json.messages[0].sender_role_label, "Administrator");
+    assert.equal(pMsgs.json.messages[0].school_name, "Greenfield Academy");
+
+    const pPlay = await callRadio(parentUser, { method: "POST", url: "/api/radio", body: { action: "playback_url", messageId: broadcastMsgAId } });
+    assert.equal(pPlay.statusCode, 200);
+    assert.equal(pPlay.json.senderName, "Principal Ada");
+    assert.equal(pPlay.json.schoolName, "Greenfield Academy");
+
+    const pRead = await callRadio(parentUser, { method: "POST", url: "/api/radio", body: { action: "mark_listened", channelId: parentsBcA.id, messageId: broadcastMsgAId } });
+    assert.equal(pRead.statusCode, 200);
+  }
+
+  // --- SCENARIO 6: Parents blocked from another school's broadcasts ---
+  const pBReadSchoolA = await callRadio(USERS.parentB1, { method: "GET", url: `/api/radio?view=messages&channelId=${parentsBcA.id}` });
+  assert.equal(pBReadSchoolA.statusCode, 403, "School B parent must be blocked from School A parent broadcasts");
+  const pBPlaySchoolA = await callRadio(USERS.parentB1, { method: "POST", url: "/api/radio", body: { action: "playback_url", messageId: broadcastMsgAId } });
+  assert.equal(pBPlaySchoolA.statusCode, 403, "School B parent must be blocked from playing School A broadcast audio");
+  const pBMarkSchoolA = await callRadio(USERS.parentB1, { method: "POST", url: "/api/radio", body: { action: "mark_listened", channelId: parentsBcA.id, messageId: broadcastMsgAId } });
+  assert.equal(pBMarkSchoolA.statusCode, 403, "School B parent must be blocked from marking School A broadcast listened");
+  // Even if School B parent spoofs X-SchoolFlow-School-Id header to SCHOOL_A
+  const pBSpoofHeader = await callRadio(USERS.parentB1, { method: "GET", url: `/api/radio?view=messages&channelId=${parentsBcA.id}`, schoolHeader: SCHOOL_A });
+  assert.equal(pBSpoofHeader.statusCode, 403, "Spoofed school header must NOT grant School B parent access to School A");
+
+  // --- SCENARIO 7: Parent transmission & write actions denied ---
+  const forbiddenParentActions = [
+    { action: "acquire_floor", channelId: parentsBcA.id },
+    { action: "create_upload_intent", channelId: parentsBcA.id, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1200 },
+    { action: "finalize_voice_message", channelId: parentsBcA.id, intentId: pbcIntent.json.intent.id, durationMs: 1200, mimeType: "audio/webm", fileSizeBytes: 2048 },
+    { action: "open_private", targetUserId: USERS.teacherA1.id },
+    { action: "create_group", name: "Parent Rogue Group", memberUserIds: [USERS.parentA2.id] },
+    { action: "update_group_members", channelId: tGroupId, addUserIds: [USERS.parentA1.id] },
+    { action: "set_presence", availability: "available" },
+    { action: "update_settings", voiceRetentionDays: 7 },
+    { action: "delete_voice_message", messageId: broadcastMsgAId },
+  ];
+  for (const payload of forbiddenParentActions) {
+    const res = await callRadio(USERS.parentA1, { method: "POST", url: "/api/radio", body: payload });
+    assert.equal(res.statusCode, 403, `Parent must get 403 for action ${payload.action}`);
+    assert.equal(res.json.code, "PARENT_RECEIVE_ONLY");
+  }
+  // Parent also cannot read any staff channel (staff broadcast, private, group, or teachers-only)
+  for (const staffChanId of [staffBroadcastA.id, teacherPrivId, tGroupId, teachersOnlyChanA.id]) {
+    const res = await callRadio(USERS.parentA1, { method: "GET", url: `/api/radio?view=messages&channelId=${staffChanId}` });
+    assert.equal(res.statusCode, 403, `Parent must be blocked from staff channel ${staffChanId}`);
+  }
+
+  // --- SCENARIO 8: Teacher transmission to parent channels denied (and cannot spoof admin role) ---
+  for (const payload of [
+    { action: "acquire_floor", channelId: parentsBcA.id, senderRole: "admin" },
+    { action: "create_upload_intent", channelId: parentsBcA.id, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1200, senderRole: "admin" },
+    { action: "finalize_voice_message", channelId: parentsBcA.id, intentId: pbcIntent.json.intent.id, durationMs: 1200, mimeType: "audio/webm", fileSizeBytes: 2048, senderRole: "admin" },
+  ]) {
+    const res = await callRadio(USERS.teacherA1, { method: "POST", url: "/api/radio", body: payload });
+    assert.equal(res.statusCode, 403, `Teacher must be denied ${payload.action} on Parents Broadcast`);
+    assert.equal(res.json.code, "PARENT_BROADCAST_ADMIN_ONLY");
+  }
+  const teacherReadParents = await callRadio(USERS.teacherA1, { method: "GET", url: `/api/radio?view=messages&channelId=${parentsBcA.id}` });
+  assert.equal(teacherReadParents.statusCode, 403, "Teacher must not access Parents Broadcast messages");
+
+  // --- SCENARIO 9: Removed / deactivated parents immediately lose access ---
+  // 9a. Deactivated parent membership in school_memberships
+  parentState[USERS.parentA1.id].membershipStatus = "inactive";
+  const revokedMemBoot = await callRadio(USERS.parentA1);
+  assert.equal(revokedMemBoot.statusCode, 403, "Deactivated parent membership must immediately lose Radio bootstrap access");
+  assert.equal(revokedMemBoot.json.code, "PARENT_ACCESS_REVOKED");
+  const revokedMemMsgs = await callRadio(USERS.parentA1, { method: "GET", url: `/api/radio?view=messages&channelId=${parentsBcA.id}` });
+  assert.equal(revokedMemMsgs.statusCode, 403);
+  const revokedMemPlay = await callRadio(USERS.parentA1, { method: "POST", url: "/api/radio", body: { action: "playback_url", messageId: broadcastMsgAId } });
+  assert.equal(revokedMemPlay.statusCode, 403);
+
+  // 9b. Removed student_guardians link
+  parentState[USERS.parentA1.id].membershipStatus = "active";
+  parentState[USERS.parentA1.id].guardianLinked = false;
+  const revokedGuardBoot = await callRadio(USERS.parentA1);
+  assert.equal(revokedGuardBoot.statusCode, 403, "Parent with removed guardian link must immediately lose access");
+
+  // 9c. Deactivated linked student
+  parentState[USERS.parentA2.id].studentActive = false;
+  const revokedStuBoot = await callRadio(USERS.parentA2);
+  assert.equal(revokedStuBoot.statusCode, 403, "Parent with no active students in school must immediately lose access");
+  assert.equal(revokedStuBoot.json.code, "PARENT_ACCESS_REVOKED");
+
+  // Restore parentA2 -> immediately regains receive-only access
+  parentState[USERS.parentA2.id].studentActive = true;
+  const restoredBoot = await callRadio(USERS.parentA2);
+  assert.equal(restoredBoot.statusCode, 200);
+
+  // --- SCENARIO 10: Multiple schools operating independently ---
+  const bootAdminB = await callRadio(USERS.adminB);
+  assert.equal(bootAdminB.statusCode, 200);
+  const parentsBcB = bootAdminB.json.channels.find((c) => c.channel_category === "parents_broadcast");
+  assert.ok(parentsBcB);
+  assert.notEqual(parentsBcB.id, parentsBcA.id, "Parents Broadcast IDs must be strictly unique per school");
+  assert.notEqual(getDeterministicTeachersChannelId(SCHOOL_A), getDeterministicTeachersChannelId(SCHOOL_B), "Teachers Channel IDs must be strictly unique per school");
+
+  // School B Admin broadcasts to School B parents
+  const pbcBFloor = await callRadio(USERS.adminB, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: parentsBcB.id } });
+  assert.equal(pbcBFloor.statusCode, 200);
+  const pbcBIntent = await callRadio(USERS.adminB, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: parentsBcB.id, mimeType: "audio/webm", fileSizeBytes: 3100, durationMs: 2000 },
+  });
+  assert.equal(pbcBIntent.statusCode, 200);
+  const pbcBFinal = await callRadio(USERS.adminB, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "finalize_voice_message", channelId: parentsBcB.id, intentId: pbcBIntent.json.intent.id, durationMs: 2000, mimeType: "audio/webm", fileSizeBytes: 3100 },
+  });
+  assert.equal(pbcBFinal.statusCode, 201);
+  assert.equal(pbcBFinal.json.message.sender_name, "Principal Bola");
+  assert.equal(pbcBFinal.json.message.school_name, "Lakeside College");
+
+  // School B parent receives ONLY Lakeside College broadcast; School A parent receives ONLY Greenfield Academy broadcast
+  const pBMsgs = await callRadio(USERS.parentB1, { method: "GET", url: `/api/radio?view=messages&channelId=${parentsBcB.id}` });
+  assert.equal(pBMsgs.statusCode, 200);
+  assert.equal(pBMsgs.json.messages.length, 1);
+  assert.equal(pBMsgs.json.messages[0].school_name, "Lakeside College");
+  assert.equal(pBMsgs.json.messages[0].sender_name, "Principal Bola");
+
+  const pA2MsgsAfterB = await callRadio(USERS.parentA2, { method: "GET", url: `/api/radio?view=messages&channelId=${parentsBcA.id}` });
+  assert.equal(pA2MsgsAfterB.statusCode, 200);
+  assert.equal(pA2MsgsAfterB.json.messages.length, 1);
+  assert.equal(pA2MsgsAfterB.json.messages[0].school_name, "Greenfield Academy");
+  assert.equal(pA2MsgsAfterB.json.messages[0].sender_name, "Principal Ada");
+
+  // School B Admin cannot broadcast to School A parents
+  const crossAdminFloor = await callRadio(USERS.adminB, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: parentsBcA.id } });
+  assert.equal(crossAdminFloor.statusCode, 403);
+
+  // --- SQL MIGRATION & PARENT PORTAL UI CONTRACT VERIFICATION ---
+  const teacherParentSqlPath = path.resolve(process.cwd(), "supabase/migrations/20261231120000_schoolflow_radio_teacher_and_parent_broadcast.sql");
+  assert.ok(fs.existsSync(teacherParentSqlPath), "Teacher & Parent Broadcast SQL migration must exist");
+  const tpSql = fs.readFileSync(teacherParentSqlPath, "utf8");
+  assert.match(tpSql, /'teachers',\s*'broadcast',\s*'parents_broadcast'/, "channel_category constraint must include teachers and parents_broadcast");
+  assert.match(tpSql, /FUNCTION private\.schoolflow_is_radio_admin\(/, "Must define private.schoolflow_is_radio_admin");
+  assert.match(tpSql, /FUNCTION private\.schoolflow_is_radio_teacher\(/, "Must define private.schoolflow_is_radio_teacher");
+  assert.match(tpSql, /FUNCTION private\.schoolflow_is_radio_parent\(/, "Must define private.schoolflow_is_radio_parent");
+  assert.match(tpSql, /IF v_has_parent_membership AND NOT v_has_active_parent_membership THEN\s+RETURN false;/, "schoolflow_is_radio_parent must immediately reject inactive parent memberships");
+  assert.match(tpSql, /COALESCE\(s\.active, true\) = true/, "schoolflow_is_radio_parent must require an active linked student in the same school");
+  assert.match(tpSql, /RETURN v_has_active_guardian_link;/, "schoolflow_is_radio_parent must require active guardian link for immediate revocation");
+  assert.match(tpSql, /FUNCTION public\.schoolflow_radio_ensure_teachers_channel\(/, "Must define teacher-only channel RPC");
+  assert.match(tpSql, /FUNCTION public\.schoolflow_radio_ensure_parents_broadcast_channel\(/, "Must define parents broadcast channel RPC");
+  assert.match(tpSql, /radio-parents/, "Realtime RLS must scope parent broadcast topic per school");
+  assert.match(tpSql, /REVOKE ALL ON FUNCTION public\.schoolflow_radio_ensure_teachers_channel\(uuid\) FROM PUBLIC, anon/, "Must revoke PUBLIC/anon from teachers RPC");
+  assert.match(tpSql, /REVOKE ALL ON FUNCTION public\.schoolflow_radio_ensure_parents_broadcast_channel\(uuid\) FROM PUBLIC, anon/, "Must revoke PUBLIC/anon from parents broadcast RPC");
+  assert.ok(!/DROP TRIGGER.*trg_radio_channel_members_guard_role_update/i.test(tpSql), "Must never weaken or drop existing Radio security trigger");
+
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
+  assert.ok(parentHtml.includes('id="parentBroadcastRadioMount"'));
+  assert.ok(parentHtml.includes('id="parentRadioNavBtn"'));
+  assert.ok(parentHtml.includes('id="parentRadioAlertHost"'));
+  assert.ok(!parentHtml.includes("schoolflowRadioMount"), "Parent portal must never mount staff Radio console");
+  assert.ok(parentJs.includes("mountParentRadioReceiver("));
+});
+
+test("86. SchoolFlow PWA Install App detection: hides for installed users across Android/Desktop/iOS, handles install events, browser differences, reloads, and uninstall recovery", async () => {
+  function createMockEnv({
+    userAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+    platform = "Linux armv8l",
+    maxTouchPoints = 5,
+    standalone = false,
+    displayModes = {},
+    referrer = "",
+    relatedApps = null,
+    throwStorage = false,
+    initialStorage = {},
+  } = {}) {
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const mqlListeners = new Map();
+    const modeState = { ...displayModes };
+    const store = new Map(Object.entries(initialStorage));
+
+    const storageObj = throwStorage
+      ? {
+          getItem() { throw new Error("SecurityError: storage disabled"); },
+          setItem() { throw new Error("SecurityError: storage disabled"); },
+          removeItem() { throw new Error("SecurityError: storage disabled"); },
+        }
+      : {
+          getItem: (k) => (store.has(k) ? store.get(k) : null),
+          setItem: (k, v) => { store.set(k, String(v)); },
+          removeItem: (k) => { store.delete(k); },
+        };
+
+    const makeEl = (id = "") => {
+      const classes = new Set(["hidden"]);
+      const attrs = new Map([["aria-hidden", "true"]]);
+      const elListeners = new Map();
+      const children = new Map();
+      return {
+        id,
+        hidden: true,
+        innerHTML: "",
+        className: "",
+        classList: {
+          add: (...names) => names.forEach((n) => classes.add(n)),
+          remove: (...names) => names.forEach((n) => classes.delete(n)),
+          contains: (n) => classes.has(n),
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        removeAttribute: (k) => attrs.delete(k),
+        addEventListener: (t, fn) => {
+          if (!elListeners.has(t)) elListeners.set(t, new Set());
+          elListeners.get(t).add(fn);
+        },
+        removeEventListener: (t, fn) => elListeners.get(t)?.delete(fn),
+        querySelector: (sel) => {
+          if (!children.has(sel)) {
+            children.set(sel, makeEl(sel.replace(/^#/, "")));
+          }
+          return children.get(sel);
+        },
+        async trigger(type, evt = {}) {
+          for (const fn of [...(elListeners.get(type) || [])]) {
+            await fn(evt);
+          }
+        },
+      };
+    };
+
+    const createdById = new Map();
+    const documentObj = {
+      referrer,
+      body: {
+        appendChild: (node) => {
+          if (node?.id) createdById.set(node.id, node);
+          return node;
+        },
+      },
+      getElementById: (id) => createdById.get(id) || null,
+      createElement: () => makeEl(),
+      addEventListener: (t, fn) => {
+        if (!docListeners.has(t)) docListeners.set(t, new Set());
+        docListeners.get(t).add(fn);
+      },
+      removeEventListener: (t, fn) => docListeners.get(t)?.delete(fn),
+      dispatch: (t, evt = {}) => {
+        for (const fn of [...(docListeners.get(t) || [])]) fn(evt);
+      },
+    };
+
+    const navigatorObj = {
+      userAgent,
+      platform,
+      maxTouchPoints,
+      standalone,
+      ...(relatedApps !== null ? { getInstalledRelatedApps: async () => relatedApps } : {}),
+    };
+
+    const windowObj = {
+      navigator: navigatorObj,
+      document: documentObj,
+      localStorage: storageObj,
+      matchMedia: (query) => {
+        if (!mqlListeners.has(query)) mqlListeners.set(query, new Set());
+        return {
+          get matches() { return Boolean(modeState[query]); },
+          addEventListener: (_t, fn) => mqlListeners.get(query).add(fn),
+          removeEventListener: (_t, fn) => mqlListeners.get(query).delete(fn),
+        };
+      },
+      addEventListener: (t, fn) => {
+        if (!winListeners.has(t)) winListeners.set(t, new Set());
+        winListeners.get(t).add(fn);
+      },
+      removeEventListener: (t, fn) => winListeners.get(t)?.delete(fn),
+      dispatch: (t, evt = {}) => {
+        for (const fn of [...(winListeners.get(t) || [])]) fn(evt);
+      },
+      setDisplayMode: (query, active) => {
+        modeState[query] = Boolean(active);
+        for (const fn of [...(mqlListeners.get(query) || [])]) {
+          fn({ matches: Boolean(active), media: query });
+        }
+      },
+    };
+
+    const buttonEl = makeEl("installPwaBtn");
+    return { windowObj, navigatorObj, documentObj, storageObj, buttonEl, store };
+  }
+
+  // 1. Standalone / Installed detection across Android Chrome, Desktop, TWA, and iOS Safari (even when localStorage throws!)
+  {
+    const androidStandalone = createMockEnv({ displayModes: { "(display-mode: standalone)": true }, throwStorage: true });
+    assert.equal(isStandalonePwa({ window: androidStandalone.windowObj }), true);
+    const ctrl = mountPwaInstallPrompt(androidStandalone.buttonEl, { ...androidStandalone, registerSw: false, useEarlyCapture: false });
+    assert.equal(ctrl.isInstalled(), true);
+    assert.equal(ctrl.isVisible(), false, "Android standalone PWA must never show Install App");
+    assert.equal(androidStandalone.buttonEl.hidden, true);
+    ctrl.destroy();
+  }
+
+  {
+    const androidTwa = createMockEnv({ referrer: "android-app://com.mento.schoolflow", throwStorage: true });
+    assert.equal(isStandalonePwa({ window: androidTwa.windowObj }), true);
+    const ctrl = mountPwaInstallPrompt(androidTwa.buttonEl, { ...androidTwa, registerSw: false, useEarlyCapture: false });
+    assert.equal(ctrl.isVisible(), false, "Android TWA/WebAPK launch must never show Install App");
+    ctrl.destroy();
+  }
+
+  {
+    const desktopWco = createMockEnv({
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+      platform: "Win32",
+      maxTouchPoints: 0,
+      displayModes: { "(display-mode: window-controls-overlay)": true },
+    });
+    assert.equal(isStandalonePwa({ window: desktopWco.windowObj }), true);
+    const ctrl = mountPwaInstallPrompt(desktopWco.buttonEl, { ...desktopWco, registerSw: false, useEarlyCapture: false });
+    assert.equal(ctrl.isVisible(), false, "Desktop WCO installed PWA must never show Install App");
+    ctrl.destroy();
+  }
+
+  {
+    const iosStandalone = createMockEnv({
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+      platform: "iPhone",
+      standalone: true,
+      throwStorage: true,
+    });
+    assert.equal(isIosSafari({ navigator: iosStandalone.navigatorObj }), true);
+    assert.equal(isStandalonePwa({ window: iosStandalone.windowObj }), true);
+    const ctrl = mountPwaInstallPrompt(iosStandalone.buttonEl, { ...iosStandalone, registerSw: false, useEarlyCapture: false });
+    assert.equal(ctrl.isVisible(), false, "iOS Home Screen standalone app must never show Install App even with storage blocked");
+    ctrl.destroy();
+  }
+
+  // 2. Installed user revisiting in a normal Android/Desktop Chrome tab (no beforeinstallprompt fired, empty localStorage) -> stays HIDDEN!
+  {
+    const alreadyInstalledInTab = createMockEnv({
+      userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36",
+      displayModes: {},
+      initialStorage: {},
+    });
+    const ctrl = mountPwaInstallPrompt(alreadyInstalledInTab.buttonEl, { ...alreadyInstalledInTab, registerSw: false, useEarlyCapture: false });
+    assert.equal(ctrl.isVisible(), false, "Must NOT unconditionally show Install App on Chrome before beforeinstallprompt fires");
+    ctrl.destroy();
+  }
+
+  // 3. Android Chrome getInstalledRelatedApps() suppresses Install App asynchronously
+  {
+    const relatedEnv = createMockEnv({
+      relatedApps: [{ platform: "webapp", url: "https://schoolflow.test/manifest.webmanifest" }],
+    });
+    assert.equal(await checkRelatedInstalledApps({ navigator: relatedEnv.navigatorObj }), true);
+    const ctrl = mountPwaInstallPrompt(relatedEnv.buttonEl, { ...relatedEnv, registerSw: false, useEarlyCapture: false });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(ctrl.isInstalled(), true);
+    assert.equal(ctrl.isVisible(), false);
+    ctrl.destroy();
+  }
+
+  // 4. Full Android/Desktop install flow: hidden -> beforeinstallprompt -> visible -> click accept -> immediately hidden -> appinstalled (no double callback) -> reload stays hidden
+  {
+    const env = createMockEnv({
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+      platform: "Win32",
+      maxTouchPoints: 0,
+    });
+    let installedCallbacks = 0;
+    const ctrl = mountPwaInstallPrompt(env.buttonEl, {
+      ...env,
+      registerSw: false,
+      useEarlyCapture: false,
+      onInstalled: () => { installedCallbacks += 1; },
+    });
+
+    assert.equal(ctrl.isVisible(), false, "Desktop Chrome starts hidden before beforeinstallprompt");
+
+    let preventCalled = false;
+    let promptCalled = false;
+    env.windowObj.dispatch("beforeinstallprompt", {
+      preventDefault: () => { preventCalled = true; },
+      prompt: async () => { promptCalled = true; },
+      userChoice: Promise.resolve({ outcome: "accepted", platform: "web" }),
+    });
+
+    assert.equal(preventCalled, true);
+    assert.equal(ctrl.isVisible(), true, "Button becomes visible when browser confirms installability");
+    assert.equal(env.buttonEl.hidden, false);
+
+    await env.buttonEl.trigger("click");
+    assert.equal(promptCalled, true);
+    assert.equal(ctrl.isVisible(), false, "Accepting install immediately hides Install App button");
+    assert.equal(ctrl.isInstalled(), true);
+    assert.equal(installedCallbacks, 1);
+
+    // Subsequent browser appinstalled event must NOT re-show button or double-fire callback
+    env.windowObj.dispatch("appinstalled");
+    assert.equal(ctrl.isVisible(), false);
+    assert.equal(installedCallbacks, 1, "onInstalled callback must be deduplicated");
+    ctrl.destroy();
+
+    // Simulate reload in browser tab (browser does not fire beforeinstallprompt after install)
+    const reloadEnv = createMockEnv({
+      userAgent: env.navigatorObj.userAgent,
+      platform: "Win32",
+      maxTouchPoints: 0,
+      initialStorage: Object.fromEntries(env.store.entries()),
+    });
+    const reloadCtrl = mountPwaInstallPrompt(reloadEnv.buttonEl, { ...reloadEnv, registerSw: false, useEarlyCapture: false });
+    assert.equal(reloadCtrl.isVisible(), false, "Reload after install must keep Install App hidden");
+
+    // Uninstall recovery: if user later uninstalls SchoolFlow, browser fires fresh beforeinstallprompt -> live truth overrides storage hint!
+    reloadEnv.windowObj.dispatch("beforeinstallprompt", {
+      preventDefault: () => {},
+      prompt: async () => {},
+      userChoice: Promise.resolve({ outcome: "dismissed", platform: "web" }),
+    });
+    assert.equal(reloadCtrl.isVisible(), true, "Fresh browser beforeinstallprompt after uninstall must re-enable Install App");
+
+    // Dismissing native prompt hides button for current session without nagging
+    await reloadEnv.buttonEl.trigger("click");
+    assert.equal(reloadCtrl.isVisible(), false, "Dismissing native prompt hides Install App for current session");
+    reloadCtrl.destroy();
+  }
+
+  // 5. Desktop live display-mode transition (tab reparented into standalone PWA window without page reload) + cross-tab storage sync
+  {
+    const env = createMockEnv({
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36",
+      platform: "MacIntel",
+      maxTouchPoints: 0,
+    });
+    const ctrl = mountPwaInstallPrompt(env.buttonEl, { ...env, registerSw: false, useEarlyCapture: false });
+    env.windowObj.dispatch("beforeinstallprompt", {
+      preventDefault: () => {},
+      prompt: async () => {},
+      userChoice: Promise.resolve({ outcome: "dismissed", platform: "web" }),
+    });
+    assert.equal(ctrl.isVisible(), true);
+
+    env.windowObj.setDisplayMode("(display-mode: standalone)", true);
+    assert.equal(ctrl.isVisible(), false, "Live display-mode transition to standalone must immediately hide Install App");
+    assert.equal(ctrl.isInstalled(), true);
+    ctrl.destroy();
+
+    // Cross-tab install notification hides button in another open tab
+    const tabB = createMockEnv({
+      userAgent: env.navigatorObj.userAgent,
+      platform: "MacIntel",
+      maxTouchPoints: 0,
+    });
+    const ctrlB = mountPwaInstallPrompt(tabB.buttonEl, { ...tabB, registerSw: false, useEarlyCapture: false });
+    tabB.windowObj.dispatch("beforeinstallprompt", {
+      preventDefault: () => {},
+      prompt: async () => {},
+      userChoice: Promise.resolve({ outcome: "dismissed", platform: "web" }),
+    });
+    assert.equal(ctrlB.isVisible(), true);
+    tabB.windowObj.dispatch("storage", { key: "sf_pwa_install_hint_v1", newValue: "1" });
+    assert.equal(ctrlB.isVisible(), false, "Cross-tab install sync must immediately hide Install App in sibling tabs");
+    ctrlB.destroy();
+  }
+
+  // 6. Browser differences on iOS: Safari shows guide & respects Already Installed / Hide; iOS Chrome (CriOS) does NOT trigger Safari-only prompt
+  {
+    const iosSafariEnv = createMockEnv({
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+      platform: "iPhone",
+      standalone: false,
+    });
+    assert.equal(isIosSafari({ navigator: iosSafariEnv.navigatorObj }), true);
+    const ctrl = mountPwaInstallPrompt(iosSafariEnv.buttonEl, { ...iosSafariEnv, registerSw: false, useEarlyCapture: false });
+    assert.equal(ctrl.isVisible(), true, "Non-installed iOS Safari user sees Install App helper");
+
+    await iosSafariEnv.buttonEl.trigger("click");
+    const modal = iosSafariEnv.documentObj.getElementById("sfPwaInstallModal");
+    assert.ok(modal && !modal.classList.contains("hidden"), "Clicking Install App on iOS Safari opens step-by-step modal");
+
+    // User clicks "Already installed / Hide" -> immediately hides modal & button across future visits
+    await modal.querySelector("#sfPwaModalInstalledBtn").trigger("click");
+    assert.equal(ctrl.isVisible(), false);
+    ctrl.destroy();
+
+    const iosRevisit = createMockEnv({
+      userAgent: iosSafariEnv.navigatorObj.userAgent,
+      platform: "iPhone",
+      standalone: false,
+      initialStorage: Object.fromEntries(iosSafariEnv.store.entries()),
+    });
+    const ctrlRevisit = mountPwaInstallPrompt(iosRevisit.buttonEl, { ...iosRevisit, registerSw: false, useEarlyCapture: false });
+    assert.equal(ctrlRevisit.isVisible(), false, "Repeated visits on iOS Safari respect prior dismissal/installation");
+    ctrlRevisit.destroy();
+
+    // iOS Chrome (CriOS) must NOT be misclassified as iOS Safari
+    const iosChromeEnv = createMockEnv({
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/126.0.6478.108 Mobile/15E148 Safari/604.1",
+      platform: "iPhone",
+      standalone: false,
+    });
+    assert.equal(isIosSafari({ navigator: iosChromeEnv.navigatorObj }), false);
+    const ctrlCriOs = mountPwaInstallPrompt(iosChromeEnv.buttonEl, { ...iosChromeEnv, registerSw: false, useEarlyCapture: false });
+    assert.equal(ctrlCriOs.isVisible(), false, "iOS Chrome must not display Safari-only install prompt");
+    ctrlCriOs.destroy();
+  }
+
+  // 7. Manifest, Service Worker, HTML, and CSS contracts preserved
+  const manifest = JSON.parse(fs.readFileSync(path.resolve("public/manifest.webmanifest"), "utf8"));
+  assert.equal(manifest.id, "/");
+  assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.scope, "/");
+  assert.ok(manifest.icons.some((i) => i.sizes === "192x192" && i.purpose === "any"));
+  assert.ok(manifest.icons.some((i) => i.sizes === "512x512" && i.purpose === "any"));
+  assert.ok(manifest.icons.some((i) => i.sizes === "512x512" && i.purpose === "maskable"));
+
+  const portalHtml = fs.readFileSync(path.resolve("portal.html"), "utf8");
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  const css = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.match(portalHtml, /id="installPwaBtn"[^>]*hidden[^>]*aria-hidden="true"/, "Staff portal install button must start hidden");
+  assert.match(parentHtml, /id="installParentPwaBtn"[^>]*hidden[^>]*aria-hidden="true"/, "Parent portal install button must start hidden");
+  assert.match(css, /\.sf-pwa-install-btn\[hidden\]/, "CSS must enforce hidden attribute on PWA install button");
+});
+
+
 
 
 

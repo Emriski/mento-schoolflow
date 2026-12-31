@@ -19,7 +19,14 @@ export const RADIO_GROUP_CREATOR_ROLES = Object.freeze(["admin", "head_teacher",
 
 export const RADIO_AVAILABILITIES = Object.freeze(["available", "busy", "unavailable"]);
 export const RADIO_CHANNEL_TYPES = Object.freeze(["private", "group", "broadcast"]);
-export const RADIO_CHANNEL_CATEGORIES = Object.freeze(["private", "department", "colleague", "broadcast"]);
+export const RADIO_CHANNEL_CATEGORIES = Object.freeze([
+  "private",
+  "department",
+  "colleague",
+  "teachers",
+  "broadcast",
+  "parents_broadcast",
+]);
 export const RADIO_MESSAGE_KINDS = Object.freeze(["voice_note", "broadcast_clip", "ptt_burst"]);
 
 export const RADIO_ALLOWED_AUDIO_MIMES = Object.freeze([
@@ -59,12 +66,40 @@ export function isRadioLeadershipRole(role) {
   return RADIO_LEADERSHIP_ROLES.includes(normalizeRadioRole(role));
 }
 
+export function isRadioAdminRole(role) {
+  return normalizeRadioRole(role) === "admin";
+}
+
+export function isRadioTeacherRole(role) {
+  return normalizeRadioRole(role) === "teacher";
+}
+
+export function isRadioParentRole(role) {
+  return normalizeRadioRole(role) === "parent";
+}
+
 export function canCreateOfficialDepartmentChannel(role) {
   return isRadioLeadershipRole(role);
 }
 
 export function canCreateColleagueGroupChannel(role) {
   return RADIO_GROUP_CREATOR_ROLES.includes(normalizeRadioRole(role));
+}
+
+export function canAccessTeachersChannel(role) {
+  return isRadioTeacherRole(role);
+}
+
+export function canTransmitTeachersChannel(role) {
+  return isRadioTeacherRole(role);
+}
+
+export function canAccessParentsBroadcast(role) {
+  return isRadioAdminRole(role) || isRadioParentRole(role);
+}
+
+export function canTransmitParentsBroadcast(role) {
+  return isRadioAdminRole(role);
 }
 
 export function canSendSchoolBroadcast(role) {
@@ -89,6 +124,7 @@ export function formatRadioRoleLabel(role) {
     security: "Security",
     front_desk: "Front Desk",
     staff: "School Staff",
+    parent: "Parent / Guardian",
   };
   return map[normalizeRadioRole(role)] || "School Staff";
 }
@@ -180,11 +216,17 @@ export function isFloorLockActive(lock, nowMs = Date.now()) {
 
 export function selectRecommendedRadioTransport({
   channelType,
+  channelCategory = "",
   onlineListenerCount = 0,
   webrtcFailed = false,
   isEmergency = false,
 }) {
   if (webrtcFailed) return "ptt_burst";
+  if (channelCategory === "parents_broadcast") {
+    // Parents Broadcast always uses Instant PTT Burst Relay for reliable, receive-only
+    // school-wide parent fan-out with zero parent WebRTC uplink/signaling required.
+    return "ptt_burst";
+  }
   if (channelType === "broadcast") {
     // Launch $0 strategy: large broadcasts or emergency announcements use Instant PTT Burst Relay
     // (1.5–3s delivery + guaranteed replay for offline staff) unless <= small live room without emergency.

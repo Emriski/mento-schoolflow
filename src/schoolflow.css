@@ -7138,6 +7138,11 @@ input[readonly] {
   flex-shrink: 0;
 }
 
+.sf-pwa-install-btn[hidden],
+.sf-pwa-install-btn.hidden {
+  display: none !important;
+}
+
 .sf-pwa-steps {
   margin: 8px 0 0;
   padding-left: 20px;

@@ -7,7 +7,10 @@ import {
   formatAvailabilityLabel,
   formatRadioDurationMs,
   formatRadioRoleLabel,
+  formatTeacherBroadcastAudienceLabel,
+  getTeacherAudienceForChannelCategory,
   isFloorLockActive,
+  isTeacherAudienceCategory,
 } from "./radio-utils.js";
 
 function esc(value) {
@@ -82,10 +85,13 @@ export function mountSchoolFlowRadio({
       incomingAlert = payload;
       renderEmergencyBanner();
       if (typeof onToast === "function") {
+        const audSuffix = payload.broadcastAudienceLabel
+          ? ` (Audience: ${payload.broadcastAudienceLabel})`
+          : "";
         onToast(
           payload.isEmergency
             ? `Emergency Broadcast from ${payload.speakerName}`
-            : `${payload.speakerName} is speaking on ${payload.channelName}`,
+            : `${payload.speakerName} is speaking on ${payload.channelName}${audSuffix}`,
           {
             type: payload.isEmergency ? "error" : "info",
             title: payload.isEmergency ? "Emergency School Broadcast" : "SchoolFlow Radio",
@@ -94,13 +100,16 @@ export function mountSchoolFlowRadio({
       }
     },
     onVoiceMessageReceived: (payload) => {
-      if (payload.isEmergency) {
+      if (payload.isEmergency || isTeacherAudienceCategory(payload.channelCategory)) {
         incomingAlert = {
           channelId: payload.channelId,
-          channelName: "School-Wide Broadcast",
-          speakerName: payload.senderName || "School Leadership",
-          isEmergency: true,
-          overrideDnd: true,
+          channelName: payload.channelName || (payload.isEmergency ? "School-Wide Broadcast" : "Teacher Broadcast"),
+          speakerName: payload.senderName || "Staff Member",
+          broadcastAudience: payload.broadcastAudience || "",
+          broadcastAudienceLabel:
+            payload.broadcastAudienceLabel || formatTeacherBroadcastAudienceLabel(payload.broadcastAudience) || "",
+          isEmergency: Boolean(payload.isEmergency),
+          overrideDnd: Boolean(payload.isEmergency),
           messageId: payload.messageId,
         };
         renderEmergencyBanner();
@@ -213,13 +222,23 @@ export function mountSchoolFlowRadio({
     if (!emergencyHostEl) return;
     const snap = engine.getSnapshot();
     const liveBroadcast = snap.channels.find(
-      (c) => c.channel_type === "broadcast" && isFloorLockActive(c.lock) && c.lock.active_speaker_user_id !== snap.me?.userId
+      (c) =>
+        (c.channel_type === "broadcast" || isTeacherAudienceCategory(c.channel_category)) &&
+        !(c.channel_category === "teacher_admins" && snap.me?.role === "teacher") &&
+        isFloorLockActive(c.lock) &&
+        c.lock.active_speaker_user_id !== snap.me?.userId
     );
+    const liveAudienceLabel = liveBroadcast
+      ? formatTeacherBroadcastAudienceLabel(
+          liveBroadcast.lock?.broadcast_audience || getTeacherAudienceForChannelCategory(liveBroadcast.channel_category)
+        )
+      : "";
     const active = incomingAlert || (liveBroadcast
       ? {
           channelId: liveBroadcast.id,
           channelName: liveBroadcast.display_name || "School-Wide Broadcast",
           speakerName: liveBroadcast.lock.active_speaker_name || "School Leadership",
+          broadcastAudienceLabel: liveAudienceLabel,
           isEmergency: Boolean(liveBroadcast.lock.is_emergency),
           overrideDnd: Boolean(liveBroadcast.lock.is_emergency),
         }
@@ -231,12 +250,13 @@ export function mountSchoolFlowRadio({
       return;
     }
 
+    const alertAudText = active.broadcastAudienceLabel ? ` · Audience: ${active.broadcastAudienceLabel}` : "";
     emergencyHostEl.classList.remove("hidden");
     emergencyHostEl.innerHTML = `
       <div class="sf-radio-alert-bar${active.isEmergency ? " is-emergency" : ""}" role="alert">
         <div class="sf-radio-alert-copy">
-          <strong>${esc(active.isEmergency ? "Emergency School Broadcast" : "Incoming SchoolFlow Radio")}</strong>
-          <span>${esc(active.speakerName)} · ${esc(active.channelName)}${active.overrideDnd ? " · Overrides Do Not Disturb" : ""}</span>
+          <strong>${esc(active.isEmergency ? "Emergency School Broadcast" : active.broadcastAudienceLabel ? "Teacher Staff Broadcast" : "Incoming SchoolFlow Radio")}</strong>
+          <span>${esc(active.speakerName)} · ${esc(active.channelName)}${esc(alertAudText)}${active.overrideDnd ? " · Overrides Do Not Disturb" : ""}</span>
         </div>
         <div class="sf-radio-alert-actions">
           <button type="button" class="sf-radio-alert-btn" data-radio-alert-open="${esc(active.channelId)}">
@@ -398,15 +418,25 @@ export function mountSchoolFlowRadio({
     const broadcastChannels = snap.channels.filter(
       (c) => c.channel_type === "broadcast" && c.channel_category !== "parents_broadcast"
     );
-    const teachersOnlyChannels = snap.channels.filter(
-      (c) =>
-        c.channel_category === "teachers" &&
-        (!q || String(c.display_name || c.name || "").toLowerCase().includes(q))
-    );
+    const teacherAudienceOrder = { teacher_all_staff: 0, teacher_admins: 1, teachers: 2 };
+    const teacherAudienceChannels = snap.channels
+      .filter(
+        (c) =>
+          isTeacherAudienceCategory(c.channel_category) &&
+          (!q ||
+            String(c.display_name || c.name || "").toLowerCase().includes(q) ||
+            formatTeacherBroadcastAudienceLabel(getTeacherAudienceForChannelCategory(c.channel_category))
+              .toLowerCase()
+              .includes(q))
+      )
+      .sort(
+        (a, b) =>
+          (teacherAudienceOrder[a.channel_category] ?? 9) - (teacherAudienceOrder[b.channel_category] ?? 9)
+      );
     const groupChannels = snap.channels.filter(
       (c) =>
         c.channel_type === "group" &&
-        c.channel_category !== "teachers" &&
+        !isTeacherAudienceCategory(c.channel_category) &&
         (!q || String(c.display_name || c.name || "").toLowerCase().includes(q))
     );
     const privateChannels = snap.channels.filter(
@@ -431,6 +461,21 @@ export function mountSchoolFlowRadio({
     const canCreateGroup = Boolean(
       snap.me.permissions?.canCreateDepartmentGroup || snap.me.permissions?.canCreateColleagueGroup
     );
+    const isTeacherUser = snap.me.role === "teacher";
+    const canSelectTeacherAudience = Boolean(isTeacherUser && snap.me.permissions?.canTeacherAudienceBroadcast);
+    const activeExpectedAudience = activeCh ? getTeacherAudienceForChannelCategory(activeCh.channel_category) : "";
+    const activeAudienceLabel =
+      activeCh?.broadcast_audience_label || formatTeacherBroadcastAudienceLabel(activeExpectedAudience);
+    const requiresExplicitTeacherAudience = Boolean(
+      isTeacherUser &&
+        activeCh &&
+        (activeCh.channel_category === "teacher_all_staff" || activeCh.channel_category === "teacher_admins")
+    );
+    const teacherAudienceReady =
+      !requiresExplicitTeacherAudience || snap.selectedTeacherAudience === activeExpectedAudience;
+    const liveTxAudienceLabel =
+      snap.activeBroadcastAudienceLabel ||
+      formatTeacherBroadcastAudienceLabel(activeLock?.broadcast_audience || activeExpectedAudience);
     const peerStaff =
       activeCh?.channel_type === "private" && activeCh.peer_user_id
         ? snap.staff.find((s) => s.user_id === activeCh.peer_user_id)
@@ -442,13 +487,18 @@ export function mountSchoolFlowRadio({
       const selected = ch.id === snap.activeChannelId;
       const lock = isFloorLockActive(ch.lock) ? ch.lock : null;
       const isParentsBc = ch.channel_category === "parents_broadcast";
+      const isTeacherAllStaff = ch.channel_category === "teacher_all_staff";
+      const isTeacherAdmins = ch.channel_category === "teacher_admins";
       const isTeachersOnly = ch.channel_category === "teachers";
+      const rowAudienceLabel =
+        ch.broadcast_audience_label ||
+        formatTeacherBroadcastAudienceLabel(getTeacherAudienceForChannelCategory(ch.channel_category));
       const typeMeta = isParentsBc
         ? "All Parents (Receive-Only)"
         : ch.channel_type === "broadcast"
           ? "All Staff"
-          : isTeachersOnly
-            ? "Teachers Only"
+          : isTeacherAllStaff || isTeacherAdmins || isTeachersOnly
+            ? `Audience: ${rowAudienceLabel}`
             : ch.channel_type === "private"
               ? "Private"
               : ch.channel_category === "department"
@@ -458,16 +508,24 @@ export function mountSchoolFlowRadio({
         ? `${lock.active_speaker_name || "Staff"} transmitting now`
         : isParentsBc
           ? `${typeMeta} · ${ch.school_name || snap.school?.name || "Your School"}`
-          : isTeachersOnly
-            ? `${typeMeta} · ${ch.member_count || 0} teachers`
-            : `${typeMeta} · ${ch.member_count || 0} staff`;
+          : isTeacherAdmins
+            ? `${typeMeta} · Admins & Head Teachers`
+            : isTeacherAllStaff
+              ? `${typeMeta} · ${ch.member_count || 0} staff`
+              : isTeachersOnly
+                ? `${typeMeta} · ${ch.member_count || 0} teachers`
+                : `${typeMeta} · ${ch.member_count || 0} staff`;
       const avatarText = isParentsBc
         ? "PB"
-        : isTeachersOnly
-          ? "TC"
-          : ch.channel_type === "broadcast"
-            ? "BC"
-            : initialsOf(ch.display_name || ch.name);
+        : isTeacherAllStaff
+          ? "AS"
+          : isTeacherAdmins
+            ? "AO"
+            : isTeachersOnly
+              ? "TC"
+              : ch.channel_type === "broadcast"
+                ? "BC"
+                : initialsOf(ch.display_name || ch.name);
       return `
         <button type="button" class="sf-radio-item${selected ? " is-selected" : ""}${lock ? " is-live" : ""}" data-radio-select-channel="${esc(ch.id)}">
           <span class="sf-radio-item-avatar">${esc(avatarText)}</span>
@@ -501,16 +559,87 @@ export function mountSchoolFlowRadio({
       `;
     };
 
-    const pttDisabled = !activeCh || !activeCh.can_transmit || lockedByOther || snap.recordingVoiceNote;
+    const teacherAudienceOptions =
+      Array.isArray(snap.teacherBroadcastAudiences) && snap.teacherBroadcastAudiences.length
+        ? snap.teacherBroadcastAudiences
+        : [
+            {
+              audience: "all_staff",
+              label: "All Staff",
+              description: "Administrators, Head Teachers & Teachers in your school",
+            },
+            {
+              audience: "admins_only",
+              label: "Administrators Only",
+              description: "Administrators & Head Teachers in your school only",
+            },
+            {
+              audience: "teachers_only",
+              label: "Teachers Only",
+              description: "Fellow Teachers in your school only",
+            },
+          ];
+
+    const teacherAudienceSelectorHtml = canSelectTeacherAudience
+      ? `
+        <div id="sfRadioTeacherAudienceSelector" class="sf-radio-audience-panel" role="group" aria-label="Teacher broadcast audience selector">
+          <div class="sf-radio-audience-head">
+            <div>
+              <strong>Staff Broadcast Audience</strong>
+              <span id="sfRadioSelectedAudienceStatus" class="sf-radio-audience-status">
+                ${
+                  isTransmittingHere && liveTxAudienceLabel
+                    ? `Transmitting now to: <strong>${esc(liveTxAudienceLabel)}</strong> · School-scoped`
+                    : snap.selectedTeacherAudienceLabel
+                      ? `Selected audience: <strong>${esc(snap.selectedTeacherAudienceLabel)}</strong> · Parents are never included`
+                      : `Choose an audience below to transmit a teacher staff broadcast · Parents are never included`
+                }
+              </span>
+            </div>
+          </div>
+          <div class="sf-radio-audience-grid">
+            ${teacherAudienceOptions
+              .map((opt) => {
+                const optAudience = opt.audience || opt.key || "";
+                const isSelectedAud =
+                  snap.selectedTeacherAudience === optAudience &&
+                  activeExpectedAudience === optAudience;
+                return `
+                  <button
+                    type="button"
+                    class="sf-radio-audience-btn${isSelectedAud ? " is-active" : ""}"
+                    data-radio-select-teacher-audience="${esc(optAudience)}"
+                    aria-pressed="${isSelectedAud}"
+                    ${snap.transmitting || snap.recordingVoiceNote ? "disabled" : ""}
+                  >
+                    <strong>${esc(opt.label)}</strong>
+                    <small>${esc(opt.description)}</small>
+                  </button>
+                `;
+              })
+              .join("")}
+          </div>
+        </div>
+      `
+      : "";
+
+    const pttDisabled =
+      !activeCh || !activeCh.can_transmit || !teacherAudienceReady || lockedByOther || snap.recordingVoiceNote;
     const pttLabel = !activeCh
       ? "Select a channel"
       : !activeCh.can_transmit
         ? "Listen Only"
-        : isTransmittingHere
-          ? "Transmitting… Release to Stop"
-          : lockedByOther
-            ? `${activeLock.active_speaker_name || "Colleague"} Speaking`
-            : "Hold to Talk";
+        : !teacherAudienceReady
+          ? "Select Audience First"
+          : isTransmittingHere
+            ? liveTxAudienceLabel
+              ? `Transmitting (${liveTxAudienceLabel})…`
+              : "Transmitting… Release to Stop"
+            : lockedByOther
+              ? `${activeLock.active_speaker_name || "Colleague"} Speaking`
+              : activeAudienceLabel && isTeacherUser
+                ? `Hold to Talk · ${activeAudienceLabel}`
+                : "Hold to Talk";
 
     const connLabel =
       snap.connectionState === "connected"
@@ -608,8 +737,8 @@ export function mountSchoolFlowRadio({
                         : ""
                     }
                     ${
-                      teachersOnlyChannels.length
-                        ? `<div class="sf-radio-group-label">Teachers Channel</div>${teachersOnlyChannels.map(channelRowHtml).join("")}`
+                      teacherAudienceChannels.length
+                        ? `<div class="sf-radio-group-label">Teacher Broadcasts</div>${teacherAudienceChannels.map(channelRowHtml).join("")}`
                         : ""
                     }
                     <div class="sf-radio-group-label">Group Channels (${groupChannels.length})</div>
@@ -644,6 +773,7 @@ export function mountSchoolFlowRadio({
           </aside>
 
           <section class="sf-radio-stage" aria-label="Active radio channel">
+            ${teacherAudienceSelectorHtml}
             ${
               activeCh
                 ? `
@@ -656,25 +786,33 @@ export function mountSchoolFlowRadio({
                         ? "Admin-to-Parent Broadcast"
                         : activeCh.channel_type === "broadcast"
                           ? "School-Wide Broadcast"
-                          : activeCh.channel_category === "teachers"
-                            ? "Teachers-Only Channel"
-                            : activeCh.channel_type === "private"
-                              ? "Private 1-to-1 Radio"
-                              : activeCh.channel_category === "department"
-                                ? "Official Department Channel"
-                                : "Colleague Group"
+                          : activeCh.channel_category === "teacher_all_staff"
+                            ? "Teacher Broadcast · Audience: All Staff"
+                            : activeCh.channel_category === "teacher_admins"
+                              ? "Teacher Broadcast · Audience: Administrators Only"
+                              : activeCh.channel_category === "teachers"
+                                ? "Teachers-Only Channel · Audience: Teachers Only"
+                                : activeCh.channel_type === "private"
+                                  ? "Private 1-to-1 Radio"
+                                  : activeCh.channel_category === "department"
+                                    ? "Official Department Channel"
+                                    : "Colleague Group"
                     )}</span>
                     <span aria-hidden="true">·</span>
                     <span>${
                       activeCh.channel_category === "parents_broadcast"
                         ? esc(`All Parents · ${activeCh.school_name || snap.school?.name || "Your School"} · Receive-Only for Parents`)
-                        : activeCh.channel_category === "teachers"
-                          ? `${esc(activeCh.member_count || 0)} teachers · same-school teachers only`
-                          : peerStaff
-                            ? esc(
-                                `${formatRadioRoleLabel(peerStaff.role)} · ${formatAvailabilityLabel(peerStaff.availability, peerStaff.online)}`
-                              )
-                            : `${esc(activeCh.member_count || 0)} staff · ${esc(snap.onlineListenerCount)} online`
+                        : activeCh.channel_category === "teacher_all_staff"
+                          ? `${esc(activeCh.member_count || 0)} staff · Administrators, Head Teachers & Teachers (no parents)`
+                          : activeCh.channel_category === "teacher_admins"
+                            ? `Administrators & Head Teachers only (isolated from other teachers & parents)`
+                            : activeCh.channel_category === "teachers"
+                              ? `${esc(activeCh.member_count || 0)} teachers · same-school teachers only`
+                              : peerStaff
+                                ? esc(
+                                    `${formatRadioRoleLabel(peerStaff.role)} · ${formatAvailabilityLabel(peerStaff.availability, peerStaff.online)}`
+                                  )
+                                : `${esc(activeCh.member_count || 0)} staff · ${esc(snap.onlineListenerCount)} online`
                     }</span>
                   </div>
                 </div>
@@ -685,7 +823,7 @@ export function mountSchoolFlowRadio({
                       : ""
                   }
                   ${
-                    activeCh.channel_type !== "broadcast" && activeCh.channel_category !== "teachers"
+                    activeCh.channel_type !== "broadcast" && !isTeacherAudienceCategory(activeCh.channel_category)
                       ? `<button type="button" class="secondary btn-sm" id="sfRadioMuteChannelBtn">${activeCh.muted ? "Unmute" : "Mute"}</button>`
                       : ""
                   }
@@ -696,16 +834,22 @@ export function mountSchoolFlowRadio({
                 <div class="sf-radio-floor-status${isTransmittingHere ? " is-tx" : lockedByOther ? " is-rx" : ""}">
                   ${
                     isTransmittingHere
-                      ? `<strong>Microphone live (${snap.activeTransportMode === "ptt_burst" ? "PTT Burst Relay" : "Direct WebRTC"})</strong> · <span id="sfRadioPttTimer" class="sf-mono-nums">${formatRadioDurationMs(pttElapsedMs)}</span>`
+                      ? `<strong>Microphone live (${snap.activeTransportMode === "ptt_burst" ? "PTT Burst Relay" : "Direct WebRTC"})${liveTxAudienceLabel ? ` · Audience: ${esc(liveTxAudienceLabel)}` : ""}</strong> · <span id="sfRadioPttTimer" class="sf-mono-nums">${formatRadioDurationMs(pttElapsedMs)}</span>`
                       : lockedByOther
-                        ? `<strong>${esc(activeLock.active_speaker_name || "Staff")} is speaking</strong>${activeLock.is_emergency ? " · Emergency Broadcast" : ""}`
+                        ? `<strong>${esc(activeLock.active_speaker_name || "Staff")} is speaking</strong>${liveTxAudienceLabel ? ` · Audience: ${esc(liveTxAudienceLabel)}` : ""}${activeLock.is_emergency ? " · Emergency Broadcast" : ""}`
                         : snap.receivingFrom && snap.receivingFrom.channelId === activeCh.id
-                          ? `<strong>Receiving live voice from ${esc(snap.receivingFrom.name)}</strong>`
+                          ? `<strong>Receiving live voice from ${esc(snap.receivingFrom.name)}</strong>${activeAudienceLabel ? ` · Audience: ${esc(activeAudienceLabel)}` : ""}`
                           : activeCh.can_transmit
-                            ? activeCh.channel_category === "parents_broadcast"
-                              ? `<span>Ready to broadcast to all parents at ${esc(activeCh.school_name || snap.school?.name || "your school")} · Microphone off until you hold to talk</span>`
-                              : `<span>Channel clear · Microphone off until you hold to talk</span>`
-                            : `<span>Listen-only broadcast channel · Only administrators and head teachers transmit</span>`
+                            ? !teacherAudienceReady
+                              ? `<span>Select <strong>${esc(activeAudienceLabel || "a broadcast audience")}</strong> in the Staff Broadcast Audience selector above before transmitting</span>`
+                              : activeCh.channel_category === "parents_broadcast"
+                                ? `<span>Ready to broadcast to all parents at ${esc(activeCh.school_name || snap.school?.name || "your school")} · Microphone off until you hold to talk</span>`
+                                : activeAudienceLabel
+                                  ? `<span>Ready to transmit · <strong>Audience: ${esc(activeAudienceLabel)}</strong> · Microphone off until you hold to talk</span>`
+                                  : `<span>Channel clear · Microphone off until you hold to talk</span>`
+                            : isTeacherAudienceCategory(activeCh.channel_category)
+                              ? `<span>Listen-only teacher broadcast feed · <strong>Audience: ${esc(activeAudienceLabel)}</strong> · Only teachers transmit here</span>`
+                              : `<span>Listen-only broadcast channel · Only administrators and head teachers transmit</span>`
                   }
                 </div>
 
@@ -740,8 +884,12 @@ export function mountSchoolFlowRadio({
                 <p class="sf-radio-privacy-note">
                   Live conversations are not recorded. Hold the button (or press Space when focused) to talk; release to turn off your microphone immediately.
                   ${
-                    activeCh.channel_type === "broadcast" || snap.onlineListenerCount > 15 || snap.webrtcFallbackActive
-                      ? " Uses Instant PTT Burst Relay (1.5–3s delivery) for large broadcasts and restricted networks."
+                    activeCh.channel_type === "broadcast" ||
+                    activeCh.channel_category === "teacher_all_staff" ||
+                    activeCh.channel_category === "teacher_admins" ||
+                    snap.onlineListenerCount > 15 ||
+                    snap.webrtcFallbackActive
+                      ? " Uses Instant PTT Burst Relay (1.5–3s delivery) for broadcasts and restricted networks."
                       : ""
                   }
                 </p>
@@ -759,7 +907,7 @@ export function mountSchoolFlowRadio({
                             <button type="button" class="secondary btn-sm" id="sfRadioCancelRecBtn">Cancel</button>
                             <button type="button" class="btn-sm" id="sfRadioSendRecBtn">Send Voice Message</button>
                           </div>`
-                        : `<button type="button" class="secondary btn-sm" id="sfRadioStartRecBtn" ${snap.transmitting ? "disabled" : ""}>Record Voice Message</button>`
+                        : `<button type="button" class="secondary btn-sm" id="sfRadioStartRecBtn" ${snap.transmitting || !teacherAudienceReady ? "disabled" : ""}>Record Voice Message</button>`
                       : ""
                   }
                 </div>
@@ -772,13 +920,20 @@ export function mountSchoolFlowRadio({
                             const isMine = m.sender_user_id === snap.me.userId;
                             const canDelete = isMine || snap.me.permissions?.canManageRetention;
                             const isPlaying = playingMessageId === m.id;
+                            const msgAudienceLabel =
+                              m.broadcast_audience_label ||
+                              formatTeacherBroadcastAudienceLabel(
+                                m.broadcast_audience || getTeacherAudienceForChannelCategory(activeCh.channel_category)
+                              );
                             const kindText =
                               m.message_kind === "broadcast_clip"
                                 ? m.is_emergency
                                   ? "Emergency Broadcast"
                                   : "School Broadcast"
                                 : m.message_kind === "ptt_burst"
-                                  ? "PTT Relay"
+                                  ? msgAudienceLabel
+                                    ? "Teacher Broadcast"
+                                    : "PTT Relay"
                                   : "Voice Message";
                             return `
                               <div class="sf-radio-vn-row${m.is_emergency ? " is-emergency" : ""}${!m.listened ? " is-unread" : ""}">
@@ -786,7 +941,7 @@ export function mountSchoolFlowRadio({
                                   ${isPlaying ? "Pause" : "Play"}
                                 </button>
                                 <div class="sf-radio-vn-meta">
-                                  <strong>${esc(m.sender_name)}</strong>
+                                  <strong>${esc(m.sender_name)}${msgAudienceLabel ? ` · Audience: ${esc(msgAudienceLabel)}` : ""}</strong>
                                   <span>${esc(kindText)} · <span class="sf-mono-nums">${esc(formatRadioDurationMs(m.duration_ms))}</span> · ${esc(formatClock(m.created_at))}${!m.listened ? " · New" : ""}</span>
                                 </div>
                                 ${
@@ -834,6 +989,21 @@ export function mountSchoolFlowRadio({
       if (dirFilterBtn) {
         directoryRoleFilter = dirFilterBtn.getAttribute("data-radio-dir-filter") || "all";
         renderAll();
+        return;
+      }
+
+      const audBtn = target.closest("[data-radio-select-teacher-audience]");
+      if (audBtn && !audBtn.disabled) {
+        const audience = audBtn.getAttribute("data-radio-select-teacher-audience");
+        emergencyArmed = false;
+        lastError = null;
+        engine.selectTeacherBroadcastAudience(audience).catch((err) => {
+          lastError = {
+            message: err?.message || "Could not select teacher broadcast audience.",
+            code: err?.code || "",
+          };
+          renderAll();
+        });
         return;
       }
 
@@ -897,7 +1067,10 @@ export function mountSchoolFlowRadio({
         const snap = engine.getSnapshot();
         clearError();
         if (snap.activeChannelId) {
-          engine.startVoiceNoteRecording(snap.activeChannelId).then((ok) => {
+          const aud = isTeacherAudienceCategory(snap.activeChannel?.channel_category)
+            ? snap.selectedTeacherAudience || getTeacherAudienceForChannelCategory(snap.activeChannel?.channel_category)
+            : "";
+          engine.startVoiceNoteRecording(snap.activeChannelId, { broadcastAudience: aud }).then((ok) => {
             if (ok) startVoiceNoteClock();
           });
         }
@@ -913,7 +1086,10 @@ export function mountSchoolFlowRadio({
       if (target.closest("#sfRadioStartRecBtn")) {
         const snap = engine.getSnapshot();
         if (snap.activeChannelId) {
-          engine.startVoiceNoteRecording(snap.activeChannelId).then((ok) => {
+          const aud = isTeacherAudienceCategory(snap.activeChannel?.channel_category)
+            ? snap.selectedTeacherAudience || ""
+            : "";
+          engine.startVoiceNoteRecording(snap.activeChannelId, { broadcastAudience: aud }).then((ok) => {
             if (ok) startVoiceNoteClock();
           });
         }
@@ -927,9 +1103,13 @@ export function mountSchoolFlowRadio({
       if (target.closest("#sfRadioSendRecBtn")) {
         stopVoiceNoteClock();
         const snap = engine.getSnapshot();
+        const aud = isTeacherAudienceCategory(snap.activeChannel?.channel_category)
+          ? snap.selectedTeacherAudience || ""
+          : "";
         engine
           .stopAndSendVoiceNote({
             isEmergency: Boolean(emergencyArmed && snap.activeChannel?.can_emergency_broadcast),
+            broadcastAudience: aud,
           })
           .catch(() => {});
         return;
@@ -1056,9 +1236,13 @@ export function mountSchoolFlowRadio({
       const snap = engine.getSnapshot();
       if (!snap.activeChannelId) return;
       lastError = null;
+      const aud = isTeacherAudienceCategory(snap.activeChannel?.channel_category)
+        ? snap.selectedTeacherAudience || ""
+        : "";
       engine
         .startTransmission(snap.activeChannelId, {
           isEmergency: Boolean(emergencyArmed && snap.activeChannel?.can_emergency_broadcast),
+          broadcastAudience: aud,
         })
         .then((res) => {
           if (res?.ok) startPttClock();
@@ -1083,9 +1267,13 @@ export function mountSchoolFlowRadio({
         const snap = engine.getSnapshot();
         if (snap.activeChannelId && !snap.transmitting) {
           lastError = null;
+          const aud = isTeacherAudienceCategory(snap.activeChannel?.channel_category)
+            ? snap.selectedTeacherAudience || ""
+            : "";
           engine
             .startTransmission(snap.activeChannelId, {
               isEmergency: Boolean(emergencyArmed && snap.activeChannel?.can_emergency_broadcast),
+              broadcastAudience: aud,
             })
             .then((res) => {
               if (res?.ok) startPttClock();

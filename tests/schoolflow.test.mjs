@@ -65,6 +65,8 @@ import {
   __resetFallbackRadioForTests,
   getDeterministicTeachersChannelId,
   getDeterministicParentsBroadcastChannelId,
+  getDeterministicTeacherAllStaffChannelId,
+  getDeterministicTeacherAdminsChannelId,
 } from "../api/_lib/radio.js";
 import {
   RADIO_STAFF_ROLES,
@@ -74,6 +76,11 @@ import {
   canTransmitTeachersChannel,
   canAccessParentsBroadcast,
   canTransmitParentsBroadcast,
+  normalizeTeacherBroadcastAudience,
+  isParentTargetingAudience,
+  canAccessTeacherAudienceChannel,
+  canTransmitTeacherAudienceChannel,
+  formatTeacherBroadcastAudienceLabel,
 } from "../src/radio-utils.js";
 import { createRadioEngine } from "../src/radio-engine.js";
 import { mountNotificationCenter } from "../src/notifications-center.js";
@@ -13908,6 +13915,547 @@ test("86. SchoolFlow PWA Install App detection: hides for installed users across
   assert.match(portalHtml, /id="installPwaBtn"[^>]*hidden[^>]*aria-hidden="true"/, "Staff portal install button must start hidden");
   assert.match(parentHtml, /id="installParentPwaBtn"[^>]*hidden[^>]*aria-hidden="true"/, "Parent portal install button must start hidden");
   assert.match(css, /\.sf-pwa-install-btn\[hidden\]/, "CSS must enforce hidden attribute on PWA install button");
+});
+
+test("87. SchoolFlow Radio Teacher-Controlled Staff Broadcast Audiences (All Staff, Administrators Only, Teachers Only) & Anti-Bypass Security", async () => {
+  __resetFallbackRadioForTests();
+
+  const SCHOOL_A = "aaaa1111-aaaa-4aaa-8aaa-aaaaaaaaaaa8";
+  const SCHOOL_B = "bbbb2222-bbbb-4bbb-8bbb-bbbbbbbbbbb9";
+  const SCHOOL_NAMES = {
+    [SCHOOL_A]: "Oakridge International School",
+    [SCHOOL_B]: "Cedarcrest High School",
+  };
+
+  const USERS = {
+    adminA: { id: "87000000-0000-4000-8000-000000000101", schoolId: SCHOOL_A, role: "admin", portal: "staff", fullName: "Principal Evelyn" },
+    headA: { id: "87000000-0000-4000-8000-000000000102", schoolId: SCHOOL_A, role: "head_teacher", portal: "staff", fullName: "Head Teacher Samuel" },
+    teacherA1: { id: "87000000-0000-4000-8000-000000000103", schoolId: SCHOOL_A, role: "teacher", portal: "staff", fullName: "Ms. Clara" },
+    teacherA2: { id: "87000000-0000-4000-8000-000000000104", schoolId: SCHOOL_A, role: "teacher", portal: "staff", fullName: "Mr. David" },
+    securityA: { id: "87000000-0000-4000-8000-000000000105", schoolId: SCHOOL_A, role: "security", portal: "staff", fullName: "Officer Musa" },
+    parentA: { id: "87000000-0000-4000-8000-000000000106", schoolId: SCHOOL_A, role: "parent", portal: "parent", fullName: "Mrs. Grace Parent", studentId: "87100000-0000-4000-8000-000000000101" },
+    studentA: { id: "87000000-0000-4000-8000-000000000107", schoolId: SCHOOL_A, role: "student", portal: "student", fullName: "Student Daniel" },
+
+    adminB: { id: "87000000-0000-4000-8000-000000000201", schoolId: SCHOOL_B, role: "admin", portal: "staff", fullName: "Principal Hassan" },
+    teacherB: { id: "87000000-0000-4000-8000-000000000202", schoolId: SCHOOL_B, role: "teacher", portal: "staff", fullName: "Mrs. Fatima" },
+    parentB: { id: "87000000-0000-4000-8000-000000000203", schoolId: SCHOOL_B, role: "parent", portal: "parent", fullName: "Mr. Peter Parent", studentId: "87100000-0000-4000-8000-000000000201" },
+  };
+
+  const makeJwt = (sub) => {
+    const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+    const p = Buffer.from(JSON.stringify({ sub, exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+    return `${h}.${p}.sig`;
+  };
+
+  function makeFetchForUser(u) {
+    return async (url) => {
+      const s = String(url);
+      if (s.includes("/auth/v1/user")) {
+        return jsonResponse({ id: u.id, email: `${u.role}@school.test`, user_metadata: { full_name: u.fullName } });
+      }
+      if (s.includes("/rest/v1/schools?")) {
+        const match = s.match(/id=eq\.([0-9a-f-]+)/i);
+        const sid = match ? match[1] : u.schoolId;
+        return jsonResponse([{ id: sid, name: SCHOOL_NAMES[sid] || "School" }]);
+      }
+      if (s.includes("/rest/v1/profiles?")) {
+        if (s.includes("school_id=eq.")) {
+          const match = s.match(/school_id=eq\.([0-9a-f-]+)/i);
+          const sid = match ? match[1] : u.schoolId;
+          return jsonResponse(
+            Object.values(USERS)
+              .filter((x) => x.portal === "staff" && x.schoolId === sid)
+              .map((x) => ({ id: x.id, school_id: x.schoolId, role: x.role, full_name: x.fullName }))
+          );
+        }
+        return jsonResponse(u.portal === "staff" ? [{ id: u.id, school_id: u.schoolId, role: u.role, full_name: u.fullName }] : []);
+      }
+      if (s.includes("/rest/v1/school_memberships?")) {
+        if (s.includes("role_key=eq.parent") && u.portal === "parent") {
+          return jsonResponse([{ school_id: u.schoolId, user_id: u.id, role_key: "parent", status: "active" }]);
+        }
+        if (s.includes("school_id=eq.") && !s.includes("user_id=eq.")) {
+          const match = s.match(/school_id=eq\.([0-9a-f-]+)/i);
+          const sid = match ? match[1] : u.schoolId;
+          return jsonResponse(
+            Object.values(USERS)
+              .filter((x) => x.portal === "staff" && x.schoolId === sid)
+              .map((x) => ({ user_id: x.id, school_id: x.schoolId, role_key: x.role, status: "active" }))
+          );
+        }
+        if (u.portal === "staff") {
+          return jsonResponse([{ school_id: u.schoolId, user_id: u.id, role_key: u.role, status: "active" }]);
+        }
+        if (u.portal === "parent") {
+          return jsonResponse([{ school_id: u.schoolId, user_id: u.id, role_key: "parent", status: "active" }]);
+        }
+        return jsonResponse([]);
+      }
+      if (s.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+        if (u.portal === "staff") return jsonResponse([{ school_id: u.schoolId, school_role: u.role }]);
+        return jsonResponse([]);
+      }
+      if (s.includes("/rest/v1/rpc/schoolflow_my_school_id")) return jsonResponse(u.schoolId);
+      if (s.includes("/rest/v1/rpc/schoolflow_my_role")) return jsonResponse(u.role);
+      if (s.includes("/rest/v1/student_guardians?")) {
+        return jsonResponse(u.portal === "parent" ? [{ school_id: u.schoolId, student_id: u.studentId }] : []);
+      }
+      if (s.includes("/rest/v1/students?")) {
+        return jsonResponse(u.portal === "parent" ? [{ id: u.studentId, school_id: u.schoolId, active: true }] : []);
+      }
+      if (s.includes("/rest/v1/student_accounts?")) {
+        return jsonResponse(u.portal === "student" ? [{ school_id: u.schoolId, student_id: "87200000-0000-4000-8000-000000000101" }] : []);
+      }
+      return jsonResponse({ code: "PGRST205", message: "Could not find the table in schema cache" }, 404);
+    };
+  }
+
+  async function callRadio(u, { method = "GET", url = "/api/radio?view=bootstrap", body, schoolHeader } = {}) {
+    return withMockFetch(makeFetchForUser(u), async () => {
+      const res = makeRes();
+      await handleRadioRequest(
+        makeReq({
+          method,
+          url,
+          token: makeJwt(u.id),
+          headers: { "x-schoolflow-school-id": schoolHeader || u.schoolId },
+          body,
+        }),
+        res
+      );
+      return res.out;
+    });
+  }
+
+  // 1. Pure helper contracts
+  assert.equal(normalizeTeacherBroadcastAudience("all_staff"), "all_staff");
+  assert.equal(normalizeTeacherBroadcastAudience("admins_only"), "admins_only");
+  assert.equal(normalizeTeacherBroadcastAudience("teachers_only"), "teachers_only");
+  assert.equal(normalizeTeacherBroadcastAudience("parents"), "");
+  assert.equal(isParentTargetingAudience("parents"), true);
+  assert.equal(isParentTargetingAudience("parents_broadcast"), true);
+  assert.equal(isParentTargetingAudience("guardians"), true);
+  assert.equal(isParentTargetingAudience("all_staff"), false);
+  assert.equal(formatTeacherBroadcastAudienceLabel("all_staff"), "All Staff");
+  assert.equal(formatTeacherBroadcastAudienceLabel("admins_only"), "Administrators Only");
+  assert.equal(formatTeacherBroadcastAudienceLabel("teachers_only"), "Teachers Only");
+
+  assert.equal(canAccessTeacherAudienceChannel("admin", "teacher_all_staff"), true);
+  assert.equal(canAccessTeacherAudienceChannel("head_teacher", "teacher_all_staff"), true);
+  assert.equal(canAccessTeacherAudienceChannel("teacher", "teacher_all_staff"), true);
+  assert.equal(canAccessTeacherAudienceChannel("security", "teacher_all_staff"), false);
+  assert.equal(canAccessTeacherAudienceChannel("parent", "teacher_all_staff"), false);
+  assert.equal(canTransmitTeacherAudienceChannel("teacher", "teacher_all_staff"), true);
+  assert.equal(canTransmitTeacherAudienceChannel("admin", "teacher_all_staff"), false);
+  assert.equal(canTransmitTeacherAudienceChannel("teacher", "teacher_admins"), true);
+  assert.equal(canTransmitTeacherAudienceChannel("head_teacher", "teacher_admins"), false);
+  assert.equal(selectRecommendedRadioTransport({ channelType: "group", channelCategory: "teacher_all_staff", onlineListenerCount: 2 }), "ptt_burst");
+  assert.equal(selectRecommendedRadioTransport({ channelType: "group", channelCategory: "teacher_admins", onlineListenerCount: 1 }), "ptt_burst");
+
+  // 2. Bootstrap visibility per role (Teacher sees all 3 audiences, NEVER Parents Broadcast; Admin/Head see All Staff & Admins Only receive-only; Security & Parent see none)
+  const bootTeacherA1 = await callRadio(USERS.teacherA1);
+  assert.equal(bootTeacherA1.statusCode, 200);
+  assert.equal(bootTeacherA1.json.me.permissions.canTeacherAudienceBroadcast, true);
+  assert.equal(bootTeacherA1.json.me.permissions.canBroadcastParents, false);
+  assert.equal(bootTeacherA1.json.me.permissions.canBroadcast, false);
+  assert.deepEqual(
+    bootTeacherA1.json.teacherBroadcastAudiences.map((a) => a.audience),
+    ["all_staff", "admins_only", "teachers_only"]
+  );
+  assert.equal(
+    bootTeacherA1.json.channels.some((c) => c.channel_category === "parents_broadcast"),
+    false,
+    "Teachers must NEVER see Parents Broadcast channel"
+  );
+
+  const bootAdminA = await callRadio(USERS.adminA);
+  assert.equal(bootAdminA.statusCode, 200);
+  assert.equal(bootAdminA.json.me.permissions.canTeacherAudienceBroadcast, false);
+  assert.equal(bootAdminA.json.me.permissions.canBroadcastParents, true);
+  assert.equal(bootAdminA.json.channels.some((c) => c.channel_category === "teacher_all_staff" && c.can_transmit === false), true);
+  assert.equal(bootAdminA.json.channels.some((c) => c.channel_category === "teacher_admins" && c.can_transmit === false), true);
+  assert.equal(bootAdminA.json.channels.some((c) => c.channel_category === "teachers"), false);
+
+  const bootHeadA = await callRadio(USERS.headA);
+  assert.equal(bootHeadA.statusCode, 200);
+  assert.equal(bootHeadA.json.channels.some((c) => c.channel_category === "teacher_all_staff" && c.can_transmit === false), true);
+  assert.equal(bootHeadA.json.channels.some((c) => c.channel_category === "teacher_admins" && c.can_transmit === false), true);
+
+  const bootSecurityA = await callRadio(USERS.securityA);
+  assert.equal(bootSecurityA.statusCode, 200);
+  assert.equal(
+    bootSecurityA.json.channels.some((c) => ["teacher_all_staff", "teacher_admins", "teachers", "parents_broadcast"].includes(c.channel_category)),
+    false,
+    "Non-teaching/non-admin staff must not see teacher audience broadcast channels"
+  );
+
+  const bootParentA = await callRadio(USERS.parentA);
+  assert.equal(bootParentA.statusCode, 200);
+  assert.equal(bootParentA.json.channels.length, 1);
+  assert.equal(bootParentA.json.channels[0].channel_category, "parents_broadcast");
+
+  // Helper to send a complete PTT burst broadcast clip as teacherA1
+  const sampleAudioB64 = Buffer.from("OggS-teacher-audience-test-audio-clip").toString("base64");
+  async function sendTeacherBroadcast(user, audience) {
+    const sel = await callRadio(user, {
+      method: "POST",
+      url: "/api/radio",
+      body: { action: "select_teacher_audience", audience },
+    });
+    assert.equal(sel.statusCode, 200, `select_teacher_audience(${audience}) should succeed`);
+    const channelId = sel.json.channelId;
+
+    const floor = await callRadio(user, {
+      method: "POST",
+      url: "/api/radio",
+      body: { action: "acquire_floor", channelId, transportMode: "ptt_burst", broadcastAudience: audience },
+    });
+    assert.equal(floor.statusCode, 200, `acquire_floor(${audience}) should succeed`);
+    assert.equal(floor.json.lock.broadcast_audience, audience);
+
+    const rel = await callRadio(user, {
+      method: "POST",
+      url: "/api/radio",
+      body: { action: "release_floor", channelId, transmissionId: floor.json.lock.transmission_id },
+    });
+    assert.equal(rel.statusCode, 200);
+
+    const intent = await callRadio(user, {
+      method: "POST",
+      url: "/api/radio",
+      body: {
+        action: "create_upload_intent",
+        channelId,
+        mimeType: "audio/webm",
+        fileSizeBytes: 2048,
+        durationMs: 3200,
+        messageKind: "ptt_burst",
+        broadcastAudience: audience,
+      },
+    });
+    assert.equal(intent.statusCode, 200, `create_upload_intent(${audience}) should succeed`);
+    assert.equal(intent.json.intent.broadcastAudience, audience);
+
+    const fin = await callRadio(user, {
+      method: "POST",
+      url: "/api/radio",
+      body: {
+        action: "finalize_voice_message",
+        intentId: intent.json.intent.id,
+        durationMs: 3200,
+        fileSizeBytes: 2048,
+        audioBase64: sampleAudioB64,
+        broadcastAudience: audience,
+      },
+    });
+    assert.equal(fin.statusCode, 201, `finalize_voice_message(${audience}) should succeed`);
+    assert.equal(fin.json.message.broadcast_audience, audience);
+    assert.equal(fin.json.message.broadcast_audience_label, formatTeacherBroadcastAudienceLabel(audience));
+    return { channelId, message: fin.json.message };
+  }
+
+  // 3. Audience 1: All Staff (admin + head_teacher + teachers in School A receive; security, parents, students, School B blocked)
+  const allStaffTx = await sendTeacherBroadcast(USERS.teacherA1, "all_staff");
+  assert.equal(allStaffTx.channelId, getDeterministicTeacherAllStaffChannelId(SCHOOL_A));
+
+  for (const allowedUser of [USERS.adminA, USERS.headA, USERS.teacherA2]) {
+    const msgs = await callRadio(allowedUser, { url: `/api/radio?view=messages&channelId=${allStaffTx.channelId}` });
+    assert.equal(msgs.statusCode, 200);
+    assert.equal(msgs.json.messages.length, 1);
+    assert.equal(msgs.json.messages[0].broadcast_audience, "all_staff");
+    assert.equal(msgs.json.messages[0].broadcast_audience_label, "All Staff");
+
+    const play = await callRadio(allowedUser, {
+      method: "POST",
+      url: "/api/radio",
+      body: { action: "playback_url", messageId: allStaffTx.message.id },
+    });
+    assert.equal(play.statusCode, 200);
+    assert.ok(play.json.playbackUrl);
+  }
+  for (const blockedUser of [USERS.securityA, USERS.parentA, USERS.studentA, USERS.teacherB, USERS.adminB]) {
+    const msgs = await callRadio(blockedUser, {
+      url: `/api/radio?view=messages&channelId=${allStaffTx.channelId}`,
+      schoolHeader: SCHOOL_A,
+    });
+    assert.equal(msgs.statusCode, 403, `${blockedUser.role} (${blockedUser.schoolId}) must be blocked from All Staff teacher broadcast`);
+    const play = await callRadio(blockedUser, {
+      method: "POST",
+      url: "/api/radio",
+      schoolHeader: SCHOOL_A,
+      body: { action: "playback_url", messageId: allStaffTx.message.id },
+    });
+    assert.equal(play.statusCode, 403, `${blockedUser.role} must be blocked from playing All Staff teacher broadcast`);
+  }
+
+  // 4. Audience 2: Administrators Only (admin + head_teacher in School A receive; OTHER TEACHERS, security, parents, students, School B strictly blocked!)
+  const adminsOnlyTx = await sendTeacherBroadcast(USERS.teacherA1, "admins_only");
+  assert.equal(adminsOnlyTx.channelId, getDeterministicTeacherAdminsChannelId(SCHOOL_A));
+
+  for (const leader of [USERS.adminA, USERS.headA]) {
+    const msgs = await callRadio(leader, { url: `/api/radio?view=messages&channelId=${adminsOnlyTx.channelId}` });
+    assert.equal(msgs.statusCode, 200);
+    assert.equal(msgs.json.messages.length, 1);
+    assert.equal(msgs.json.messages[0].broadcast_audience, "admins_only");
+    assert.equal(msgs.json.messages[0].broadcast_audience_label, "Administrators Only");
+
+    const play = await callRadio(leader, {
+      method: "POST",
+      url: "/api/radio",
+      body: { action: "playback_url", messageId: adminsOnlyTx.message.id },
+    });
+    assert.equal(play.statusCode, 200);
+  }
+
+  // Critical isolation check: fellow teacherA2 MUST NOT see or play teacherA1's Administrators Only broadcast!
+  const teacherA2AdminsMsgs = await callRadio(USERS.teacherA2, {
+    url: `/api/radio?view=messages&channelId=${adminsOnlyTx.channelId}`,
+  });
+  assert.equal(teacherA2AdminsMsgs.statusCode, 200);
+  assert.equal(
+    teacherA2AdminsMsgs.json.messages.length,
+    0,
+    "Other teachers must NEVER see another teacher's Administrators Only broadcast messages"
+  );
+  const teacherA2AdminsPlay = await callRadio(USERS.teacherA2, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "playback_url", messageId: adminsOnlyTx.message.id },
+  });
+  assert.equal(teacherA2AdminsPlay.statusCode, 403);
+  assert.equal(teacherA2AdminsPlay.json.code, "ADMIN_AUDIENCE_ONLY");
+
+  const teacherA2AdminsMark = await callRadio(USERS.teacherA2, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "mark_listened", messageId: adminsOnlyTx.message.id },
+  });
+  assert.equal(teacherA2AdminsMark.statusCode, 403);
+
+  for (const blockedUser of [USERS.securityA, USERS.parentA, USERS.studentA, USERS.adminB, USERS.teacherB]) {
+    const play = await callRadio(blockedUser, {
+      method: "POST",
+      url: "/api/radio",
+      schoolHeader: SCHOOL_A,
+      body: { action: "playback_url", messageId: adminsOnlyTx.message.id },
+    });
+    assert.equal(play.statusCode, 403);
+  }
+
+  // 5. Audience 3: Teachers Only (teacherA2 receives; admin, head_teacher, security, parents, students, School B strictly blocked)
+  const teachersOnlyTx = await sendTeacherBroadcast(USERS.teacherA1, "teachers_only");
+  assert.equal(teachersOnlyTx.channelId, getDeterministicTeachersChannelId(SCHOOL_A));
+
+  const teacherA2Msgs = await callRadio(USERS.teacherA2, {
+    url: `/api/radio?view=messages&channelId=${teachersOnlyTx.channelId}`,
+  });
+  assert.equal(teacherA2Msgs.statusCode, 200);
+  assert.equal(teacherA2Msgs.json.messages.length, 1);
+  assert.equal(teacherA2Msgs.json.messages[0].broadcast_audience, "teachers_only");
+  assert.equal(teacherA2Msgs.json.messages[0].broadcast_audience_label, "Teachers Only");
+
+  for (const blockedUser of [USERS.adminA, USERS.headA, USERS.securityA, USERS.parentA, USERS.studentA, USERS.teacherB]) {
+    const msgs = await callRadio(blockedUser, {
+      url: `/api/radio?view=messages&channelId=${teachersOnlyTx.channelId}`,
+      schoolHeader: SCHOOL_A,
+    });
+    assert.equal(msgs.statusCode, 403, `${blockedUser.role} must be blocked from Teachers Only channel`);
+  }
+
+  // 6. Anti-Bypass & Role Escalation Security Tests
+  // 6a. Parent-targeting audiences rejected with 403 PARENT_BROADCAST_ADMIN_ONLY
+  for (const parentAud of ["parents", "parents_broadcast", "guardians", "all_parents"]) {
+    const res = await callRadio(USERS.teacherA1, {
+      method: "POST",
+      url: "/api/radio",
+      body: { action: "select_teacher_audience", audience: parentAud },
+    });
+    assert.equal(res.statusCode, 403);
+    assert.equal(res.json.code, "PARENT_BROADCAST_ADMIN_ONLY");
+  }
+  const badAud = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "select_teacher_audience", audience: "everyone_global" },
+  });
+  assert.equal(badAud.statusCode, 400);
+  assert.equal(badAud.json.code, "INVALID_TEACHER_AUDIENCE");
+
+  // 6b. Teacher cannot target Parents Broadcast channel directly or with spoofed audience
+  const parentsBcIdA = getDeterministicParentsBroadcastChannelId(SCHOOL_A);
+  const teacherParentsFloor = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: parentsBcIdA, broadcastAudience: "all_staff" },
+  });
+  assert.equal(teacherParentsFloor.statusCode, 403);
+
+  // 6c. Missing broadcastAudience on teacher_all_staff / teacher_admins rejected with 400 TEACHER_AUDIENCE_REQUIRED
+  const missingAudFloor = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: allStaffTx.channelId },
+  });
+  assert.equal(missingAudFloor.statusCode, 400);
+  assert.equal(missingAudFloor.json.code, "TEACHER_AUDIENCE_REQUIRED");
+
+  const missingAudIntent = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: {
+      action: "create_upload_intent",
+      channelId: adminsOnlyTx.channelId,
+      mimeType: "audio/webm",
+      fileSizeBytes: 1024,
+      durationMs: 2000,
+    },
+  });
+  assert.equal(missingAudIntent.statusCode, 400);
+  assert.equal(missingAudIntent.json.code, "TEACHER_AUDIENCE_REQUIRED");
+
+  // 6d. Manipulated channelId / mismatched audience rejected with 403 AUDIENCE_CHANNEL_MISMATCH
+  const mismatchFloor = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: allStaffTx.channelId, broadcastAudience: "admins_only" },
+  });
+  assert.equal(mismatchFloor.statusCode, 403);
+  assert.equal(mismatchFloor.json.code, "AUDIENCE_CHANNEL_MISMATCH");
+
+  const mismatchIntent = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: {
+      action: "create_upload_intent",
+      channelId: adminsOnlyTx.channelId,
+      mimeType: "audio/webm",
+      fileSizeBytes: 1024,
+      durationMs: 2000,
+      broadcastAudience: "teachers_only",
+    },
+  });
+  assert.equal(mismatchIntent.statusCode, 403);
+  assert.equal(mismatchIntent.json.code, "AUDIENCE_CHANNEL_MISMATCH");
+
+  // 6e. Teacher cannot escalate to leadership broadcast, emergency DND override, or forge teacher audience channels via create_group
+  const teacherEmergency = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: allStaffTx.channelId, broadcastAudience: "all_staff", isEmergency: true },
+  });
+  assert.equal(teacherEmergency.statusCode, 403);
+
+  const teacherForgeGroup = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_group", name: "Fake Admin Broadcast", channelCategory: "teacher_admins", memberUserIds: [USERS.adminA.id] },
+  });
+  assert.equal(teacherForgeGroup.statusCode, 403);
+  assert.equal(teacherForgeGroup.json.code, "CHANNEL_ELEVATION_DENIED");
+
+  // 6f. Admin/head_teacher cannot call select_teacher_audience or transmit on teacher_all_staff / teacher_admins
+  const adminSelectTeacherAud = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "select_teacher_audience", audience: "all_staff" },
+  });
+  assert.equal(adminSelectTeacherAud.statusCode, 403);
+
+  const adminTxTeacherAllStaff = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: allStaffTx.channelId, broadcastAudience: "all_staff" },
+  });
+  assert.equal(adminTxTeacherAllStaff.statusCode, 403);
+  assert.equal(adminTxTeacherAllStaff.json.code, "TEACHER_BROADCAST_ONLY");
+
+  // 7. Preserved functionality: Admin-to-Parent Broadcast + Private Teacher 1:1 + Teacher Group
+  const adminParentFloor = await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "acquire_floor", channelId: parentsBcIdA, transportMode: "ptt_burst" },
+  });
+  assert.equal(adminParentFloor.statusCode, 200, "Admin-to-Parent broadcast must remain preserved");
+  await callRadio(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "release_floor", channelId: parentsBcIdA, transmissionId: adminParentFloor.json.lock.transmission_id },
+  });
+
+  const privTeacher = await callRadio(USERS.teacherA1, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "open_private", targetUserId: USERS.teacherA2.id },
+  });
+  assert.equal(privTeacher.statusCode, 200, "Teacher-to-teacher private 1:1 radio must remain preserved");
+
+  // 8. Radio Engine client guard: prevents transmission until a valid audience & authorized channel are established
+  let micInvoked = false;
+  const engineErrors = [];
+  const engine = createRadioEngine({
+    getSchoolId: () => SCHOOL_A,
+    getUserId: () => USERS.teacherA1.id,
+    getAccessToken: async () => makeJwt(USERS.teacherA1.id),
+    apiFetch: async (url, opts = {}) => {
+      const parsedBody = opts.body ? JSON.parse(opts.body) : undefined;
+      const out = await callRadio(USERS.teacherA1, {
+        method: opts.method || "GET",
+        url,
+        body: parsedBody,
+      });
+      return { ok: out.statusCode >= 200 && out.statusCode < 300, status: out.statusCode, json: async () => out.json };
+    },
+    getUserMediaFn: async () => {
+      micInvoked = true;
+      return { getTracks: () => [{ readyState: "live", stop: () => {} }], getAudioTracks: () => [] };
+    },
+    onError: (msg, details) => engineErrors.push({ msg, code: details?.code }),
+  });
+
+  await engine.start();
+  // Selecting teacher_all_staff channel directly WITHOUT selecting an audience must block BEFORE activating mic
+  await engine.selectChannel(allStaffTx.channelId);
+  const blockedTx = await engine.startTransmission(allStaffTx.channelId);
+  assert.equal(blockedTx.ok, false);
+  assert.equal(blockedTx.code, "TEACHER_AUDIENCE_REQUIRED");
+  assert.equal(micInvoked, false, "Microphone must NEVER activate when teacher audience is not established");
+
+  // Attempting parent audience via engine is also rejected
+  const blockedParentAud = await engine.selectTeacherBroadcastAudience("parents");
+  assert.equal(blockedParentAud.ok, false);
+  assert.equal(blockedParentAud.code, "PARENT_BROADCAST_ADMIN_ONLY");
+
+  // Selecting valid audience via engine establishes selectedTeacherAudience + channel
+  const selectedAdmins = await engine.selectTeacherBroadcastAudience("admins_only");
+  assert.equal(selectedAdmins.ok, true);
+  assert.equal(engine.getSnapshot().selectedTeacherAudience, "admins_only");
+  assert.equal(engine.getSnapshot().selectedTeacherAudienceLabel, "Administrators Only");
+  assert.equal(engine.getSnapshot().activeChannelId, adminsOnlyTx.channelId);
+  engine.stop();
+
+  // 9. UI & SQL Migration Contract Assertions
+  const uiSrc = fs.readFileSync(path.resolve("src/radio-ui.js"), "utf8");
+  assert.match(uiSrc, /sfRadioTeacherAudienceSelector/, "Teacher Radio UI must render audience selector");
+  assert.match(uiSrc, /data-radio-select-teacher-audience/, "Teacher Radio UI must bind audience selection actions");
+  assert.match(uiSrc, /Select Audience First/, "PTT button must stay guarded until audience is selected");
+  assert.match(uiSrc, /Audience: \$\{esc\(msgAudienceLabel\)\}/, "Voice messages must display selected audience to recipients");
+
+  const migSql = fs.readFileSync(
+    path.resolve("supabase/migrations/20261231140000_schoolflow_radio_teacher_broadcast_audiences.sql"),
+    "utf8"
+  );
+  assert.match(migSql, /schoolflow_can_read_radio_message/, "SQL migration must enforce per-message isolation for teacher_admins");
+  assert.match(migSql, /schoolflow_radio_ensure_teacher_audience_channel/, "SQL migration must provide school-scoped teacher audience RPC");
+  assert.match(migSql, /schoolflow_radio_storage_select_authorized/, "SQL migration must harden Storage RLS with schoolflow_can_read_radio_message");
+  assert.match(migSql, /schoolflow_radio_realtime_select/, "SQL migration must harden Realtime RLS so teachers cannot eavesdrop on teacher_admins");
+  assert.match(migSql, /c\.channel_category <> 'teacher_admins'\s+OR private\.schoolflow_is_radio_leadership/, "Realtime SELECT must restrict teacher_admins to leadership");
+  assert.match(migSql, /SECURITY DEFINER\s+SET search_path = ''/, "All SECURITY DEFINER functions must lock search_path = ''");
+  assert.match(migSql, /REVOKE ALL ON FUNCTION/, "All new RPCs/helpers must revoke PUBLIC/anon privileges");
+  assert.equal(
+    /DROP TRIGGER.*trg_radio_channel_members_guard_role_update/i.test(migSql),
+    false,
+    "Migration must never drop trg_radio_channel_members_guard_role_update"
+  );
 });
 
 

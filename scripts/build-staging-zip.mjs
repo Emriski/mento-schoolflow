@@ -75,6 +75,7 @@ pending_migrations = [
     "supabase/migrations/20261229120000_schoolflow_learn_replace_edit_and_collections_open.sql",
     "supabase/migrations/20261231100000_schoolflow_radio_auth_and_rls_hardening.sql",
     "supabase/migrations/20261231120000_schoolflow_radio_teacher_and_parent_broadcast.sql",
+    "supabase/migrations/20261231140000_schoolflow_radio_teacher_broadcast_audiences.sql",
 ]
 
 preserved_remote_only_learn_migrations = [
@@ -137,8 +138,9 @@ manifest = {
     "preserved_remote_only_learn_migrations": preserved_remote_only_learn_migrations,
     "radio_security_trigger_fix_included": True,
     "radio_teacher_and_parent_broadcast_included": True,
+    "radio_teacher_broadcast_audiences_included": True,
     "pwa_install_detection_fix_included": True,
-    "test_suite_summary": "86/86 automated tests passing (includes Test 84 Radio authorization & resilience, Test 85 Teacher Communication & Admin-to-Parent Broadcast, and Test 86 PWA install-state detection)",
+    "test_suite_summary": "87/87 automated tests passing (includes Test 84 Radio authorization & resilience, Test 85 Teacher Communication & Admin-to-Parent Broadcast, Test 86 PWA install-state detection, and Test 87 Teacher-Controlled Staff Broadcast Audiences)",
     "files": files_manifest,
 }
 
@@ -200,7 +202,7 @@ echo "  2. Inspect shared-file diffs: git diff -- api/roadmap.js server.mjs verc
 echo "  3. Stage only verified files explicitly with 'git add <files>'."
 echo "  4. Run: npm test && npm run build && npm run lint"
 echo "  5. Push ONLY to \$TARGET_BRANCH."
-echo "  6. Check supabase_migrations.schema_migrations on Staging (jzrxzbejnudzkhbjyxai), then apply pending migrations in exact order 1..11."
+echo "  6. Check supabase_migrations.schema_migrations on Staging (jzrxzbejnudzkhbjyxai), then apply pending migrations in exact order 1..12."
 echo "  7. Run: npm run db:verify-staging"
 """
 

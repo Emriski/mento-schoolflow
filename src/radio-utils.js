@@ -24,9 +24,45 @@ export const RADIO_CHANNEL_CATEGORIES = Object.freeze([
   "department",
   "colleague",
   "teachers",
+  "teacher_all_staff",
+  "teacher_admins",
   "broadcast",
   "parents_broadcast",
 ]);
+export const RADIO_TEACHER_BROADCAST_AUDIENCES = Object.freeze([
+  "all_staff",
+  "admins_only",
+  "teachers_only",
+]);
+export const RADIO_TEACHER_AUDIENCE_META = Object.freeze({
+  all_staff: Object.freeze({
+    key: "all_staff",
+    label: "All Staff",
+    shortLabel: "All Staff",
+    description: "Administrators, head teachers, and teachers in your school",
+    channelCategory: "teacher_all_staff",
+    slug: "teacher-audience-all-staff",
+    channelName: "Teacher Broadcast · All Staff",
+  }),
+  admins_only: Object.freeze({
+    key: "admins_only",
+    label: "Administrators Only",
+    shortLabel: "Admins Only",
+    description: "Administrators and head teachers in your school",
+    channelCategory: "teacher_admins",
+    slug: "teacher-audience-admins",
+    channelName: "Teacher Broadcast · Administrators Only",
+  }),
+  teachers_only: Object.freeze({
+    key: "teachers_only",
+    label: "Teachers Only",
+    shortLabel: "Teachers Only",
+    description: "Fellow teachers in your school",
+    channelCategory: "teachers",
+    slug: "teachers-only",
+    channelName: "Teachers Channel",
+  }),
+});
 export const RADIO_MESSAGE_KINDS = Object.freeze(["voice_note", "broadcast_clip", "ptt_burst"]);
 
 export const RADIO_ALLOWED_AUDIO_MIMES = Object.freeze([
@@ -91,6 +127,67 @@ export function canAccessTeachersChannel(role) {
 }
 
 export function canTransmitTeachersChannel(role) {
+  return isRadioTeacherRole(role);
+}
+
+export function isRadioTeacherAllStaffRecipientRole(role) {
+  const norm = normalizeRadioRole(role);
+  return norm === "admin" || norm === "head_teacher" || norm === "teacher";
+}
+
+export function isTeacherAudienceCategory(category) {
+  return (
+    category === "teacher_all_staff" ||
+    category === "teacher_admins" ||
+    category === "teachers"
+  );
+}
+
+export function normalizeTeacherBroadcastAudience(raw) {
+  const clean = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  if (RADIO_TEACHER_BROADCAST_AUDIENCES.includes(clean)) return clean;
+  return "";
+}
+
+export function isParentTargetingAudience(raw) {
+  const clean = String(raw || "").trim().toLowerCase();
+  if (!clean) return false;
+  return clean.includes("parent") || clean.includes("guardian") || clean.includes("family");
+}
+
+export function getChannelCategoryForTeacherAudience(audience) {
+  const norm = normalizeTeacherBroadcastAudience(audience);
+  return norm ? RADIO_TEACHER_AUDIENCE_META[norm].channelCategory : "";
+}
+
+export function getTeacherAudienceForChannelCategory(category) {
+  if (category === "teacher_all_staff") return "all_staff";
+  if (category === "teacher_admins") return "admins_only";
+  if (category === "teachers") return "teachers_only";
+  return "";
+}
+
+export function formatTeacherBroadcastAudienceLabel(audienceOrCategory) {
+  const raw = String(audienceOrCategory || "").trim().toLowerCase();
+  const byKey = RADIO_TEACHER_AUDIENCE_META[raw];
+  if (byKey) return byKey.label;
+  const mapped = getTeacherAudienceForChannelCategory(raw);
+  return mapped ? RADIO_TEACHER_AUDIENCE_META[mapped].label : "";
+}
+
+export function canAccessTeacherAudienceChannel(role, channelCategory) {
+  if (channelCategory === "teachers") return isRadioTeacherRole(role);
+  if (channelCategory === "teacher_all_staff" || channelCategory === "teacher_admins") {
+    return isRadioTeacherAllStaffRecipientRole(role);
+  }
+  return false;
+}
+
+export function canTransmitTeacherAudienceChannel(role, channelCategory) {
+  if (!isTeacherAudienceCategory(channelCategory)) return false;
   return isRadioTeacherRole(role);
 }
 
@@ -222,9 +319,13 @@ export function selectRecommendedRadioTransport({
   isEmergency = false,
 }) {
   if (webrtcFailed) return "ptt_burst";
-  if (channelCategory === "parents_broadcast") {
-    // Parents Broadcast always uses Instant PTT Burst Relay for reliable, receive-only
-    // school-wide parent fan-out with zero parent WebRTC uplink/signaling required.
+  if (
+    channelCategory === "parents_broadcast" ||
+    channelCategory === "teacher_all_staff" ||
+    channelCategory === "teacher_admins"
+  ) {
+    // Parents Broadcast and Teacher Broadcast (All Staff / Administrators Only) always use
+    // Instant PTT Burst Relay for reliable audience-scoped delivery and clear recipient metadata.
     return "ptt_burst";
   }
   if (channelType === "broadcast") {

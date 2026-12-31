@@ -32,8 +32,11 @@ import {
   RADIO_FLOOR_LEASE_SECONDS,
   RADIO_MESSAGE_KINDS,
   RADIO_STORAGE_BUCKET,
+  RADIO_TEACHER_AUDIENCE_META,
+  RADIO_TEACHER_BROADCAST_AUDIENCES,
   buildDirectPairKey,
   canAccessParentsBroadcast,
+  canAccessTeacherAudienceChannel,
   canAccessTeachersChannel,
   canCreateColleagueGroupChannel,
   canCreateOfficialDepartmentChannel,
@@ -41,15 +44,22 @@ import {
   canSendEmergencyBroadcast,
   canSendSchoolBroadcast,
   canTransmitParentsBroadcast,
+  canTransmitTeacherAudienceChannel,
   canTransmitTeachersChannel,
   formatRadioRoleLabel,
+  formatTeacherBroadcastAudienceLabel,
+  getTeacherAudienceForChannelCategory,
   isFloorLockActive,
+  isParentTargetingAudience,
   isRadioAdminRole,
   isRadioLeadershipRole,
   isRadioParentRole,
   isRadioStaffRole,
+  isRadioTeacherAllStaffRecipientRole,
   isRadioTeacherRole,
+  isTeacherAudienceCategory,
   normalizeRadioRole,
+  normalizeTeacherBroadcastAudience,
   validateRetentionDays,
   validateVoiceClipMetadata,
 } from "../../src/radio-utils.js";
@@ -85,6 +95,18 @@ export function getDeterministicTeachersChannelId(schoolId) {
   return buildDeterministicRadioUuid(`schoolflow-radio:v1:teachers:${String(schoolId || "").trim().toLowerCase()}:teachers-only`);
 }
 
+export function getDeterministicTeacherAllStaffChannelId(schoolId) {
+  return buildDeterministicRadioUuid(
+    `schoolflow-radio:v1:teacher-all-staff:${String(schoolId || "").trim().toLowerCase()}:teacher-audience-all-staff`
+  );
+}
+
+export function getDeterministicTeacherAdminsChannelId(schoolId) {
+  return buildDeterministicRadioUuid(
+    `schoolflow-radio:v1:teacher-admins:${String(schoolId || "").trim().toLowerCase()}:teacher-audience-admins`
+  );
+}
+
 export function getDeterministicParentsBroadcastChannelId(schoolId) {
   return buildDeterministicRadioUuid(`schoolflow-radio:v1:parents-broadcast:${String(schoolId || "").trim().toLowerCase()}:parents-broadcast`);
 }
@@ -93,6 +115,163 @@ export function getDeterministicPrivateChannelId(schoolId, userA, userB) {
   const pairKey = buildDirectPairKey(userA, userB);
   if (!pairKey) return "";
   return buildDeterministicRadioUuid(`schoolflow-radio:v1:private:${String(schoolId || "").trim().toLowerCase()}:${pairKey}`);
+}
+
+function getDeterministicChannelIdForTeacherAudience(schoolId, audience) {
+  if (audience === "all_staff") return getDeterministicTeacherAllStaffChannelId(schoolId);
+  if (audience === "admins_only") return getDeterministicTeacherAdminsChannelId(schoolId);
+  if (audience === "teachers_only") return getDeterministicTeachersChannelId(schoolId);
+  return "";
+}
+
+function buildTeacherBroadcastAudienceOptions(schoolId, channels = []) {
+  return RADIO_TEACHER_BROADCAST_AUDIENCES.map((key) => {
+    const meta = RADIO_TEACHER_AUDIENCE_META[key];
+    const matched = channels.find((c) => c.channel_category === meta.channelCategory);
+    return {
+      key: meta.key,
+      audience: meta.key,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      description: meta.description,
+      channelCategory: meta.channelCategory,
+      channelId: matched?.id || getDeterministicChannelIdForTeacherAudience(schoolId, key),
+    };
+  });
+}
+
+// Message-level read isolation:
+// For 'teacher_admins' (Administrators Only), ONLY same-school admin/head_teacher and the
+// sending teacher themselves may read, list, mark listened, or request playback URLs.
+// Other teachers NEVER see or play another teacher's Administrators-Only broadcast.
+function canUserReadChannelMessage(channelCategory, senderUserId, userId, userRole) {
+  if (channelCategory === "teacher_admins") {
+    return isRadioLeadershipRole(userRole) || (isRadioTeacherRole(userRole) && senderUserId === userId);
+  }
+  return true;
+}
+
+// Strict channel-to-audience binding enforced across acquire_floor, create_upload_intent,
+// and finalize_voice_message to prevent manipulated channel IDs or audience bypasses.
+function validateChannelAudienceBinding({ channelCategory, rawBroadcastAudience, userRole }) {
+  const rawStr = rawBroadcastAudience === undefined || rawBroadcastAudience === null
+    ? ""
+    : String(rawBroadcastAudience).trim();
+
+  if (rawStr && isParentTargetingAudience(rawStr) && !canTransmitParentsBroadcast(userRole)) {
+    return {
+      ok: false,
+      status: 403,
+      code: "PARENT_BROADCAST_ADMIN_ONLY",
+      error: "Teachers are not permitted to broadcast to parents or guardians.",
+    };
+  }
+
+  const normAudience = rawStr ? normalizeTeacherBroadcastAudience(rawStr) : "";
+  if (rawStr && !normAudience) {
+    return {
+      ok: false,
+      status: 400,
+      code: "INVALID_TEACHER_AUDIENCE",
+      error: "Invalid broadcast audience. Choose All Staff, Administrators Only, or Teachers Only.",
+    };
+  }
+
+  if (channelCategory === "teacher_all_staff") {
+    if (!isRadioTeacherRole(userRole)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "TEACHER_BROADCAST_ONLY",
+        error: "Only teachers in this school can transmit on this teacher broadcast channel.",
+      };
+    }
+    if (!normAudience) {
+      return {
+        ok: false,
+        status: 400,
+        code: "TEACHER_AUDIENCE_REQUIRED",
+        error: "Select a valid broadcast audience (All Staff) before transmitting.",
+      };
+    }
+    if (normAudience !== "all_staff") {
+      return {
+        ok: false,
+        status: 403,
+        code: "AUDIENCE_CHANNEL_MISMATCH",
+        error: "Selected broadcast audience does not match this radio channel.",
+      };
+    }
+    return { ok: true, effectiveAudience: "all_staff" };
+  }
+
+  if (channelCategory === "teacher_admins") {
+    if (!isRadioTeacherRole(userRole)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "TEACHER_BROADCAST_ONLY",
+        error: "Only teachers in this school can transmit on this teacher broadcast channel.",
+      };
+    }
+    if (!normAudience) {
+      return {
+        ok: false,
+        status: 400,
+        code: "TEACHER_AUDIENCE_REQUIRED",
+        error: "Select a valid broadcast audience (Administrators Only) before transmitting.",
+      };
+    }
+    if (normAudience !== "admins_only") {
+      return {
+        ok: false,
+        status: 403,
+        code: "AUDIENCE_CHANNEL_MISMATCH",
+        error: "Selected broadcast audience does not match this radio channel.",
+      };
+    }
+    return { ok: true, effectiveAudience: "admins_only" };
+  }
+
+  if (channelCategory === "teachers") {
+    if (!isRadioTeacherRole(userRole)) {
+      return {
+        ok: false,
+        status: 403,
+        code: "TEACHERS_CHANNEL_ONLY",
+        error: "Only teachers in this school can transmit on the Teachers Channel.",
+      };
+    }
+    if (normAudience && normAudience !== "teachers_only") {
+      return {
+        ok: false,
+        status: 403,
+        code: "AUDIENCE_CHANNEL_MISMATCH",
+        error: "Selected broadcast audience does not match the Teachers Only channel.",
+      };
+    }
+    return { ok: true, effectiveAudience: "teachers_only" };
+  }
+
+  if (channelCategory === "parents_broadcast" && !canTransmitParentsBroadcast(userRole)) {
+    return {
+      ok: false,
+      status: 403,
+      code: "PARENT_BROADCAST_ADMIN_ONLY",
+      error: "Only school administrators can broadcast to parents.",
+    };
+  }
+
+  if (rawStr) {
+    return {
+      ok: false,
+      status: 403,
+      code: "AUDIENCE_CHANNEL_MISMATCH",
+      error: "Teacher broadcast audience selection cannot be applied to this channel.",
+    };
+  }
+
+  return { ok: true, effectiveAudience: null };
 }
 
 function isMissingRadioSchemaError(status, text) {
@@ -190,6 +369,7 @@ function getFallbackLock(channelId, schoolId) {
       floor_epoch: 0,
       is_emergency: false,
       transport_mode: "webrtc",
+      broadcast_audience: null,
       locked_at: null,
       lock_expires_at: null,
       updated_at: new Date().toISOString(),
@@ -408,12 +588,19 @@ async function fetchActiveParentUserIdsForSchool({ url, anonKey, serviceRoleKey,
   }
 }
 
-function enrichRadioMessage(message, schoolName) {
+function enrichRadioMessage(message, schoolName, channelCategory = "") {
   if (!message || typeof message !== "object") return message;
+  const audience =
+    normalizeTeacherBroadcastAudience(message.broadcast_audience) ||
+    getTeacherAudienceForChannelCategory(channelCategory) ||
+    null;
+  const audienceLabel = audience ? formatTeacherBroadcastAudienceLabel(audience) : null;
   return {
     ...message,
     school_name: message.school_name || schoolName || "Your School",
     sender_role_label: formatRadioRoleLabel(message.sender_role),
+    broadcast_audience: audience,
+    broadcast_audience_label: audienceLabel,
   };
 }
 
@@ -572,6 +759,71 @@ function ensureFallbackTeachersChannel(schoolId, creatorUserId) {
   return ch;
 }
 
+// Ensure fallback Teacher Broadcast (All Staff: admin, head_teacher, teacher) channel exists.
+function ensureFallbackTeacherAllStaffChannel(schoolId, creatorUserId) {
+  const schoolChans = getFallbackSchoolChannels(schoolId);
+  const id = getDeterministicTeacherAllStaffChannelId(schoolId);
+  if (schoolChans.has(id)) {
+    return schoolChans.get(id);
+  }
+  const now = new Date().toISOString();
+  const ch = {
+    id,
+    school_id: schoolId,
+    channel_type: "group",
+    channel_category: "teacher_all_staff",
+    name: RADIO_TEACHER_AUDIENCE_META.all_staff.channelName,
+    description: "Teacher broadcasts delivered to administrators, head teachers, and teachers within this school (parents excluded).",
+    slug: RADIO_TEACHER_AUDIENCE_META.all_staff.slug,
+    direct_pair_key: null,
+    allow_teachers_talk: true,
+    emergency_override_dnd: false,
+    is_archived: false,
+    created_by: creatorUserId,
+    created_at: now,
+    updated_at: now,
+  };
+  schoolChans.set(id, ch);
+  getFallbackLock(id, schoolId);
+  return ch;
+}
+
+// Ensure fallback Teacher Broadcast (Administrators Only: admin, head_teacher) channel exists.
+function ensureFallbackTeacherAdminsChannel(schoolId, creatorUserId) {
+  const schoolChans = getFallbackSchoolChannels(schoolId);
+  const id = getDeterministicTeacherAdminsChannelId(schoolId);
+  if (schoolChans.has(id)) {
+    return schoolChans.get(id);
+  }
+  const now = new Date().toISOString();
+  const ch = {
+    id,
+    school_id: schoolId,
+    channel_type: "group",
+    channel_category: "teacher_admins",
+    name: RADIO_TEACHER_AUDIENCE_META.admins_only.channelName,
+    description: "Teacher broadcasts delivered strictly to administrators and head teachers within this school.",
+    slug: RADIO_TEACHER_AUDIENCE_META.admins_only.slug,
+    direct_pair_key: null,
+    allow_teachers_talk: true,
+    emergency_override_dnd: false,
+    is_archived: false,
+    created_by: creatorUserId,
+    created_at: now,
+    updated_at: now,
+  };
+  schoolChans.set(id, ch);
+  getFallbackLock(id, schoolId);
+  return ch;
+}
+
+function ensureFallbackTeacherAudienceChannel(schoolId, audience, creatorUserId) {
+  if (audience === "all_staff") return ensureFallbackTeacherAllStaffChannel(schoolId, creatorUserId);
+  if (audience === "admins_only") return ensureFallbackTeacherAdminsChannel(schoolId, creatorUserId);
+  if (audience === "teachers_only") return ensureFallbackTeachersChannel(schoolId, creatorUserId);
+  return null;
+}
+
 // Ensure fallback Admin-to-Parent Broadcast channel exists with a deterministic per-school UUID.
 function ensureFallbackParentsBroadcastChannel(schoolId, creatorUserId) {
   const schoolChans = getFallbackSchoolChannels(schoolId);
@@ -666,6 +918,20 @@ function resolveFallbackChannelForUser({ schoolId, userId, userRole, channelId, 
     return ensureFallbackTeachersChannel(schoolId, userId);
   }
 
+  if (
+    channelId === getDeterministicTeacherAllStaffChannelId(schoolId) &&
+    canAccessTeacherAudienceChannel(userRole, "teacher_all_staff")
+  ) {
+    return ensureFallbackTeacherAllStaffChannel(schoolId, userId);
+  }
+
+  if (
+    channelId === getDeterministicTeacherAdminsChannelId(schoolId) &&
+    canAccessTeacherAudienceChannel(userRole, "teacher_admins")
+  ) {
+    return ensureFallbackTeacherAdminsChannel(schoolId, userId);
+  }
+
   if (channelId === getDeterministicParentsBroadcastChannelId(schoolId) && canAccessParentsBroadcast(userRole)) {
     return ensureFallbackParentsBroadcastChannel(schoolId, userId);
   }
@@ -712,6 +978,15 @@ function sendFallbackTransmitDenied(res, ch, userId, userRole, schoolId) {
       error: "Only teachers in this school can transmit on the Teachers Channel.",
     });
   }
+  if (
+    (ch.channel_category === "teacher_all_staff" || ch.channel_category === "teacher_admins") &&
+    !canTransmitTeacherAudienceChannel(userRole, ch.channel_category)
+  ) {
+    return sendJson(res, 403, {
+      code: "TEACHER_BROADCAST_ONLY",
+      error: "Only teachers in this school can transmit on this teacher broadcast channel.",
+    });
+  }
   if (ch.channel_type === "broadcast" && !canSendSchoolBroadcast(userRole)) {
     return sendJson(res, 403, {
       code: "BROADCAST_LEADERSHIP_ONLY",
@@ -729,8 +1004,8 @@ function canUserAccessFallbackChannel(channel, userId, userRole, schoolId) {
   if (channel.channel_category === "parents_broadcast") {
     return canAccessParentsBroadcast(userRole);
   }
-  if (channel.channel_category === "teachers") {
-    return canAccessTeachersChannel(userRole);
+  if (isTeacherAudienceCategory(channel.channel_category)) {
+    return canAccessTeacherAudienceChannel(userRole, channel.channel_category);
   }
   if (channel.channel_type === "broadcast") {
     return isRadioStaffRole(userRole);
@@ -745,8 +1020,8 @@ function canUserTransmitFallbackChannel(channel, userId, userRole, schoolId) {
   if (channel.channel_category === "parents_broadcast") {
     return canTransmitParentsBroadcast(userRole);
   }
-  if (channel.channel_category === "teachers") {
-    return canTransmitTeachersChannel(userRole);
+  if (isTeacherAudienceCategory(channel.channel_category)) {
+    return canTransmitTeacherAudienceChannel(userRole, channel.channel_category);
   }
   if (channel.channel_type === "broadcast") {
     return canSendSchoolBroadcast(userRole);
@@ -759,6 +1034,11 @@ function canUserTransmitFallbackChannel(channel, userId, userRole, schoolId) {
 function serializeFallbackChannel(channel, userId, userRole, staffById, schoolName = "Your School") {
   const isParentsBroadcast = channel.channel_category === "parents_broadcast";
   const isTeachersChannel = channel.channel_category === "teachers";
+  const isTeacherAllStaff = channel.channel_category === "teacher_all_staff";
+  const isTeacherAdmins = channel.channel_category === "teacher_admins";
+  const isTeacherAudience = isTeacherAudienceCategory(channel.channel_category);
+  const broadcastAudience = getTeacherAudienceForChannelCategory(channel.channel_category) || null;
+  const broadcastAudienceLabel = broadcastAudience ? formatTeacherBroadcastAudienceLabel(broadcastAudience) : null;
   const membersMap = fallbackMembersByChannel.get(channel.id);
   let members = [];
   if (isTeachersChannel) {
@@ -769,6 +1049,30 @@ function serializeFallbackChannel(channel, userId, userRole, staffById, schoolNa
         school_id: channel.school_id,
         user_id: s.user_id,
         member_role: "member",
+        muted: false,
+        full_name: s.full_name,
+        role: s.role,
+      }));
+  } else if (isTeacherAllStaff) {
+    members = [...staffById.values()]
+      .filter((s) => isRadioTeacherAllStaffRecipientRole(s.role))
+      .map((s) => ({
+        channel_id: channel.id,
+        school_id: channel.school_id,
+        user_id: s.user_id,
+        member_role: isRadioTeacherRole(s.role) ? "speaker" : "listener",
+        muted: false,
+        full_name: s.full_name,
+        role: s.role,
+      }));
+  } else if (isTeacherAdmins) {
+    members = [...staffById.values()]
+      .filter((s) => isRadioLeadershipRole(s.role))
+      .map((s) => ({
+        channel_id: channel.id,
+        school_id: channel.school_id,
+        user_id: s.user_id,
+        member_role: "listener",
         muted: false,
         full_name: s.full_name,
         role: s.role,
@@ -784,7 +1088,9 @@ function serializeFallbackChannel(channel, userId, userRole, staffById, schoolNa
   const lock = getFallbackLock(channel.id, channel.school_id);
   const activeLock = isFloorLockActive(lock) ? lock : null;
   const msgs = (fallbackVoiceMessagesByChannel.get(channel.id) || []).filter(
-    (m) => Date.parse(m.expires_at) > Date.now()
+    (m) =>
+      Date.parse(m.expires_at) > Date.now() &&
+      canUserReadChannelMessage(channel.channel_category, m.sender_user_id, userId, userRole)
   );
   const unreadVoiceCount = msgs.filter((m) => {
     if (m.sender_user_id === userId) return false;
@@ -805,7 +1111,11 @@ function serializeFallbackChannel(channel, userId, userRole, staffById, schoolNa
   return {
     ...channel,
     school_name: schoolName || "Your School",
-    audience: isParentsBroadcast ? "parents" : isTeachersChannel ? "teachers" : "staff",
+    audience: isParentsBroadcast
+      ? "parents"
+      : broadcastAudience || "staff",
+    broadcast_audience: broadcastAudience,
+    broadcast_audience_label: broadcastAudienceLabel,
     display_name: displayName,
     peer_user_id: peerUserId,
     members,
@@ -820,12 +1130,16 @@ function serializeFallbackChannel(channel, userId, userRole, staffById, schoolNa
         : "listener"
       : isTeachersChannel
         ? "member"
-        : myMem?.member_role ||
-          (channel.channel_type === "broadcast"
-            ? canSendSchoolBroadcast(userRole)
-              ? "speaker"
-              : "listener"
-            : "member"),
+        : isTeacherAllStaff || isTeacherAdmins
+          ? isRadioTeacherRole(userRole)
+            ? "speaker"
+            : "listener"
+          : myMem?.member_role ||
+            (channel.channel_type === "broadcast"
+              ? canSendSchoolBroadcast(userRole)
+                ? "speaker"
+                : "listener"
+              : "member"),
     muted: Boolean(myMem?.muted),
     can_transmit: canUserTransmitFallbackChannel(channel, userId, userRole, channel.school_id),
     can_emergency_broadcast: isParentsBroadcast
@@ -833,7 +1147,7 @@ function serializeFallbackChannel(channel, userId, userRole, staffById, schoolNa
       : channel.channel_type === "broadcast" && canSendEmergencyBroadcast(userRole),
     can_manage_members:
       channel.channel_type === "group" &&
-      !isTeachersChannel &&
+      !isTeacherAudience &&
       (isRadioLeadershipRole(userRole) ||
         channel.created_by === userId ||
         ["owner", "moderator"].includes(myMem?.member_role || "")),
@@ -846,6 +1160,9 @@ function serializeFallbackChannel(channel, userId, userRole, staffById, schoolNa
           floor_epoch: activeLock.floor_epoch,
           is_emergency: Boolean(activeLock.is_emergency),
           transport_mode: activeLock.transport_mode || "webrtc",
+          broadcast_audience: activeLock.broadcast_audience || broadcastAudience,
+          broadcast_audience_label:
+            formatTeacherBroadcastAudienceLabel(activeLock.broadcast_audience || broadcastAudience) || null,
           locked_at: activeLock.locked_at,
           lock_expires_at: activeLock.lock_expires_at,
         }
@@ -975,6 +1292,7 @@ export async function handleRadioRequest(req, res) {
         return sendJson(res, 400, { error: "A valid radio channel ID is required." });
       }
 
+      let supabaseChannelCategory = "";
       if (!useFallback) {
         // Verify channel category authorization explicitly before fetching messages
         const chMetaRes = await fetchJsonSafe(
@@ -995,6 +1313,7 @@ export async function handleRadioRequest(req, res) {
           });
         } else {
           const chMeta = chMetaRes.json[0];
+          supabaseChannelCategory = String(chMeta.channel_category || "");
           if (isParentCaller && chMeta.channel_category !== "parents_broadcast") {
             return sendJson(res, 403, {
               code: "STAFF_ONLY_CHANNEL",
@@ -1007,10 +1326,16 @@ export async function handleRadioRequest(req, res) {
               error: "Only school administrators and active parents can access Parents Broadcast.",
             });
           }
-          if (chMeta.channel_category === "teachers" && !canAccessTeachersChannel(normalizedRole)) {
+          if (
+            isTeacherAudienceCategory(chMeta.channel_category) &&
+            !canAccessTeacherAudienceChannel(normalizedRole, chMeta.channel_category)
+          ) {
             return sendJson(res, 403, {
-              code: "TEACHERS_CHANNEL_ONLY",
-              error: "Only teachers in this school can access the Teachers Channel.",
+              code: chMeta.channel_category === "teachers" ? "TEACHERS_CHANNEL_ONLY" : "AUDIENCE_ACCESS_DENIED",
+              error:
+                chMeta.channel_category === "teachers"
+                  ? "Only teachers in this school can access the Teachers Channel."
+                  : "You do not have permission to access this teacher broadcast audience.",
             });
           }
         }
@@ -1035,17 +1360,21 @@ export async function handleRadioRequest(req, res) {
           const readSet = new Set(
             Array.isArray(readRes.json) ? readRes.json.map((r) => String(r.message_id)) : []
           );
+          const allowedMsgs = msgRes.json.filter((m) =>
+            canUserReadChannelMessage(supabaseChannelCategory, m.sender_user_id, auth.userId, normalizedRole)
+          );
           return sendJson(res, 200, {
             storage: "supabase",
             school: { id: auth.schoolId, name: schoolName },
             schoolName,
-            messages: msgRes.json.map((m) =>
+            messages: allowedMsgs.map((m) =>
               enrichRadioMessage(
                 {
                   ...m,
                   listened: m.sender_user_id === auth.userId || readSet.has(String(m.id)),
                 },
-                schoolName
+                schoolName,
+                supabaseChannelCategory
               )
             ),
           });
@@ -1082,7 +1411,11 @@ export async function handleRadioRequest(req, res) {
       }
       const nowMs = Date.now();
       const list = (fallbackVoiceMessagesByChannel.get(channelId) || [])
-        .filter((m) => Date.parse(m.expires_at) > nowMs)
+        .filter(
+          (m) =>
+            Date.parse(m.expires_at) > nowMs &&
+            canUserReadChannelMessage(ch.channel_category, m.sender_user_id, auth.userId, normalizedRole)
+        )
         .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
         .slice(0, 40)
         .map((m) =>
@@ -1093,7 +1426,8 @@ export async function handleRadioRequest(req, res) {
                 m.sender_user_id === auth.userId ||
                 Boolean(fallbackVoiceReadsByMessage.get(m.id)?.has(auth.userId)),
             },
-            schoolName
+            schoolName,
+            ch.channel_category
           )
         );
       return sendJson(res, 200, {
@@ -1201,6 +1535,7 @@ export async function handleRadioRequest(req, res) {
                   canBroadcast: false,
                   canBroadcastParents: false,
                   canAccessTeachersChannel: false,
+                  canTeacherAudienceBroadcast: false,
                   canEmergencyBroadcast: false,
                   canManageRetention: false,
                 },
@@ -1211,6 +1546,7 @@ export async function handleRadioRequest(req, res) {
                 allow_teacher_groups: false,
               },
               staff: [],
+              teacherBroadcastAudiences: [],
               channels,
             });
           }
@@ -1260,6 +1596,7 @@ export async function handleRadioRequest(req, res) {
             canBroadcast: false,
             canBroadcastParents: false,
             canAccessTeachersChannel: false,
+            canTeacherAudienceBroadcast: false,
             canEmergencyBroadcast: false,
             canManageRetention: false,
           },
@@ -1270,6 +1607,7 @@ export async function handleRadioRequest(req, res) {
           allow_teacher_groups: false,
         },
         staff: [],
+        teacherBroadcastAudiences: [],
         channels: [serialized],
       });
     }
@@ -1290,6 +1628,29 @@ export async function handleRadioRequest(req, res) {
             method: "POST",
             headers: { ...userHeaders, "Content-Type": "application/json" },
             body: JSON.stringify({ p_school_id: auth.schoolId }),
+          }),
+          fetchJsonSafe(`${url}/rest/v1/rpc/schoolflow_radio_ensure_teacher_audience_channel`, {
+            method: "POST",
+            headers: { ...userHeaders, "Content-Type": "application/json" },
+            body: JSON.stringify({ p_school_id: auth.schoolId, p_audience: "all_staff" }),
+          }),
+          fetchJsonSafe(`${url}/rest/v1/rpc/schoolflow_radio_ensure_teacher_audience_channel`, {
+            method: "POST",
+            headers: { ...userHeaders, "Content-Type": "application/json" },
+            body: JSON.stringify({ p_school_id: auth.schoolId, p_audience: "admins_only" }),
+          })
+        );
+      } else if (isRadioLeadershipRole(normalizedRole)) {
+        ensureCalls.push(
+          fetchJsonSafe(`${url}/rest/v1/rpc/schoolflow_radio_ensure_teacher_audience_channel`, {
+            method: "POST",
+            headers: { ...userHeaders, "Content-Type": "application/json" },
+            body: JSON.stringify({ p_school_id: auth.schoolId, p_audience: "all_staff" }),
+          }),
+          fetchJsonSafe(`${url}/rest/v1/rpc/schoolflow_radio_ensure_teacher_audience_channel`, {
+            method: "POST",
+            headers: { ...userHeaders, "Content-Type": "application/json" },
+            body: JSON.stringify({ p_school_id: auth.schoolId, p_audience: "admins_only" }),
           })
         );
       }
@@ -1361,43 +1722,88 @@ export async function handleRadioRequest(req, res) {
           const readSet = new Set(
             (Array.isArray(readRes.json) ? readRes.json : []).map((r) => String(r.message_id))
           );
-          const unreadByChannel = new Map();
-          for (const vm of Array.isArray(msgRes.json) ? msgRes.json : []) {
-            if (vm.sender_user_id === auth.userId || readSet.has(String(vm.id))) continue;
-            unreadByChannel.set(vm.channel_id, (unreadByChannel.get(vm.channel_id) || 0) + 1);
-          }
 
           const visibleChannels = chRes.json.filter((ch) => {
             if (ch.channel_category === "parents_broadcast") {
               return canAccessParentsBroadcast(normalizedRole);
             }
-            if (ch.channel_category === "teachers") {
-              return canAccessTeachersChannel(normalizedRole);
+            if (isTeacherAudienceCategory(ch.channel_category)) {
+              return canAccessTeacherAudienceChannel(normalizedRole, ch.channel_category);
             }
             return true;
           });
+          const categoryByChannelId = new Map(visibleChannels.map((c) => [c.id, c.channel_category]));
+          const unreadByChannel = new Map();
+          for (const vm of Array.isArray(msgRes.json) ? msgRes.json : []) {
+            if (vm.sender_user_id === auth.userId || readSet.has(String(vm.id))) continue;
+            const cat = categoryByChannelId.get(vm.channel_id);
+            if (!cat) continue;
+            if (!canUserReadChannelMessage(cat, vm.sender_user_id, auth.userId, normalizedRole)) continue;
+            unreadByChannel.set(vm.channel_id, (unreadByChannel.get(vm.channel_id) || 0) + 1);
+          }
 
           const channels = visibleChannels.map((ch) => {
             const isParentsBroadcast = ch.channel_category === "parents_broadcast";
             const isTeachersChannel = ch.channel_category === "teachers";
-            const members = isTeachersChannel
-              ? staffList
-                  .filter((s) => isRadioTeacherRole(s.role))
-                  .map((s) => ({
-                    channel_id: ch.id,
-                    school_id: ch.school_id,
-                    user_id: s.user_id,
-                    member_role: "member",
-                    muted: false,
-                    full_name: s.full_name,
-                    role: s.role,
-                  }))
-              : isParentsBroadcast
-                ? []
-                : membersByChannel.get(ch.id) || [];
+            const isTeacherAllStaff = ch.channel_category === "teacher_all_staff";
+            const isTeacherAdmins = ch.channel_category === "teacher_admins";
+            const isTeacherAudience = isTeacherAudienceCategory(ch.channel_category);
+            const broadcastAudience = getTeacherAudienceForChannelCategory(ch.channel_category) || null;
+            const broadcastAudienceLabel = broadcastAudience
+              ? formatTeacherBroadcastAudienceLabel(broadcastAudience)
+              : null;
+
+            let members = [];
+            if (isTeachersChannel) {
+              members = staffList
+                .filter((s) => isRadioTeacherRole(s.role))
+                .map((s) => ({
+                  channel_id: ch.id,
+                  school_id: ch.school_id,
+                  user_id: s.user_id,
+                  member_role: "member",
+                  muted: false,
+                  full_name: s.full_name,
+                  role: s.role,
+                }));
+            } else if (isTeacherAllStaff) {
+              members = staffList
+                .filter((s) => isRadioTeacherAllStaffRecipientRole(s.role))
+                .map((s) => ({
+                  channel_id: ch.id,
+                  school_id: ch.school_id,
+                  user_id: s.user_id,
+                  member_role: isRadioTeacherRole(s.role) ? "speaker" : "listener",
+                  muted: false,
+                  full_name: s.full_name,
+                  role: s.role,
+                }));
+            } else if (isTeacherAdmins) {
+              members = staffList
+                .filter((s) => isRadioLeadershipRole(s.role))
+                .map((s) => ({
+                  channel_id: ch.id,
+                  school_id: ch.school_id,
+                  user_id: s.user_id,
+                  member_role: "listener",
+                  muted: false,
+                  full_name: s.full_name,
+                  role: s.role,
+                }));
+            } else if (!isParentsBroadcast) {
+              members = membersByChannel.get(ch.id) || [];
+            }
+
             const myMem = (membersByChannel.get(ch.id) || []).find((m) => m.user_id === auth.userId) || null;
             const rawLock = lockByChannel.get(ch.id) || null;
-            const activeLock = isFloorLockActive(rawLock) ? rawLock : null;
+            const activeLock = isFloorLockActive(rawLock)
+              ? {
+                  ...rawLock,
+                  broadcast_audience: rawLock.broadcast_audience || broadcastAudience,
+                  broadcast_audience_label:
+                    formatTeacherBroadcastAudienceLabel(rawLock.broadcast_audience || broadcastAudience) || null,
+                }
+              : null;
             let displayName = ch.name;
             let peerUserId = null;
             if (ch.channel_type === "private") {
@@ -1409,15 +1815,17 @@ export async function handleRadioRequest(req, res) {
             }
             const canTransmit = isParentsBroadcast
               ? canTransmitParentsBroadcast(normalizedRole)
-              : isTeachersChannel
-                ? canTransmitTeachersChannel(normalizedRole)
+              : isTeacherAudience
+                ? canTransmitTeacherAudienceChannel(normalizedRole, ch.channel_category)
                 : ch.channel_type === "broadcast"
                   ? canSendSchoolBroadcast(normalizedRole)
                   : Boolean(myMem && myMem.member_role !== "listener");
             return {
               ...ch,
               school_name: schoolName,
-              audience: isParentsBroadcast ? "parents" : isTeachersChannel ? "teachers" : "staff",
+              audience: isParentsBroadcast ? "parents" : broadcastAudience || "staff",
+              broadcast_audience: broadcastAudience,
+              broadcast_audience_label: broadcastAudienceLabel,
               display_name: displayName,
               peer_user_id: peerUserId,
               members,
@@ -1432,12 +1840,16 @@ export async function handleRadioRequest(req, res) {
                   : "listener"
                 : isTeachersChannel
                   ? "member"
-                  : myMem?.member_role ||
-                    (ch.channel_type === "broadcast"
-                      ? canSendSchoolBroadcast(normalizedRole)
-                        ? "speaker"
-                        : "listener"
-                      : "member"),
+                  : isTeacherAllStaff || isTeacherAdmins
+                    ? isRadioTeacherRole(normalizedRole)
+                      ? "speaker"
+                      : "listener"
+                    : myMem?.member_role ||
+                      (ch.channel_type === "broadcast"
+                        ? canSendSchoolBroadcast(normalizedRole)
+                          ? "speaker"
+                          : "listener"
+                        : "member"),
               muted: Boolean(myMem?.muted),
               can_transmit: canTransmit,
               can_emergency_broadcast: isParentsBroadcast
@@ -1445,7 +1857,7 @@ export async function handleRadioRequest(req, res) {
                 : ch.channel_type === "broadcast" && canSendEmergencyBroadcast(normalizedRole),
               can_manage_members:
                 ch.channel_type === "group" &&
-                !isTeachersChannel &&
+                !isTeacherAudience &&
                 (isRadioLeadershipRole(normalizedRole) ||
                   ch.created_by === auth.userId ||
                   ["owner", "moderator"].includes(myMem?.member_role || "")),
@@ -1482,12 +1894,16 @@ export async function handleRadioRequest(req, res) {
                 canBroadcast: canSendSchoolBroadcast(normalizedRole),
                 canBroadcastParents: canTransmitParentsBroadcast(normalizedRole),
                 canAccessTeachersChannel: canAccessTeachersChannel(normalizedRole),
+                canTeacherAudienceBroadcast: isRadioTeacherRole(normalizedRole),
                 canEmergencyBroadcast: canSendEmergencyBroadcast(normalizedRole),
                 canManageRetention: canManageRadioRetention(normalizedRole),
               },
             },
             settings,
             staff: staffList,
+            teacherBroadcastAudiences: isRadioTeacherRole(normalizedRole)
+              ? buildTeacherBroadcastAudienceOptions(auth.schoolId, channels)
+              : [],
             channels,
           });
         }
@@ -1518,6 +1934,11 @@ export async function handleRadioRequest(req, res) {
     ensureFallbackBroadcastChannel(auth.schoolId, auth.userId);
     if (isRadioTeacherRole(normalizedRole)) {
       ensureFallbackTeachersChannel(auth.schoolId, auth.userId);
+      ensureFallbackTeacherAllStaffChannel(auth.schoolId, auth.userId);
+      ensureFallbackTeacherAdminsChannel(auth.schoolId, auth.userId);
+    } else if (isRadioLeadershipRole(normalizedRole)) {
+      ensureFallbackTeacherAllStaffChannel(auth.schoolId, auth.userId);
+      ensureFallbackTeacherAdminsChannel(auth.schoolId, auth.userId);
     }
     if (isRadioAdminRole(normalizedRole)) {
       ensureFallbackParentsBroadcastChannel(auth.schoolId, auth.userId);
@@ -1549,12 +1970,16 @@ export async function handleRadioRequest(req, res) {
           canBroadcast: canSendSchoolBroadcast(normalizedRole),
           canBroadcastParents: canTransmitParentsBroadcast(normalizedRole),
           canAccessTeachersChannel: canAccessTeachersChannel(normalizedRole),
+          canTeacherAudienceBroadcast: isRadioTeacherRole(normalizedRole),
           canEmergencyBroadcast: canSendEmergencyBroadcast(normalizedRole),
           canManageRetention: canManageRadioRetention(normalizedRole),
         },
       },
       settings: getFallbackSettings(auth.schoolId),
       staff: staffList,
+      teacherBroadcastAudiences: isRadioTeacherRole(normalizedRole)
+        ? buildTeacherBroadcastAudienceOptions(auth.schoolId, channels)
+        : [],
       channels,
     });
   }
@@ -1643,6 +2068,92 @@ export async function handleRadioRequest(req, res) {
     });
   }
 
+  // --- Action: select_teacher_audience (Teacher-Controlled Staff Broadcast Audience) ---
+  if (action === "select_teacher_audience") {
+    if (!isRadioTeacherRole(normalizedRole)) {
+      return sendJson(res, 403, {
+        code: "TEACHER_BROADCAST_ONLY",
+        error: "Teacher broadcast audience selection is restricted to teachers in this school.",
+      });
+    }
+    const rawAudience = String(body?.audience || body?.broadcastAudience || "").trim();
+    if (isParentTargetingAudience(rawAudience)) {
+      return sendJson(res, 403, {
+        code: "PARENT_BROADCAST_ADMIN_ONLY",
+        error: "Teachers are not permitted to broadcast to parents or guardians.",
+      });
+    }
+    const audience = normalizeTeacherBroadcastAudience(rawAudience);
+    if (!audience) {
+      return sendJson(res, 400, {
+        code: "INVALID_TEACHER_AUDIENCE",
+        error: "Choose a valid broadcast audience: All Staff, Administrators Only, or Teachers Only.",
+      });
+    }
+    const audienceLabel = formatTeacherBroadcastAudienceLabel(audience);
+
+    if (!useFallback) {
+      const rpcRes = await fetchJsonSafe(
+        `${url}/rest/v1/rpc/schoolflow_radio_ensure_teacher_audience_channel`,
+        {
+          method: "POST",
+          headers: { ...userHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            p_school_id: auth.schoolId,
+            p_audience: audience,
+          }),
+        }
+      );
+      if (rpcRes.ok && typeof rpcRes.json === "string") {
+        const chId = rpcRes.json;
+        const chRes = await fetchJsonSafe(
+          `${url}/rest/v1/radio_channels?id=eq.${encodeURIComponent(
+            chId
+          )}&school_id=eq.${encodeURIComponent(auth.schoolId)}&limit=1&select=*`,
+          { method: "GET", headers: userHeaders }
+        );
+        const chRow = chRes.ok && Array.isArray(chRes.json) ? chRes.json[0] : null;
+        return sendJson(res, 200, {
+          storage: "supabase",
+          audience,
+          audienceLabel,
+          channelId: chId,
+          channel: chRow
+            ? {
+                ...chRow,
+                school_name: schoolName,
+                audience,
+                broadcast_audience: audience,
+                broadcast_audience_label: audienceLabel,
+                display_name: chRow.name,
+                can_transmit: true,
+                can_emergency_broadcast: false,
+                can_manage_members: false,
+              }
+            : null,
+        });
+      }
+      if (isSupabaseAuthError(rpcRes.status, rpcRes.text)) {
+        return sendSessionExpired(res);
+      }
+      if (!isMissingRadioSchemaError(rpcRes.status, rpcRes.text)) {
+        return sendJson(res, rpcRes.status || 403, {
+          code: "AUDIENCE_ACCESS_DENIED",
+          error: rpcRes.json?.message || "Could not select this teacher broadcast audience.",
+        });
+      }
+    }
+
+    const ch = ensureFallbackTeacherAudienceChannel(auth.schoolId, audience, auth.userId);
+    return sendJson(res, 200, {
+      storage: "fallback",
+      audience,
+      audienceLabel,
+      channelId: ch.id,
+      channel: serializeFallbackChannel(ch, auth.userId, normalizedRole, staffById, schoolName),
+    });
+  }
+
   // --- Action: open_private (Stage 1: Private Radio 1-to-1) ---
   if (action === "open_private") {
     const targetUserId = String(body?.targetUserId || "").trim();
@@ -1704,13 +2215,15 @@ export async function handleRadioRequest(req, res) {
     if (!name || name.length < 2) {
       return sendJson(res, 400, { error: "Channel name must be at least 2 characters." });
     }
-    // Strictly block self-elevation to broadcast, parents_broadcast, system teachers channel, or emergency flags
+    // Strictly block self-elevation to broadcast, parents_broadcast, system teacher audience channels, or emergency flags
     if (
       body?.channelType === "broadcast" ||
       body?.emergencyOverrideDnd === true ||
       requestedCategory === "broadcast" ||
       requestedCategory === "parents_broadcast" ||
-      requestedCategory === "teachers"
+      requestedCategory === "teachers" ||
+      requestedCategory === "teacher_all_staff" ||
+      requestedCategory === "teacher_admins"
     ) {
       return sendJson(res, 403, {
         code: "CHANNEL_ELEVATION_DENIED",
@@ -1874,7 +2387,7 @@ export async function handleRadioRequest(req, res) {
       );
       if (chRes.ok && Array.isArray(chRes.json) && chRes.json[0]) {
         const ch = chRes.json[0];
-        if (ch.channel_type !== "group" || ch.channel_category === "teachers") {
+        if (ch.channel_type !== "group" || isTeacherAudienceCategory(ch.channel_category)) {
           return sendJson(res, 403, { error: "Members can only be modified on custom group channels." });
         }
         const canManage = isRadioLeadershipRole(normalizedRole) || ch.created_by === auth.userId;
@@ -1916,7 +2429,7 @@ export async function handleRadioRequest(req, res) {
     }
 
     const ch = getFallbackSchoolChannels(auth.schoolId).get(channelId);
-    if (!ch || ch.channel_type !== "group" || ch.channel_category === "teachers") {
+    if (!ch || ch.channel_type !== "group" || isTeacherAudienceCategory(ch.channel_category)) {
       return sendJson(res, 403, { error: "Members can only be modified on custom group channels." });
     }
     const mems = fallbackMembersByChannel.get(channelId) || new Map();
@@ -1985,8 +2498,19 @@ export async function handleRadioRequest(req, res) {
     const channelId = String(body?.channelId || "").trim();
     const isEmergency = Boolean(body?.isEmergency);
     const transportMode = body?.transportMode === "ptt_burst" ? "ptt_burst" : "webrtc";
+    const rawBroadcastAudience = body?.broadcastAudience;
     if (!isUuid(channelId)) {
       return sendJson(res, 400, { error: "A valid radio channel ID is required." });
+    }
+    if (
+      rawBroadcastAudience &&
+      isParentTargetingAudience(rawBroadcastAudience) &&
+      !canTransmitParentsBroadcast(normalizedRole)
+    ) {
+      return sendJson(res, 403, {
+        code: "PARENT_BROADCAST_ADMIN_ONLY",
+        error: "Teachers are not permitted to broadcast to parents or guardians.",
+      });
     }
 
     // Strict leadership-only emergency guard at API layer (in addition to DB RPC)
@@ -2006,16 +2530,15 @@ export async function handleRadioRequest(req, res) {
       );
       if (chRes.ok && Array.isArray(chRes.json) && chRes.json[0]) {
         const ch = chRes.json[0];
-        if (ch.channel_category === "parents_broadcast" && !canTransmitParentsBroadcast(normalizedRole)) {
-          return sendJson(res, 403, {
-            code: "PARENT_BROADCAST_ADMIN_ONLY",
-            error: "Only school administrators can broadcast to parents.",
-          });
-        }
-        if (ch.channel_category === "teachers" && !canTransmitTeachersChannel(normalizedRole)) {
-          return sendJson(res, 403, {
-            code: "TEACHERS_CHANNEL_ONLY",
-            error: "Only teachers in this school can transmit on the Teachers Channel.",
+        const audienceCheck = validateChannelAudienceBinding({
+          channelCategory: ch.channel_category,
+          rawBroadcastAudience,
+          userRole: normalizedRole,
+        });
+        if (!audienceCheck.ok) {
+          return sendJson(res, audienceCheck.status, {
+            code: audienceCheck.code,
+            error: audienceCheck.error,
           });
         }
         if (
@@ -2049,7 +2572,11 @@ export async function handleRadioRequest(req, res) {
         }
 
         const effectiveTransportMode =
-          ch.channel_category === "parents_broadcast" ? "ptt_burst" : transportMode;
+          ch.channel_category === "parents_broadcast" ||
+          ch.channel_category === "teacher_all_staff" ||
+          ch.channel_category === "teacher_admins"
+            ? "ptt_burst"
+            : transportMode;
         const lockRpc = await fetchJsonSafe(
           `${url}/rest/v1/rpc/schoolflow_radio_acquire_floor`,
           {
@@ -2060,6 +2587,7 @@ export async function handleRadioRequest(req, res) {
               p_lease_seconds: RADIO_FLOOR_LEASE_SECONDS,
               p_is_emergency: isEmergency,
               p_transport_mode: effectiveTransportMode,
+              p_broadcast_audience: audienceCheck.effectiveAudience,
             }),
           }
         );
@@ -2073,6 +2601,7 @@ export async function handleRadioRequest(req, res) {
               lock: row,
             });
           }
+          const audienceLabel = formatTeacherBroadcastAudienceLabel(audienceCheck.effectiveAudience) || null;
           if (ch.channel_category === "parents_broadcast") {
             const parentRecipientIds = await fetchActiveParentUserIdsForSchool({
               url,
@@ -2101,6 +2630,39 @@ export async function handleRadioRequest(req, res) {
                 schoolName,
               },
             });
+          } else if (isTeacherAudienceCategory(ch.channel_category)) {
+            const recipientIds = staffList
+              .filter((s) => {
+                if (s.user_id === auth.userId) return false;
+                if (ch.channel_category === "teacher_all_staff") {
+                  return isRadioTeacherAllStaffRecipientRole(s.role);
+                }
+                if (ch.channel_category === "teacher_admins") {
+                  return isRadioLeadershipRole(s.role);
+                }
+                return isRadioTeacherRole(s.role);
+              })
+              .map((s) => s.user_id);
+            dispatchRadioNotifications({
+              url,
+              anonKey,
+              serviceRoleKey,
+              schoolId: auth.schoolId,
+              recipientUserIds: recipientIds,
+              eventType: "radio_teacher_broadcast",
+              entityId: row.transmission_id || channelId,
+              title: `Teacher Broadcast (${audienceLabel || "Staff"}) · ${callerName}`,
+              body: `${callerName} (Teacher) is broadcasting to ${audienceLabel || "authorized staff"} at ${schoolName}.`,
+              metadata: {
+                channelId,
+                channelCategory: ch.channel_category,
+                broadcastAudience: audienceCheck.effectiveAudience,
+                broadcastAudienceLabel: audienceLabel,
+                speakerName: callerName,
+                speakerRole: normalizedRole,
+                schoolName,
+              },
+            });
           } else if (ch.channel_type === "broadcast") {
             const recipients = staffList
               .filter((s) => s.user_id !== auth.userId)
@@ -2122,7 +2684,15 @@ export async function handleRadioRequest(req, res) {
               metadata: { channelId, isEmergency, speakerName: callerName, schoolName },
             });
           }
-          return sendJson(res, 200, { storage: "supabase", acquired: true, lock: row });
+          return sendJson(res, 200, {
+            storage: "supabase",
+            acquired: true,
+            lock: {
+              ...row,
+              broadcast_audience: row.broadcast_audience || audienceCheck.effectiveAudience,
+              broadcast_audience_label: audienceLabel,
+            },
+          });
         }
         if (isSupabaseAuthError(lockRpc.status, lockRpc.text)) {
           return sendSessionExpired(res);
@@ -2171,16 +2741,15 @@ export async function handleRadioRequest(req, res) {
           : "This radio channel is no longer available or you do not have access to it. Refresh your channel list and try again.",
       });
     }
-    if (ch.channel_category === "parents_broadcast" && !canTransmitParentsBroadcast(normalizedRole)) {
-      return sendJson(res, 403, {
-        code: "PARENT_BROADCAST_ADMIN_ONLY",
-        error: "Only school administrators can broadcast to parents.",
-      });
-    }
-    if (ch.channel_category === "teachers" && !canTransmitTeachersChannel(normalizedRole)) {
-      return sendJson(res, 403, {
-        code: "TEACHERS_CHANNEL_ONLY",
-        error: "Only teachers in this school can transmit on the Teachers Channel.",
+    const fallbackAudienceCheck = validateChannelAudienceBinding({
+      channelCategory: ch.channel_category,
+      rawBroadcastAudience,
+      userRole: normalizedRole,
+    });
+    if (!fallbackAudienceCheck.ok) {
+      return sendJson(res, fallbackAudienceCheck.status, {
+        code: fallbackAudienceCheck.code,
+        error: fallbackAudienceCheck.error,
       });
     }
     if (
@@ -2253,7 +2822,13 @@ export async function handleRadioRequest(req, res) {
     lock.transmission_id = txId;
     lock.floor_epoch = (lock.floor_epoch || 0) + 1;
     lock.is_emergency = isEmergency;
-    lock.transport_mode = ch.channel_category === "parents_broadcast" ? "ptt_burst" : transportMode;
+    lock.transport_mode =
+      ch.channel_category === "parents_broadcast" ||
+      ch.channel_category === "teacher_all_staff" ||
+      ch.channel_category === "teacher_admins"
+        ? "ptt_burst"
+        : transportMode;
+    lock.broadcast_audience = fallbackAudienceCheck.effectiveAudience;
     lock.locked_at = nowIso;
     lock.lock_expires_at = expiresIso;
     lock.updated_at = nowIso;
@@ -2263,6 +2838,7 @@ export async function handleRadioRequest(req, res) {
       channel_id: channelId,
       speaker_user_id: auth.userId,
       transmission_id: txId,
+      broadcast_audience: fallbackAudienceCheck.effectiveAudience,
       transmission_type: isEmergency
         ? "emergency_broadcast"
         : ch.channel_type === "broadcast"
@@ -2271,7 +2847,14 @@ export async function handleRadioRequest(req, res) {
       started_at: nowIso,
     });
 
-    return sendJson(res, 200, { storage: "fallback", acquired: true, lock: { ...lock } });
+    return sendJson(res, 200, {
+      storage: "fallback",
+      acquired: true,
+      lock: {
+        ...lock,
+        broadcast_audience_label: formatTeacherBroadcastAudienceLabel(lock.broadcast_audience) || null,
+      },
+    });
   }
 
   // --- Action: renew_floor ---
@@ -2414,9 +2997,20 @@ export async function handleRadioRequest(req, res) {
     const channelId = String(body?.channelId || "").trim();
     const messageKind = String(body?.messageKind || "voice_note").trim().toLowerCase();
     const isEmergency = Boolean(body?.isEmergency);
+    const rawBroadcastAudience = body?.broadcastAudience;
 
     if (!isUuid(channelId)) {
       return sendJson(res, 400, { error: "A valid channel ID is required." });
+    }
+    if (
+      rawBroadcastAudience &&
+      isParentTargetingAudience(rawBroadcastAudience) &&
+      !canTransmitParentsBroadcast(normalizedRole)
+    ) {
+      return sendJson(res, 403, {
+        code: "PARENT_BROADCAST_ADMIN_ONLY",
+        error: "Teachers are not permitted to broadcast to parents or guardians.",
+      });
     }
     if (!RADIO_MESSAGE_KINDS.includes(messageKind)) {
       return sendJson(res, 400, { error: "Invalid voice clip type." });
@@ -2449,16 +3043,15 @@ export async function handleRadioRequest(req, res) {
       );
       if (chRes.ok && Array.isArray(chRes.json) && chRes.json[0]) {
         const ch = chRes.json[0];
-        if (ch.channel_category === "parents_broadcast" && !canTransmitParentsBroadcast(normalizedRole)) {
-          return sendJson(res, 403, {
-            code: "PARENT_BROADCAST_ADMIN_ONLY",
-            error: "Only school administrators can broadcast audio to parents.",
-          });
-        }
-        if (ch.channel_category === "teachers" && !canTransmitTeachersChannel(normalizedRole)) {
-          return sendJson(res, 403, {
-            code: "TEACHERS_CHANNEL_ONLY",
-            error: "Only teachers in this school can transmit on the Teachers Channel.",
+        const audienceCheck = validateChannelAudienceBinding({
+          channelCategory: ch.channel_category,
+          rawBroadcastAudience,
+          userRole: normalizedRole,
+        });
+        if (!audienceCheck.ok) {
+          return sendJson(res, audienceCheck.status, {
+            code: audienceCheck.code,
+            error: audienceCheck.error,
           });
         }
         if (
@@ -2471,22 +3064,26 @@ export async function handleRadioRequest(req, res) {
             error: "Only school leadership can upload broadcast audio.",
           });
         }
+        const intentPayload = {
+          school_id: auth.schoolId,
+          channel_id: channelId,
+          uploader_user_id: auth.userId,
+          message_kind: messageKind,
+          storage_path: storagePath,
+          mime_type: clipCheck.mimeType,
+          max_size_bytes: clipCheck.fileSizeBytes,
+          expires_at: expiresAt,
+        };
+        if (audienceCheck.effectiveAudience) {
+          intentPayload.broadcast_audience = audienceCheck.effectiveAudience;
+        }
         const intentRes = await fetchJsonSafe(`${url}/rest/v1/radio_upload_intents`, {
           method: "POST",
           headers: {
             ...makeSupabaseHeaders(anonKey, token, { prefer: "return=representation" }),
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            school_id: auth.schoolId,
-            channel_id: channelId,
-            uploader_user_id: auth.userId,
-            message_kind: messageKind,
-            storage_path: storagePath,
-            mime_type: clipCheck.mimeType,
-            max_size_bytes: clipCheck.fileSizeBytes,
-            expires_at: expiresAt,
-          }),
+          body: JSON.stringify(intentPayload),
         });
         if (intentRes.ok && Array.isArray(intentRes.json) && intentRes.json[0]) {
           const intent = intentRes.json[0];
@@ -2518,6 +3115,7 @@ export async function handleRadioRequest(req, res) {
               storagePath,
               mimeType: clipCheck.mimeType,
               maxSizeBytes: clipCheck.fileSizeBytes,
+              broadcastAudience: audienceCheck.effectiveAudience,
               signedUploadUrl,
               expiresAt,
             },
@@ -2538,8 +3136,8 @@ export async function handleRadioRequest(req, res) {
         let pgCanTransmit = false;
         if (ch.channel_category === "parents_broadcast") {
           pgCanTransmit = canTransmitParentsBroadcast(normalizedRole);
-        } else if (ch.channel_category === "teachers") {
-          pgCanTransmit = canTransmitTeachersChannel(normalizedRole);
+        } else if (isTeacherAudienceCategory(ch.channel_category)) {
+          pgCanTransmit = canTransmitTeacherAudienceChannel(normalizedRole, ch.channel_category);
         } else if (ch.channel_type === "broadcast") {
           pgCanTransmit = canSendSchoolBroadcast(normalizedRole);
         } else {
@@ -2565,7 +3163,7 @@ export async function handleRadioRequest(req, res) {
         if (!schoolChans.has(ch.id)) {
           schoolChans.set(ch.id, { ...ch });
         }
-        if (ch.channel_type !== "broadcast" && ch.channel_category !== "teachers") {
+        if (ch.channel_type !== "broadcast" && !isTeacherAudienceCategory(ch.channel_category)) {
           if (!fallbackMembersByChannel.has(ch.id)) fallbackMembersByChannel.set(ch.id, new Map());
           fallbackMembersByChannel.get(ch.id).set(auth.userId, {
             channel_id: ch.id,
@@ -2592,6 +3190,20 @@ export async function handleRadioRequest(req, res) {
       channelId,
       staffList,
     });
+    if (!canUserAccessFallbackChannel(ch, auth.userId, normalizedRole, auth.schoolId)) {
+      return sendFallbackTransmitDenied(res, ch, auth.userId, normalizedRole, auth.schoolId);
+    }
+    const fallbackAudienceCheck = validateChannelAudienceBinding({
+      channelCategory: ch.channel_category,
+      rawBroadcastAudience,
+      userRole: normalizedRole,
+    });
+    if (!fallbackAudienceCheck.ok) {
+      return sendJson(res, fallbackAudienceCheck.status, {
+        code: fallbackAudienceCheck.code,
+        error: fallbackAudienceCheck.error,
+      });
+    }
     if (!canUserTransmitFallbackChannel(ch, auth.userId, normalizedRole, auth.schoolId)) {
       return sendFallbackTransmitDenied(res, ch, auth.userId, normalizedRole, auth.schoolId);
     }
@@ -2602,6 +3214,7 @@ export async function handleRadioRequest(req, res) {
       channel_id: channelId,
       uploader_user_id: auth.userId,
       message_kind: messageKind,
+      broadcast_audience: fallbackAudienceCheck.effectiveAudience,
       storage_path: storagePath,
       mime_type: clipCheck.mimeType,
       max_size_bytes: clipCheck.fileSizeBytes,
@@ -2619,6 +3232,7 @@ export async function handleRadioRequest(req, res) {
         storagePath,
         mimeType: clipCheck.mimeType,
         maxSizeBytes: clipCheck.fileSizeBytes,
+        broadcastAudience: fallbackAudienceCheck.effectiveAudience,
         signedUploadUrl: "",
         expiresAt,
       },
@@ -2631,10 +3245,21 @@ export async function handleRadioRequest(req, res) {
     const durationMs = Number(body?.durationMs || 0);
     const fileSizeBytes = Number(body?.fileSizeBytes || 0);
     const isEmergency = Boolean(body?.isEmergency);
+    const rawBroadcastAudience = body?.broadcastAudience;
     const audioBase64 = typeof body?.audioBase64 === "string" ? body.audioBase64.trim() : "";
 
     if (!isUuid(intentId)) {
       return sendJson(res, 400, { error: "A valid upload intent ID is required." });
+    }
+    if (
+      rawBroadcastAudience &&
+      isParentTargetingAudience(rawBroadcastAudience) &&
+      !canTransmitParentsBroadcast(normalizedRole)
+    ) {
+      return sendJson(res, 403, {
+        code: "PARENT_BROADCAST_ADMIN_ONLY",
+        error: "Teachers are not permitted to broadcast to parents or guardians.",
+      });
     }
     if (isEmergency && !canSendEmergencyBroadcast(normalizedRole)) {
       return sendJson(res, 403, { error: "Only school leadership can send emergency broadcasts." });
@@ -2660,6 +3285,17 @@ export async function handleRadioRequest(req, res) {
         error: "Only teachers in this school can transmit on the Teachers Channel.",
       });
     }
+    if (
+      requestedFinalizeChannelId &&
+      (requestedFinalizeChannelId === getDeterministicTeacherAllStaffChannelId(auth.schoolId) ||
+        requestedFinalizeChannelId === getDeterministicTeacherAdminsChannelId(auth.schoolId)) &&
+      !isRadioTeacherRole(normalizedRole)
+    ) {
+      return sendJson(res, 403, {
+        code: "TEACHER_BROADCAST_ONLY",
+        error: "Only teachers in this school can transmit on this teacher broadcast channel.",
+      });
+    }
 
     if (!useFallback) {
       const intentRes = await fetchJsonSafe(
@@ -2678,6 +3314,12 @@ export async function handleRadioRequest(req, res) {
         if (Date.parse(intent.expires_at) <= Date.now()) {
           return sendJson(res, 410, { error: "Upload intent expired. Please record and send again." });
         }
+        if (requestedFinalizeChannelId && requestedFinalizeChannelId !== intent.channel_id) {
+          return sendJson(res, 403, {
+            code: "AUDIENCE_CHANNEL_MISMATCH",
+            error: "Upload intent does not match the requested radio channel.",
+          });
+        }
         const clipCheck = validateVoiceClipMetadata({
           mimeType: intent.mime_type,
           fileSizeBytes: fileSizeBytes || intent.max_size_bytes,
@@ -2685,6 +3327,42 @@ export async function handleRadioRequest(req, res) {
         });
         if (!clipCheck.ok) {
           return sendJson(res, 400, { error: clipCheck.error });
+        }
+
+        const chCheckRes = await fetchJsonSafe(
+          `${url}/rest/v1/radio_channels?id=eq.${encodeURIComponent(
+            intent.channel_id
+          )}&school_id=eq.${encodeURIComponent(auth.schoolId)}&limit=1&select=channel_category,channel_type`,
+          { method: "GET", headers: userHeaders }
+        );
+        const targetCategory =
+          Array.isArray(chCheckRes.json) && chCheckRes.json[0]?.channel_category
+            ? chCheckRes.json[0].channel_category
+            : "";
+
+        const audienceCheck = validateChannelAudienceBinding({
+          channelCategory: targetCategory,
+          rawBroadcastAudience:
+            rawBroadcastAudience !== undefined && rawBroadcastAudience !== null
+              ? rawBroadcastAudience
+              : intent.broadcast_audience,
+          userRole: normalizedRole,
+        });
+        if (!audienceCheck.ok) {
+          return sendJson(res, audienceCheck.status, {
+            code: audienceCheck.code,
+            error: audienceCheck.error,
+          });
+        }
+        if (
+          intent.broadcast_audience &&
+          audienceCheck.effectiveAudience &&
+          intent.broadcast_audience !== audienceCheck.effectiveAudience
+        ) {
+          return sendJson(res, 403, {
+            code: "AUDIENCE_CHANNEL_MISMATCH",
+            error: "Selected broadcast audience does not match the authorized upload intent.",
+          });
         }
 
         // Load school retention days (default 30 days; ephemeral ptt_burst expires after 24h)
@@ -2705,27 +3383,32 @@ export async function handleRadioRequest(req, res) {
             : retentionDays * 24 * 60 * 60 * 1000;
         const expiresAt = new Date(Date.now() + ttlMs).toISOString();
 
+        const msgPayload = {
+          school_id: auth.schoolId,
+          channel_id: intent.channel_id,
+          sender_user_id: auth.userId,
+          sender_name: callerName,
+          sender_role: normalizedRole,
+          message_kind: intent.message_kind,
+          storage_bucket: RADIO_STORAGE_BUCKET,
+          storage_path: intent.storage_path,
+          mime_type: clipCheck.mimeType,
+          file_size_bytes: clipCheck.fileSizeBytes,
+          duration_ms: clipCheck.durationMs,
+          is_emergency: isEmergency && canSendEmergencyBroadcast(normalizedRole),
+          expires_at: expiresAt,
+        };
+        if (audienceCheck.effectiveAudience) {
+          msgPayload.broadcast_audience = audienceCheck.effectiveAudience;
+        }
+
         const insertRes = await fetchJsonSafe(`${url}/rest/v1/radio_voice_messages`, {
           method: "POST",
           headers: {
             ...makeSupabaseHeaders(anonKey, token, { prefer: "return=representation" }),
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            school_id: auth.schoolId,
-            channel_id: intent.channel_id,
-            sender_user_id: auth.userId,
-            sender_name: callerName,
-            sender_role: normalizedRole,
-            message_kind: intent.message_kind,
-            storage_bucket: RADIO_STORAGE_BUCKET,
-            storage_path: intent.storage_path,
-            mime_type: clipCheck.mimeType,
-            file_size_bytes: clipCheck.fileSizeBytes,
-            duration_ms: clipCheck.durationMs,
-            is_emergency: isEmergency && canSendEmergencyBroadcast(normalizedRole),
-            expires_at: expiresAt,
-          }),
+          body: JSON.stringify(msgPayload),
         });
         if (!insertRes.ok || !Array.isArray(insertRes.json) || !insertRes.json[0]) {
           return sendJson(res, insertRes.status || 400, {
@@ -2742,18 +3425,7 @@ export async function handleRadioRequest(req, res) {
           }
         );
 
-        // Notify channel audience: active parents for parents_broadcast, or school staff for school-wide broadcast
-        const chCheckRes = await fetchJsonSafe(
-          `${url}/rest/v1/radio_channels?id=eq.${encodeURIComponent(
-            intent.channel_id
-          )}&school_id=eq.${encodeURIComponent(auth.schoolId)}&limit=1&select=channel_category,channel_type`,
-          { method: "GET", headers: userHeaders }
-        );
-        const targetCategory =
-          Array.isArray(chCheckRes.json) && chCheckRes.json[0]?.channel_category
-            ? chCheckRes.json[0].channel_category
-            : "";
-
+        const audienceLabel = formatTeacherBroadcastAudienceLabel(audienceCheck.effectiveAudience) || null;
         if (targetCategory === "parents_broadcast") {
           const parentRecipientIds = await fetchActiveParentUserIdsForSchool({
             url,
@@ -2785,6 +3457,42 @@ export async function handleRadioRequest(req, res) {
               },
             });
           }
+        } else if (isTeacherAudienceCategory(targetCategory)) {
+          const targetIds = staffList
+            .filter((s) => {
+              if (s.user_id === auth.userId) return false;
+              if (targetCategory === "teacher_all_staff") {
+                return isRadioTeacherAllStaffRecipientRole(s.role);
+              }
+              if (targetCategory === "teacher_admins") {
+                return isRadioLeadershipRole(s.role);
+              }
+              return isRadioTeacherRole(s.role);
+            })
+            .map((s) => s.user_id);
+          if (targetIds.length) {
+            dispatchRadioNotifications({
+              url,
+              anonKey,
+              serviceRoleKey,
+              schoolId: auth.schoolId,
+              recipientUserIds: targetIds,
+              eventType: "radio_teacher_broadcast",
+              entityId: saved.id,
+              title: `Teacher Broadcast (${audienceLabel || "Staff"}) · ${callerName}`,
+              body: `New voice broadcast from ${callerName} (Teacher) for ${audienceLabel || "authorized staff"}.`,
+              metadata: {
+                channelId: intent.channel_id,
+                channelCategory: targetCategory,
+                broadcastAudience: audienceCheck.effectiveAudience,
+                broadcastAudienceLabel: audienceLabel,
+                messageId: saved.id,
+                senderName: callerName,
+                senderRole: normalizedRole,
+                schoolName,
+              },
+            });
+          }
         } else if (intent.message_kind === "broadcast_clip") {
           const targetIds = staffList.filter((s) => s.user_id !== auth.userId).map((s) => s.user_id);
           if (targetIds.length) {
@@ -2807,7 +3515,7 @@ export async function handleRadioRequest(req, res) {
 
         return sendJson(res, 201, {
           storage: "supabase",
-          message: enrichRadioMessage({ ...saved, listened: true }, schoolName),
+          message: enrichRadioMessage({ ...saved, listened: true }, schoolName, targetCategory),
         });
       }
       if (isSupabaseAuthError(intentRes.status, intentRes.text)) {
@@ -2829,6 +3537,12 @@ export async function handleRadioRequest(req, res) {
     if (Date.parse(intent.expires_at) <= Date.now()) {
       return sendJson(res, 410, { error: "Upload intent expired." });
     }
+    if (requestedFinalizeChannelId && requestedFinalizeChannelId !== intent.channel_id) {
+      return sendJson(res, 403, {
+        code: "AUDIENCE_CHANNEL_MISMATCH",
+        error: "Upload intent does not match the requested radio channel.",
+      });
+    }
     const clipCheck = validateVoiceClipMetadata({
       mimeType: intent.mime_type,
       fileSizeBytes: fileSizeBytes || intent.max_size_bytes,
@@ -2848,6 +3562,30 @@ export async function handleRadioRequest(req, res) {
     if (!canUserTransmitFallbackChannel(ch, auth.userId, normalizedRole, auth.schoolId)) {
       return sendFallbackTransmitDenied(res, ch, auth.userId, normalizedRole, auth.schoolId);
     }
+    const fallbackAudienceCheck = validateChannelAudienceBinding({
+      channelCategory: ch.channel_category,
+      rawBroadcastAudience:
+        rawBroadcastAudience !== undefined && rawBroadcastAudience !== null
+          ? rawBroadcastAudience
+          : intent.broadcast_audience,
+      userRole: normalizedRole,
+    });
+    if (!fallbackAudienceCheck.ok) {
+      return sendJson(res, fallbackAudienceCheck.status, {
+        code: fallbackAudienceCheck.code,
+        error: fallbackAudienceCheck.error,
+      });
+    }
+    if (
+      intent.broadcast_audience &&
+      fallbackAudienceCheck.effectiveAudience &&
+      intent.broadcast_audience !== fallbackAudienceCheck.effectiveAudience
+    ) {
+      return sendJson(res, 403, {
+        code: "AUDIENCE_CHANNEL_MISMATCH",
+        error: "Selected broadcast audience does not match the authorized upload intent.",
+      });
+    }
 
     const retentionDays = getFallbackSettings(auth.schoolId).voice_retention_days;
     const ttlMs =
@@ -2866,6 +3604,8 @@ export async function handleRadioRequest(req, res) {
       sender_role: normalizedRole,
       sender_role_label: formatRadioRoleLabel(normalizedRole),
       message_kind: intent.message_kind,
+      broadcast_audience: fallbackAudienceCheck.effectiveAudience,
+      broadcast_audience_label: formatTeacherBroadcastAudienceLabel(fallbackAudienceCheck.effectiveAudience) || null,
       storage_bucket: RADIO_STORAGE_BUCKET,
       storage_path: intent.storage_path,
       mime_type: clipCheck.mimeType,
@@ -2895,7 +3635,7 @@ export async function handleRadioRequest(req, res) {
 
     return sendJson(res, 201, {
       storage: "fallback",
-      message: enrichRadioMessage({ ...saved, listened: true }, schoolName),
+      message: enrichRadioMessage({ ...saved, listened: true }, schoolName, ch.channel_category),
     });
   }
 
@@ -2915,20 +3655,33 @@ export async function handleRadioRequest(req, res) {
       );
       if (msgRes.ok && Array.isArray(msgRes.json) && msgRes.json[0]) {
         const vm = msgRes.json[0];
-        if (isParentCaller) {
-          const chMeta = await fetchJsonSafe(
-            `${url}/rest/v1/radio_channels?id=eq.${encodeURIComponent(
-              vm.channel_id
-            )}&school_id=eq.${encodeURIComponent(auth.schoolId)}&limit=1&select=channel_category`,
-            { method: "GET", headers: userHeaders }
-          );
-          const category = Array.isArray(chMeta.json) ? chMeta.json[0]?.channel_category : "";
-          if (category !== "parents_broadcast") {
-            return sendJson(res, 403, {
-              code: "STAFF_ONLY_CHANNEL",
-              error: "Parents can only play announcements from their school's Parents Broadcast channel.",
-            });
-          }
+        const chMeta = await fetchJsonSafe(
+          `${url}/rest/v1/radio_channels?id=eq.${encodeURIComponent(
+            vm.channel_id
+          )}&school_id=eq.${encodeURIComponent(auth.schoolId)}&limit=1&select=channel_category`,
+          { method: "GET", headers: userHeaders }
+        );
+        const category = Array.isArray(chMeta.json) ? String(chMeta.json[0]?.channel_category || "") : "";
+        if (isParentCaller && category !== "parents_broadcast") {
+          return sendJson(res, 403, {
+            code: "STAFF_ONLY_CHANNEL",
+            error: "Parents can only play announcements from their school's Parents Broadcast channel.",
+          });
+        }
+        if (
+          isTeacherAudienceCategory(category) &&
+          !canAccessTeacherAudienceChannel(normalizedRole, category)
+        ) {
+          return sendJson(res, 403, {
+            code: "AUDIENCE_ACCESS_DENIED",
+            error: "You do not have permission to listen to this broadcast audience.",
+          });
+        }
+        if (!canUserReadChannelMessage(category, vm.sender_user_id, auth.userId, normalizedRole)) {
+          return sendJson(res, 403, {
+            code: "ADMIN_AUDIENCE_ONLY",
+            error: "This broadcast was sent to Administrators Only.",
+          });
         }
         if (Date.parse(vm.expires_at) <= Date.now()) {
           return sendJson(res, 410, { error: "This voice message has expired according to school retention policy." });
@@ -2948,6 +3701,10 @@ export async function handleRadioRequest(req, res) {
           const signedUrl = signRes.json.signedURL.startsWith("http")
             ? signRes.json.signedURL
             : `${url}/storage/v1${signRes.json.signedURL}`;
+          const effectiveAudience =
+            normalizeTeacherBroadcastAudience(vm.broadcast_audience) ||
+            getTeacherAudienceForChannelCategory(category) ||
+            null;
           return sendJson(res, 200, {
             storage: "supabase",
             playbackUrl: signedUrl,
@@ -2956,6 +3713,8 @@ export async function handleRadioRequest(req, res) {
             senderName: vm.sender_name,
             senderRole: vm.sender_role,
             senderRoleLabel: formatRadioRoleLabel(vm.sender_role),
+            broadcastAudience: effectiveAudience,
+            broadcastAudienceLabel: formatTeacherBroadcastAudienceLabel(effectiveAudience) || null,
             schoolName,
           });
         }
@@ -2969,7 +3728,7 @@ export async function handleRadioRequest(req, res) {
       }
     }
 
-    // Fallback playback URL lookup (strict tenant + channel membership/category enforcement)
+    // Fallback playback URL lookup (strict tenant + channel membership/category + audience isolation)
     let found = null;
     for (const msgs of fallbackVoiceMessagesByChannel.values()) {
       const m = msgs.find((x) => x.id === messageId);
@@ -2999,6 +3758,12 @@ export async function handleRadioRequest(req, res) {
           : "You do not have permission to listen to this channel.",
       });
     }
+    if (!canUserReadChannelMessage(ch.channel_category, found.sender_user_id, auth.userId, normalizedRole)) {
+      return sendJson(res, 403, {
+        code: "ADMIN_AUDIENCE_ONLY",
+        error: "This broadcast was sent to Administrators Only.",
+      });
+    }
     if (Date.parse(found.expires_at) <= Date.now()) {
       return sendJson(res, 410, { error: "This voice message has expired." });
     }
@@ -3006,6 +3771,11 @@ export async function handleRadioRequest(req, res) {
     const playbackUrl = blob
       ? `data:${blob.mimeType};base64,${blob.base64}`
       : `https://signed.schoolflow.local/${encodeURIComponent(found.storage_path)}?exp=${Date.now() + 120000}`;
+
+    const effectiveAudience =
+      normalizeTeacherBroadcastAudience(found.broadcast_audience) ||
+      getTeacherAudienceForChannelCategory(ch.channel_category) ||
+      null;
 
     return sendJson(res, 200, {
       storage: "fallback",
@@ -3015,6 +3785,8 @@ export async function handleRadioRequest(req, res) {
       senderName: found.sender_name,
       senderRole: found.sender_role,
       senderRoleLabel: formatRadioRoleLabel(found.sender_role),
+      broadcastAudience: effectiveAudience,
+      broadcastAudienceLabel: formatTeacherBroadcastAudienceLabel(effectiveAudience) || null,
       schoolName: found.school_name || schoolName,
     });
   }
@@ -3047,7 +3819,7 @@ export async function handleRadioRequest(req, res) {
         return sendJson(res, up.status || 400, { error: "Could not mark voice message as listened." });
       }
     }
-    // Verify fallback channel access before recording listened state (prevents parent probing staff message IDs)
+    // Verify fallback channel & message access before recording listened state
     let found = null;
     for (const msgs of fallbackVoiceMessagesByChannel.values()) {
       const m = msgs.find((x) => x.id === messageId);
@@ -3064,7 +3836,10 @@ export async function handleRadioRequest(req, res) {
         channelId: found.channel_id,
         staffList,
       });
-      if (!canUserAccessFallbackChannel(ch, auth.userId, normalizedRole, auth.schoolId)) {
+      if (
+        !canUserAccessFallbackChannel(ch, auth.userId, normalizedRole, auth.schoolId) ||
+        !canUserReadChannelMessage(ch.channel_category, found.sender_user_id, auth.userId, normalizedRole)
+      ) {
         return sendJson(res, 403, {
           code: isParentCaller ? "STAFF_ONLY_CHANNEL" : "CHANNEL_ACCESS_DENIED",
           error: "You do not have access to this voice message.",

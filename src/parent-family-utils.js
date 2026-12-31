@@ -357,11 +357,13 @@ export function buildParentActionableAlerts({
   children = [],
   selectedChildId = "all",
   fees = [],
+  proofs = [],
   attendance = [],
   homework = [],
   homeworkSubmissions = [],
   announcements = [],
   meetings = [],
+  radioSummary = null,
   todayIso = new Date().toISOString().slice(0, 10),
 } = {}) {
   const safeChildren = Array.isArray(children) ? children : [];
@@ -372,6 +374,28 @@ export function buildParentActionableAlerts({
   const scopedChildIds = new Set(scopedChildren.map((c) => c.id));
 
   const alerts = [];
+
+  const liveBroadcast = Boolean(radioSummary?.isLive);
+  const unreadBroadcasts = Math.max(0, Number(radioSummary?.unreadCount) || 0);
+  if (liveBroadcast || unreadBroadcasts > 0) {
+    const latest = radioSummary?.latestBroadcast || null;
+    alerts.push({
+      id: "school_broadcast",
+      severity: liveBroadcast || latest?.isEmergency ? "urgent" : "info",
+      title: liveBroadcast
+        ? "Live school voice broadcast"
+        : `${unreadBroadcasts} unread school voice broadcast${unreadBroadcasts === 1 ? "" : "s"}`,
+      detail: liveBroadcast
+        ? latest?.speakerName
+          ? `${latest.speakerName} is broadcasting live now`
+          : "Official administrator voice announcement is live"
+        : latest?.senderName
+          ? `Latest from ${latest.senderName} · tap to listen`
+          : "Listen to official school administrator announcements",
+      tab: "radio",
+      cta: liveBroadcast ? "Listen Live" : "Listen Now",
+    });
+  }
 
   const unreadAnns = (Array.isArray(announcements) ? announcements : []).filter(
     (a) => a && a.active !== false && !a.is_read_by_me
@@ -434,6 +458,23 @@ export function buildParentActionableAlerts({
     });
   }
 
+  const scopedProofs = (Array.isArray(proofs) ? proofs : []).filter((p) =>
+    scopedChildIds.has(p?.student_id)
+  );
+  const rejectedProofs = scopedProofs.filter((p) => p.status === "rejected");
+  if (rejectedProofs.length > 0) {
+    alerts.push({
+      id: "rejected_transfer_proof",
+      severity: "urgent",
+      title: `${rejectedProofs.length} transfer proof${rejectedProofs.length === 1 ? "" : "s"} need${rejectedProofs.length === 1 ? "s" : ""} resubmission`,
+      detail:
+        rejectedProofs[0]?.rejection_reason ||
+        "Review the bursar note and upload an updated bank transfer proof.",
+      tab: "fees",
+      cta: "Resubmit Proof",
+    });
+  }
+
   const scopedFees = (Array.isArray(fees) ? fees : []).filter((f) =>
     scopedChildIds.has(f?.student_id)
   );
@@ -469,6 +510,152 @@ export function buildParentActionableAlerts({
     });
   }
 
-  return alerts.slice(0, 4);
+  return alerts.slice(0, 5);
 }
+
+/**
+ * Builds a concise "Today at a Glance" daily briefing for the Parent Portal Overview.
+ * Strictly scoped to the selected child (or all linked children) with zero cross-child leakage.
+ */
+export function buildParentTodayBriefing({
+  children = [],
+  selectedChildId = "all",
+  attendance = [],
+  homework = [],
+  homeworkSubmissions = [],
+  fees = [],
+  proofs = [],
+  announcements = [],
+  meetings = [],
+  radioSummary = null,
+  todayIso = new Date().toISOString().slice(0, 10),
+} = {}) {
+  const safeChildren = Array.isArray(children) ? children : [];
+  const scopedChildren =
+    selectedChildId && selectedChildId !== "all"
+      ? safeChildren.filter((c) => c && c.id === selectedChildId)
+      : safeChildren;
+  const scopedChildIds = new Set(scopedChildren.map((c) => c.id));
+  const safeAttendance = Array.isArray(attendance) ? attendance : [];
+  const safeFees = Array.isArray(fees) ? fees : [];
+  const safeProofs = Array.isArray(proofs) ? proofs : [];
+
+  const perChildToday = scopedChildren.map((child) => {
+    const todayRec = safeAttendance.find((a) => {
+      if (!a || a.student_id !== child.id) return false;
+      const d = String(
+        a.session?.attendance_date || a.attendance_date || a.marked_at || ""
+      ).slice(0, 10);
+      return d === todayIso;
+    });
+    const rawStatus = String(todayRec?.status || "").trim().toLowerCase();
+    const todayAttendanceStatus =
+      rawStatus === "present" || rawStatus === "late" || rawStatus === "absent"
+        ? rawStatus
+        : "not_marked";
+
+    const childHw = buildParentHomeworkSummary({
+      children: [child],
+      selectedChildId: child.id,
+      homework,
+      homeworkSubmissions,
+      todayIso,
+      limit: 50,
+    });
+    const dueTodayHomeworkCount = childHw.items.filter(
+      (i) => !i.isSubmitted && i.dueDate === todayIso
+    ).length;
+
+    const childFees = safeFees.filter((f) => f && f.student_id === child.id);
+    const outstandingFee =
+      Math.round(
+        childFees.reduce(
+          (sum, f) => sum + Math.max(0, Number(f.amount_due || 0) - Number(f.amount_paid || 0)),
+          0
+        ) * 100
+      ) / 100;
+
+    const childProofs = safeProofs.filter((p) => p && p.student_id === child.id);
+    const pendingProofCount = childProofs.filter((p) => p.status === "pending").length;
+    const rejectedProofCount = childProofs.filter((p) => p.status === "rejected").length;
+
+    return {
+      studentId: child.id,
+      fullName: child.full_name || "Student",
+      className: child.class_name || "",
+      todayAttendanceStatus,
+      dueTodayHomeworkCount,
+      overdueHomeworkCount: childHw.overdueCount,
+      pendingHomeworkCount: childHw.pendingCount,
+      outstandingFee,
+      pendingProofCount,
+      rejectedProofCount,
+    };
+  });
+
+  const unreadAnnouncements = (Array.isArray(announcements) ? announcements : []).filter(
+    (a) => a && a.active !== false && !a.is_read_by_me
+  ).length;
+  const unreadBroadcasts = Math.max(0, Number(radioSummary?.unreadCount) || 0);
+  const liveBroadcast = Boolean(radioSummary?.isLive);
+
+  const scopedMeetings = scopeMeetingsToChild(meetings, selectedChildId, safeChildren);
+  const liveMeetings = scopedMeetings.filter((m) => m && m.status === "live").length;
+  const scheduledMeetings = scopedMeetings.filter((m) => m && m.status === "scheduled").length;
+
+  const totalOutstanding =
+    Math.round(perChildToday.reduce((sum, c) => sum + c.outstandingFee, 0) * 100) / 100;
+  const pendingHomework = perChildToday.reduce((sum, c) => sum + c.pendingHomeworkCount, 0);
+  const dueTodayHomework = perChildToday.reduce((sum, c) => sum + c.dueTodayHomeworkCount, 0);
+  const overdueHomework = perChildToday.reduce((sum, c) => sum + c.overdueHomeworkCount, 0);
+  const pendingProofs = perChildToday.reduce((sum, c) => sum + c.pendingProofCount, 0);
+  const rejectedProofs = perChildToday.reduce((sum, c) => sum + c.rejectedProofCount, 0);
+
+  const childById = new Map(scopedChildren.map((c) => [c.id, c]));
+  const firstUnpaidRecord =
+    safeFees.find(
+      (f) =>
+        f &&
+        scopedChildIds.has(f.student_id) &&
+        Math.max(0, Number(f.amount_due || 0) - Number(f.amount_paid || 0)) > 0
+    ) || null;
+  const firstUnpaidFee = firstUnpaidRecord
+    ? {
+        id: firstUnpaidRecord.id,
+        studentId: firstUnpaidRecord.student_id,
+        studentName: childById.get(firstUnpaidRecord.student_id)?.full_name || "Student",
+        term: firstUnpaidRecord.term || "",
+        academicYear: firstUnpaidRecord.academic_year || "",
+        balance:
+          Math.round(
+            Math.max(
+              0,
+              Number(firstUnpaidRecord.amount_due || 0) - Number(firstUnpaidRecord.amount_paid || 0)
+            ) * 100
+          ) / 100,
+      }
+    : null;
+
+  return {
+    todayIso,
+    perChildToday,
+    counts: {
+      unreadAnnouncements,
+      unreadBroadcasts,
+      liveBroadcast,
+      liveMeetings,
+      scheduledMeetings,
+      pendingHomework,
+      dueTodayHomework,
+      overdueHomework,
+      pendingProofs,
+      rejectedProofs,
+      totalOutstanding,
+      totalUpdatesCount:
+        unreadAnnouncements + unreadBroadcasts + (liveBroadcast ? 1 : 0) + liveMeetings,
+    },
+    firstUnpaidFee,
+  };
+}
+
 

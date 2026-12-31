@@ -95,6 +95,7 @@ import {
  buildAcademicUpdates,
  buildParentHomeworkSummary,
  buildParentActionableAlerts,
+ buildParentTodayBriefing,
 } from "./parent-family-utils.js";
 import { mountSchoolFlowLearn } from "./learn-library.jsx";
 import { initThemeToggle } from "./theme-toggle.js";
@@ -124,7 +125,56 @@ let featureFlags={aiChat:false,aiChatReady:false,aiTranscribe:false,maps:false};
 const $=id=>document.getElementById(id);let user=null,children=[],results=[],affectiveRatings=[],parentReportCards=[],fees=[],feePayments=[],feeProofs=[],attendance=[],timetables=[],homework=[],homeworkSubmissions=[],gradeWeightings=[],parentGradingScale=normalizeGradingScale(DEFAULT_GRADING_SCALE),academicsStorageMode='supabase',parentMeetings=[],parentMeetingsStorage='supabase',parentAnnouncements=[],parentAnnouncementsFilter='active',selectedChildId='all',classNameById=new Map(),schoolId=null,activeConversation=null,chatChannel=null,parentAttendanceChannel=null,chatMode='parent_teacher',chatRecipients=[],parentConversationsCache=[],pendingChatMessageId=null,recoveryMode=false,activeProofFeeId=null,pendingPaymentBreakdown=null;
 let parentSchools=[],preferredParentSchoolId=null,parentSchoolCurrency={code:'NGN',symbol:'₦'},parentSchoolBankInfo=null;
 let parentPushSubscribed=false,parentPushVapidKey='',parentPushAlertsCache=[],parentPushPollTimer=null;
+let parentRadioSummary={isLive:false,unreadCount:0,totalCount:0,latestBroadcast:null};
 const parentShownPushAlertIds=new Set();
+const PARENT_LAST_PAYER_KEY='sf_parent_last_payer';
+function readParentLastPayer(){
+ try{
+  const raw=localStorage.getItem(PARENT_LAST_PAYER_KEY);
+  const parsed=raw?JSON.parse(raw):null;
+  return {senderName:String(parsed?.senderName||'').slice(0,140),senderBank:String(parsed?.senderBank||'').slice(0,100)};
+ }catch{return {senderName:'',senderBank:''}}
+}
+function saveParentLastPayer(senderName,senderBank){
+ try{
+  localStorage.setItem(PARENT_LAST_PAYER_KEY,JSON.stringify({senderName:String(senderName||'').trim().slice(0,140),senderBank:String(senderBank||'').trim().slice(0,100)}));
+ }catch{/* ignore storage errors */}
+}
+function updateParentMobileNavBadges(briefing){
+ const feesBadge=$('parentMobileFeesBadge');
+ const menuBadge=$('parentMobileMenuBadge');
+ const counts=briefing?.counts||{};
+ if(feesBadge){
+  if(counts.rejectedProofs>0){
+   feesBadge.textContent='!';
+   feesBadge.classList.remove('hidden','is-dot');
+   feesBadge.classList.add('is-urgent');
+  }else if(counts.totalOutstanding>0){
+   feesBadge.textContent='';
+   feesBadge.classList.remove('hidden','is-urgent');
+   feesBadge.classList.add('is-dot');
+  }else{
+   feesBadge.textContent='';
+   feesBadge.classList.add('hidden');
+   feesBadge.classList.remove('is-urgent','is-dot');
+  }
+ }
+ if(menuBadge){
+  const total=Number(counts.totalUpdatesCount)||0;
+  if(counts.liveBroadcast){
+   menuBadge.textContent='LIVE';
+   menuBadge.classList.remove('hidden','is-dot');
+   menuBadge.classList.add('is-urgent');
+  }else if(total>0){
+   menuBadge.textContent=total>9?'9+':String(total);
+   menuBadge.classList.remove('hidden','is-urgent','is-dot');
+  }else{
+   menuBadge.textContent='';
+   menuBadge.classList.add('hidden');
+   menuBadge.classList.remove('is-urgent','is-dot');
+  }
+ }
+}
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=v=>formatCurrency(v,parentSchoolCurrency);
 function message(t,type='',toastOpts={}){
@@ -1458,7 +1508,31 @@ function renderParentDashboard(){
  const attendanceAlerts=buildAttendanceAlerts({children:scopedChildren,attendance:scopedAttendance});
  const academicUpdates=buildAcademicUpdates({children:scopedChildren,results:scopedResults,limit:4});
  const homeworkSummary=buildParentHomeworkSummary({children,selectedChildId,homework,homeworkSubmissions,limit:4});
- const actionableAlerts=buildParentActionableAlerts({children,selectedChildId,fees,attendance,homework,homeworkSubmissions,announcements:parentAnnouncements,meetings:parentMeetings});
+ const todayBriefing=buildParentTodayBriefing({
+  children,
+  selectedChildId,
+  attendance,
+  homework,
+  homeworkSubmissions,
+  fees,
+  proofs:feeProofs,
+  announcements:parentAnnouncements,
+  meetings:parentMeetings,
+  radioSummary:parentRadioSummary,
+ });
+ updateParentMobileNavBadges(todayBriefing);
+ const actionableAlerts=buildParentActionableAlerts({
+  children,
+  selectedChildId,
+  fees,
+  proofs:feeProofs,
+  attendance,
+  homework,
+  homeworkSubmissions,
+  announcements:parentAnnouncements,
+  meetings:parentMeetings,
+  radioSummary:parentRadioSummary,
+ });
  const isFocusedChild=selectedChildId!=='all'&&scopedChildren.length===1;
  const focusedChild=isFocusedChild?scopedChildren[0]:null;
 
@@ -1537,7 +1611,50 @@ function renderParentDashboard(){
   ?('<div class="sf-dash-list" style="margin-bottom:8px">'+familyOverview.perChild.map(ch=>'<div class="sf-dash-list-row"><div><strong>'+esc(ch.studentName)+'</strong><span>'+esc(ch.className||'Class pending')+(ch.studentCode?' · '+esc(ch.studentCode):'')+'</span></div><div class="sf-dash-list-end"><strong class="sf-num '+(ch.outstanding>0?'is-warn-txt':'is-good-txt')+'">'+(ch.feeCount?(ch.outstanding>0?money(ch.outstanding):'Settled'):'No bill')+'</strong></div></div>').join('')+'</div>')
   :'';
 
+ const todayDateLabel=new Date().toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short'});
+ const quickPayTarget=todayBriefing.firstUnpaidFee;
+ const quickActionsHtml=''
+  +'<div id="parentQuickActionsBar" class="sf-parent-quick-bar" role="region" aria-label="Quick parent actions">'
+  +(quickPayTarget
+   ?'<button type="button" class="sf-parent-quick-btn is-primary" data-jump-pay-fee="'+esc(quickPayTarget.id)+'"><strong>Pay Fees</strong><span>'+esc(money(quickPayTarget.balance))+'</span></button>'
+   :'<button type="button" class="sf-parent-quick-btn" data-jump-tab="fees"><strong>Fees &amp; Receipts</strong><span>Settled</span></button>')
+  +'<button type="button" class="sf-parent-quick-btn'+(todayBriefing.counts.liveBroadcast||todayBriefing.counts.unreadBroadcasts>0?' is-alert':'')+'" data-jump-tab="radio"><strong>Broadcasts</strong><span>'+(todayBriefing.counts.liveBroadcast?'Live now':todayBriefing.counts.unreadBroadcasts>0?(todayBriefing.counts.unreadBroadcasts+' unread'):'Listen')+'</span></button>'
+  +'<button type="button" class="sf-parent-quick-btn'+(todayBriefing.counts.unreadAnnouncements>0?' is-info':'')+'" data-jump-tab="announcements"><strong>Notices</strong><span>'+(todayBriefing.counts.unreadAnnouncements>0?(todayBriefing.counts.unreadAnnouncements+' unread'):'Up to date')+'</span></button>'
+  +'<button type="button" class="sf-parent-quick-btn" data-jump-tab="attendance"><strong>Attendance</strong><span>'+(attRate!==null?attRate+'%':'View log')+'</span></button>'
+  +'<button type="button" class="sf-parent-quick-btn" data-jump-tab="messages"><strong>Teacher Chat</strong><span>Message</span></button>'
+  +'</div>';
+
+ const todayAttLabel=s=>s==='present'?'Present today':s==='late'?'Late today':s==='absent'?'Absent today':'Roll call pending';
+ const todayAttTone=s=>s==='present'?'paid':s==='late'?'part_payment':s==='absent'?'unpaid':'neutral';
+ const todayBriefingHtml=''
+  +'<section id="parentTodayBriefing" class="sf-dash-card sf-parent-briefing-card" aria-label="Today at a glance">'
+  +'<div class="sf-dash-card-head"><div><span class="sf-fees-eyebrow">Today at a glance · '+esc(todayDateLabel)+'</span><h3>'+(isFocusedChild?esc(focusedChild.full_name)+'\'s daily summary':'Family daily summary')+'</h3></div>'
+  +(todayBriefing.counts.rejectedProofs>0
+   ?'<button type="button" class="btn-sm" data-jump-tab="fees">Fix Rejected Proof</button>'
+   :(quickPayTarget?'<button type="button" class="secondary btn-sm" data-jump-pay-fee="'+esc(quickPayTarget.id)+'">Quick Pay →</button>':''))
+  +'</div>'
+  +(todayBriefing.perChildToday.length
+   ?('<div class="sf-parent-briefing-grid">'+todayBriefing.perChildToday.map(ch=>''
+    +'<div class="sf-parent-briefing-child">'
+    +'<div class="sf-parent-briefing-child-top"><strong>'+esc(ch.fullName)+'</strong>'+(ch.className?'<span class="sf-meta-quiet">'+esc(ch.className)+'</span>':'')+'</div>'
+    +'<div class="sf-parent-today-chips">'
+    +'<span class="sf-parent-today-chip fee-status fee-'+todayAttTone(ch.todayAttendanceStatus)+'">'+esc(todayAttLabel(ch.todayAttendanceStatus))+'</span>'
+    +(ch.overdueHomeworkCount>0?'<span class="sf-parent-today-chip fee-status fee-unpaid">'+ch.overdueHomeworkCount+' overdue HW</span>':'')
+    +(ch.dueTodayHomeworkCount>0?'<span class="sf-parent-today-chip fee-status fee-part_payment">'+ch.dueTodayHomeworkCount+' due today</span>':'')
+    +(ch.pendingProofCount>0?'<span class="sf-parent-today-chip fee-status fee-part_payment">'+ch.pendingProofCount+' proof pending</span>':'')
+    +(ch.rejectedProofCount>0?'<span class="sf-parent-today-chip fee-status fee-unpaid">'+ch.rejectedProofCount+' proof rejected</span>':'')
+    +(ch.outstandingFee>0?'<span class="sf-parent-today-chip sf-num">Bal: '+esc(money(ch.outstandingFee))+'</span>':'<span class="sf-parent-today-chip fee-status fee-paid">Fees settled</span>')
+    +'</div></div>').join('')+'</div>')
+   :'<p class="muted" style="margin:0;font-size:13px">Your linked children\'s daily attendance, homework due today, and fee status will appear here.</p>')
+  +'</section>';
+
  el.innerHTML=''
+  +quickActionsHtml
+  +todayBriefingHtml
+  +(actionableAlerts.length
+   ?('<section class="sf-dash-card sf-parent-alerts-card" aria-label="Actionable family notifications"><div class="sf-dash-card-head"><div><h3>Actionable notifications</h3><p class="sf-meta-line">'+(isFocusedChild?'Items needing attention for '+esc(focusedChild.full_name):'Important family items across your linked children')+'</p></div></div><div class="sf-admin-task-list">'+actionableAlerts.map(al=>'<div class="sf-admin-task-row is-'+esc(al.severity)+'"><div class="sf-admin-task-copy"><strong>'+esc(al.title)+'</strong><span>'+esc(al.detail)+'</span></div><button type="button" class="secondary btn-sm" data-jump-tab="'+esc(al.tab)+'">'+esc(al.cta)+'</button></div>').join('')+'</div></section>')
+   :'')
+
   +'<div class="sf-parent-hero">'
   +'<div class="sf-parent-hero-copy">'
   +'<span class="sf-parent-hero-kicker">'+esc(heroKicker)+'</span>'
@@ -1559,10 +1676,6 @@ function renderParentDashboard(){
   +'<article class="kpi-card"><div class="kpi-icon kpi-solid-emerald" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><path d="m9 16 2 2 4-4"/></svg></div><div class="kpi-card-body"><div class="kpi-card-label">Attendance Rate</div><strong class="kpi-card-value sf-num">'+(attRate!==null?attRate+'%':'—')+'</strong><div class="kpi-card-note">'+(attendanceAlerts.length?attendanceAlerts.length+' attendance alert'+(attendanceAlerts.length===1?'':'s'):scopedAttendance.length?scopedAttendance.length+' recorded days':'No days marked yet')+'</div></div></article>'
   +'<article class="kpi-card"><div class="kpi-icon kpi-solid-purple" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg></div><div class="kpi-card-body"><div class="kpi-card-label">Academic Average</div><strong id="resultCount" class="kpi-card-value sf-num">'+(avgPct!==null?avgPct+'%':String(scopedResults.length))+'</strong><div class="kpi-card-note">'+(scopedResults.length?scopedResults.length+' published subject scores':'No results published yet')+'</div></div></article>'
   +'</div>'
-
-  +(actionableAlerts.length
-   ?('<section class="sf-dash-card sf-parent-alerts-card" aria-label="Actionable family notifications"><div class="sf-dash-card-head"><div><h3>Actionable notifications</h3><p class="sf-meta-line">'+(isFocusedChild?'Items needing attention for '+esc(focusedChild.full_name):'Important family items across your linked children')+'</p></div></div><div class="sf-admin-task-list">'+actionableAlerts.map(al=>'<div class="sf-admin-task-row is-'+esc(al.severity)+'"><div class="sf-admin-task-copy"><strong>'+esc(al.title)+'</strong><span>'+esc(al.detail)+'</span></div><button type="button" class="secondary btn-sm" data-jump-tab="'+esc(al.tab)+'">'+esc(al.cta)+'</button></div>').join('')+'</div></section>')
-   :'')
 
   +'<div class="sf-dash-section">'
   +'<div class="sf-dash-section-head"><div><h3>My children ('+children.length+')</h3><p class="sf-meta-line">Select any child to inspect only their attendance, results, timetable, fees, and teacher messages.</p></div><button type="button" class="secondary btn-sm" data-jump-tab="children">Full profiles →</button></div>'
@@ -1648,6 +1761,15 @@ $('overview')?.addEventListener('click',e=>{
   activeProofFeeId=null;
   pendingPaymentBreakdown=null;
   render();
+  return;
+ }
+ const payFeeBtn=e.target.closest('[data-jump-pay-fee]');
+ if(payFeeBtn){
+  activeProofFeeId=payFeeBtn.dataset.jumpPayFee||null;
+  pendingPaymentBreakdown=null;
+  setParentTab('fees');
+  renderParentFeesSection();
+  setTimeout(()=>{($('parentProofForm')||$('fees'))?.scrollIntoView({behavior:'smooth',block:'nearest'});},60);
   return;
  }
  const btn=e.target.closest('[data-jump-tab]');
@@ -1765,8 +1887,10 @@ function renderParentFeesSection(){
   :'';
 
  const paymentInstructionsHtml=parentSchoolBankInfo
-  ?('<section class="sf-pfin-panel sf-pfin-bank-box" style="margin-top:18px">'
-   +'<div class="sf-pfin-card-head"><div><h3>Official School Payment Instructions</h3><p class="sf-meta-line">Transfer directly to your school account below, then submit your transfer proof for bursar confirmation.</p></div></div>'
+  ?('<section class="sf-pfin-panel sf-pfin-bank-box" style="margin-top:16px">'
+   +'<div class="sf-pfin-card-head"><div><h3>Official School Payment Instructions</h3><p class="sf-meta-line">Copy the school account number below, make your bank transfer, then submit your transfer reference.</p></div>'
+   +(parentSchoolBankInfo.accountNumber?'<button type="button" class="secondary btn-sm sf-parent-bank-copy-btn" id="copyParentBankAcctBtn" data-copy-acct="'+esc(parentSchoolBankInfo.accountNumber)+'">Copy Account Number</button>':'')
+   +'</div>'
    +'<div class="sf-pfin-bank-grid">'
    +(parentSchoolBankInfo.bankName?'<div><span>Bank Name</span><strong>'+esc(parentSchoolBankInfo.bankName)+'</strong></div>':'')
    +(parentSchoolBankInfo.accountName?'<div><span>Account Name</span><strong>'+esc(parentSchoolBankInfo.accountName)+'</strong></div>':'')
@@ -1779,6 +1903,7 @@ function renderParentFeesSection(){
  const activeFeeForProof=activeProofFeeId?fees.find(f=>f.id===activeProofFeeId):null;
  const activeChildForProof=activeFeeForProof?children.find(c=>c.id===activeFeeForProof.student_id):null;
  const todayIso=new Date().toISOString().slice(0,10);
+ const lastPayer=readParentLastPayer();
  let proofFormHtml='';
  if(pendingPaymentBreakdown){
   const b=pendingPaymentBreakdown;
@@ -1802,14 +1927,15 @@ function renderParentFeesSection(){
    +'</div></div>';
  }else if(activeFeeForProof&&activeChildForProof){
   const curBal=Math.max(0,Number(activeFeeForProof.amount_due||0)-Number(activeFeeForProof.amount_paid||0));
+  const halfBal=Math.max(1,Math.round((curBal/2)*100)/100);
   proofFormHtml='<form id="parentProofForm" class="sf-proof-drawer">'
    +'<div class="sf-proof-drawer-head"><div><span class="sf-fees-eyebrow">Step 1 of 2 · Payment Details</span><h4>Pay school fees for '+esc(activeChildForProof.full_name)+'</h4><p class="sf-meta-line">'+(childClassLabel(activeChildForProof)?esc(childClassLabel(activeChildForProof))+' · ':'')+(activeChildForProof.student_code?'<span class="sf-mono">'+esc(activeChildForProof.student_code)+'</span> · ':'')+esc(activeFeeForProof.academic_year)+' '+esc(activeFeeForProof.term)+' · Remaining balance: <strong class="sf-num">'+money(curBal)+'</strong></p></div><button type="button" class="secondary btn-sm" id="cancelParentProofBtn">Close</button></div>'
    +'<p class="muted" style="margin:0 0 12px;font-size:13px">Transfer directly into your school\'s official bank account with zero gateway charges, then enter your transfer reference below. You will review the full payment breakdown before confirming.</p>'
    +'<div class="grid">'
-   +'<div class="field"><label for="pProofAmount">Amount transferred ('+esc(parentSchoolCurrency.symbol)+')</label><input id="pProofAmount" type="number" min="1" max="'+esc(String(curBal))+'" step="0.01" required value="'+esc(String(Math.max(1,curBal)))+'"></div>'
+   +'<div class="field"><label for="pProofAmount">Amount transferred ('+esc(parentSchoolCurrency.symbol)+')</label><input id="pProofAmount" type="number" min="1" max="'+esc(String(curBal))+'" step="0.01" required value="'+esc(String(Math.max(1,curBal)))+'"><div class="sf-proof-amount-presets"><button type="button" class="secondary btn-sm" data-proof-amount-preset="'+esc(String(Math.max(1,curBal)))+'">Full Balance ('+esc(money(curBal))+')</button>'+(curBal>=2?'<button type="button" class="secondary btn-sm" data-proof-amount-preset="'+esc(String(halfBal))+'">Half ('+esc(money(halfBal))+')</button>':'')+'</div></div>'
    +'<div class="field"><label for="pProofDate">Transfer date</label><input id="pProofDate" type="date" required value="'+esc(todayIso)+'"></div>'
-   +'<div class="field"><label for="pProofSender">Sender account name</label><input id="pProofSender" required maxlength="140" placeholder="Name on the sending bank account"></div>'
-   +'<div class="field"><label for="pProofBank">Sending bank</label><input id="pProofBank" required maxlength="100" placeholder="e.g. GTBank, Access, Zenith, OPay"></div>'
+   +'<div class="field"><label for="pProofSender">Sender account name</label><input id="pProofSender" required maxlength="140" value="'+esc(lastPayer.senderName)+'" placeholder="Name on the sending bank account"></div>'
+   +'<div class="field"><label for="pProofBank">Sending bank</label><input id="pProofBank" required maxlength="100" value="'+esc(lastPayer.senderBank)+'" placeholder="e.g. GTBank, Access, Zenith, OPay"></div>'
    +'<div class="field"><label for="pProofRef">Transfer reference / Session ID</label><input id="pProofRef" required maxlength="120" placeholder="Receipt or bank session ID"></div>'
    +'<div class="field"><label for="pProofNote">Note (optional)</label><input id="pProofNote" maxlength="240" placeholder="e.g. Part payment for '+esc(activeChildForProof.full_name)+'"></div>'
    +'</div>'
@@ -1887,12 +2013,12 @@ function renderParentFeesSection(){
   +'</div>'
   +'</div>'
   +kpiRowHtml
-  +analyticsSectionHtml
+  +proofFormHtml
+  +paymentInstructionsHtml
+  +'<div class="sub-section" style="margin-top:20px"><div class="sf-dash-section-head"><div><h3>Fee statements &amp; outstanding bills'+(focusedChild?' — '+esc(focusedChild.full_name):'')+'</h3><p class="sf-meta-line">Review each child\'s billed fees, due dates, remaining balance, and submit transfer proofs.</p></div></div>'+statementsHtml+'</div>'
   +familyFeeBreakdownHtml
   +breakdownSectionHtml
-  +paymentInstructionsHtml
-  +proofFormHtml
-  +'<div class="sub-section" style="margin-top:20px"><div class="sf-dash-section-head"><div><h3>Fee statements &amp; outstanding bills'+(focusedChild?' — '+esc(focusedChild.full_name):'')+'</h3><p class="sf-meta-line">Review each child\'s billed fees, due dates, remaining balance, and submit transfer proofs.</p></div></div>'+statementsHtml+'</div>'
+  +analyticsSectionHtml
   +receiptsHistoryHtml;
 }
 function render(){
@@ -2096,6 +2222,29 @@ $('results')?.addEventListener('click',async e=>{
  }catch(err){message(err.message||'Could not open report card preview.','error')}
 });
 $('fees')?.addEventListener('click',async e=>{
+ const copyAcctBtn=e.target.closest('#copyParentBankAcctBtn');
+ if(copyAcctBtn){
+  const acct=String(copyAcctBtn.dataset.copyAcct||'').trim();
+  if(acct){
+   try{
+    if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(acct);}
+    else{const ta=document.createElement('textarea');ta.value=acct;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();}
+    showToast('Account number '+acct+' copied to clipboard.',{type:'success',title:'Copied'});
+   }catch{
+    showToast('Account number: '+acct,{type:'info',title:'School Bank Account'});
+   }
+  }
+  return;
+ }
+ const presetBtn=e.target.closest('[data-proof-amount-preset]');
+ if(presetBtn){
+  const amtInput=$('pProofAmount');
+  if(amtInput){
+   amtInput.value=presetBtn.dataset.proofAmountPreset||'';
+   amtInput.focus();
+  }
+  return;
+ }
  const childFilterBtn=e.target.closest('[data-fees-select-child]');
  if(childFilterBtn){
   selectedChildId=childFilterBtn.dataset.feesSelectChild||'all';
@@ -2137,6 +2286,7 @@ $('fees')?.addEventListener('click',async e=>{
    });
    const json=await res.json().catch(()=>({}));
    if(!res.ok)throw new Error(json.error||'Could not submit transfer proof.');
+   saveParentLastPayer(b.senderName,b.senderBank);
    activeProofFeeId=null;
    pendingPaymentBreakdown=null;
    await loadParentFeeProofs();
@@ -2163,7 +2313,7 @@ $('fees')?.addEventListener('click',async e=>{
    student:stu,
    classObj:clsName?{name:clsName}:null,
    schoolName,
-   currencyCode:schoolCurrency||'NGN',
+   currencyCode:parentSchoolCurrency?.code||'NGN',
   });
   try{
    downloadFeePaymentReceiptPdf(model);
@@ -2643,6 +2793,10 @@ const parentRadioController=mountParentRadioReceiver({
  getUserId:()=>user?.id||'',
  getAccessToken:getSessionAccessToken,
  onNavigateToRadio:()=>setParentTab('radio'),
+ onSummaryChange:(summary)=>{
+  parentRadioSummary=summary||{isLive:false,unreadCount:0,totalCount:0,latestBroadcast:null};
+  if(user)renderParentDashboard();
+ },
  onToast:(text,opts)=>showToast(text,opts)
 });
 

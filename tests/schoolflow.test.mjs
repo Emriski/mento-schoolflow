@@ -120,6 +120,8 @@ import {
   buildPaymentBreakdown,
   buildAttendanceAlerts,
   buildAcademicUpdates,
+  buildParentActionableAlerts,
+  buildParentTodayBriefing,
 } from "../src/parent-family-utils.js";
 import {
   normalizeFeePaymentExportRows,
@@ -14728,6 +14730,515 @@ test("88. SchoolFlow Radio mobile teacher ergonomics, RBAC-safe last_message_at 
     .filter((f) => f.endsWith(".sql"));
   assert.equal(migrationFiles.length, 60, "Zero new SQL migrations may be added in this ergonomics pass");
 });
+
+// ---------------------------------------------------------------------------
+// Test 89: Parent Portal Mobile Daily Briefing, Quick Actions & Streamlined Fees
+// ---------------------------------------------------------------------------
+test("89. Parent Portal mobile daily briefing, broadcast/rejected-proof alerts, streamlined fees flow & zero new migrations", () => {
+  const todayIso = "2026-12-31";
+  const children = [
+    { id: "stu-1", full_name: "Amara Okafor", class_id: "cls-1", class_name: "JSS 2A" },
+    { id: "stu-2", full_name: "Chidi Okafor", class_id: "cls-2", class_name: "Primary 5B" },
+  ];
+  const attendance = [
+    { student_id: "stu-1", status: "present", session: { attendance_date: todayIso } },
+    { student_id: "stu-2", status: "late", session: { attendance_date: todayIso } },
+    { student_id: "stu-1", status: "absent", session: { attendance_date: "2026-12-30" } },
+  ];
+  const homework = [
+    { id: "hw-1", class_id: "cls-1", subject: "Mathematics", title: "Algebra Worksheet", due_date: todayIso },
+    { id: "hw-2", class_id: "cls-2", subject: "English", title: "Essay Draft", due_date: "2026-12-29" },
+  ];
+  const homeworkSubmissions = [];
+  const fees = [
+    { id: "fee-1", student_id: "stu-1", academic_year: "2026/2027", term: "First Term", amount_due: 85000, amount_paid: 85000 },
+    { id: "fee-2", student_id: "stu-2", academic_year: "2026/2027", term: "First Term", amount_due: 60000, amount_paid: 20000 },
+  ];
+  const proofs = [
+    { id: "pr-1", student_id: "stu-2", status: "rejected", rejection_reason: "Reference not found on statement" },
+    { id: "pr-2", student_id: "stu-2", status: "pending" },
+  ];
+  const announcements = [
+    { id: "ann-1", title: "Mid-Term Break Notice", active: true, is_read_by_me: false, severity: "info" },
+    { id: "ann-2", title: "Already Read", active: true, is_read_by_me: true, severity: "info" },
+  ];
+  const meetings = [
+    { id: "mtg-1", student_id: "stu-2", title: "PTA Check-in", status: "live" },
+  ];
+  const radioSummary = {
+    isLive: false,
+    unreadCount: 2,
+    totalCount: 3,
+    latestBroadcast: { id: "vm-1", senderName: "Principal Ade", isEmergency: false },
+  };
+
+  // 1. All-children daily briefing accuracy
+  const allBrief = buildParentTodayBriefing({
+    children,
+    selectedChildId: "all",
+    attendance,
+    homework,
+    homeworkSubmissions,
+    fees,
+    proofs,
+    announcements,
+    meetings,
+    radioSummary,
+    todayIso,
+  });
+  assert.equal(allBrief.perChildToday.length, 2);
+  assert.equal(allBrief.perChildToday[0].todayAttendanceStatus, "present");
+  assert.equal(allBrief.perChildToday[0].dueTodayHomeworkCount, 1);
+  assert.equal(allBrief.perChildToday[0].outstandingFee, 0);
+  assert.equal(allBrief.perChildToday[1].todayAttendanceStatus, "late");
+  assert.equal(allBrief.perChildToday[1].overdueHomeworkCount, 1);
+  assert.equal(allBrief.perChildToday[1].outstandingFee, 40000);
+  assert.equal(allBrief.perChildToday[1].rejectedProofCount, 1);
+  assert.equal(allBrief.perChildToday[1].pendingProofCount, 1);
+  assert.equal(allBrief.counts.unreadAnnouncements, 1);
+  assert.equal(allBrief.counts.unreadBroadcasts, 2);
+  assert.equal(allBrief.counts.liveMeetings, 1);
+  assert.equal(allBrief.counts.totalOutstanding, 40000);
+  assert.equal(allBrief.counts.totalUpdatesCount, 4); // 1 notice + 2 unread broadcasts + 1 live meeting
+  assert.equal(allBrief.firstUnpaidFee?.id, "fee-2");
+  assert.equal(allBrief.firstUnpaidFee?.balance, 40000);
+
+  // 2. Strict single-child scoping (no cross-child leakage for fees, proofs, or homework)
+  const child1Brief = buildParentTodayBriefing({
+    children,
+    selectedChildId: "stu-1",
+    attendance,
+    homework,
+    homeworkSubmissions,
+    fees,
+    proofs,
+    announcements,
+    meetings,
+    radioSummary,
+    todayIso,
+  });
+  assert.equal(child1Brief.perChildToday.length, 1);
+  assert.equal(child1Brief.counts.totalOutstanding, 0);
+  assert.equal(child1Brief.counts.rejectedProofs, 0);
+  assert.equal(child1Brief.counts.overdueHomework, 0);
+  assert.equal(child1Brief.firstUnpaidFee, null);
+
+  // 3. Actionable alerts surface unread/live broadcasts & rejected transfer proofs while staying backwards compatible
+  const alerts = buildParentActionableAlerts({
+    children,
+    selectedChildId: "all",
+    fees,
+    proofs,
+    attendance,
+    homework,
+    homeworkSubmissions,
+    announcements,
+    meetings,
+    radioSummary: { isLive: true, unreadCount: 1, latestBroadcast: { speakerName: "Principal Ade", isEmergency: true } },
+    todayIso,
+  });
+  assert.equal(alerts[0].id, "school_broadcast");
+  assert.equal(alerts[0].severity, "urgent");
+  assert.equal(alerts[0].tab, "radio");
+  assert.ok(alerts.some((a) => a.id === "rejected_transfer_proof" && a.tab === "fees" && a.severity === "urgent"));
+
+  // Backwards compatibility when optional radioSummary and proofs are omitted
+  const legacyAlerts = buildParentActionableAlerts({
+    children,
+    selectedChildId: "stu-1",
+    fees,
+    attendance,
+    homework,
+    homeworkSubmissions,
+    announcements,
+    meetings,
+    todayIso,
+  });
+  assert.equal(legacyAlerts.some((a) => a.id === "school_broadcast"), false);
+  assert.equal(legacyAlerts.some((a) => a.id === "rejected_transfer_proof"), false);
+
+  // 4. Parent Portal HTML, JS, Radio Receiver & CSS Contracts (plus PDF receipt currency bug fix)
+  const parentHtml = fs.readFileSync(path.resolve("parent.html"), "utf8");
+  assert.match(parentHtml, /id="parentMobileFeesBadge"/);
+  assert.match(parentHtml, /id="parentMobileMenuBadge"/);
+
+  const parentJs = fs.readFileSync(path.resolve("src/parent.js"), "utf8");
+  assert.match(parentJs, /id="parentQuickActionsBar"/);
+  assert.match(parentJs, /id="parentTodayBriefing"/);
+  assert.match(parentJs, /data-jump-pay-fee=/);
+  assert.match(parentJs, /id="copyParentBankAcctBtn"/);
+  assert.match(parentJs, /data-proof-amount-preset=/);
+  assert.match(parentJs, /sf_parent_last_payer/);
+  assert.match(parentJs, /currencyCode:parentSchoolCurrency\?\.code\|\|'NGN'/);
+  assert.doesNotMatch(parentJs, /currencyCode:schoolCurrency\|\|'NGN'/, "Undefined schoolCurrency ReferenceError must stay fixed");
+
+  const radioUiJs = fs.readFileSync(path.resolve("src/radio-ui.js"), "utf8");
+  assert.match(radioUiJs, /id="sfParentRadioPlayUnreadBtn"/);
+  assert.match(radioUiJs, /id="sfParentRadioSpeedBtn"/);
+  assert.match(radioUiJs, /sf_parent_radio_speed/);
+  assert.match(radioUiJs, /onSummaryChange/);
+  // Confirm parent receiver remains strictly receive-only (no transmit button inside mountParentRadioReceiver)
+  const parentReceiverSection = radioUiJs.slice(radioUiJs.indexOf("export function mountParentRadioReceiver"));
+  assert.doesNotMatch(parentReceiverSection, /sfRadioPttBtn|startTransmission|createChannel/i);
+
+  const cssSrc = fs.readFileSync(path.resolve("src/schoolflow.css"), "utf8");
+  assert.match(cssSrc, /\.sf-parent-quick-bar/);
+  assert.match(cssSrc, /\.sf-parent-briefing-card/);
+  assert.match(cssSrc, /\.sf-mobile-nav-badge/);
+  assert.match(cssSrc, /:root\.dark \.sf-parent-quick-btn/);
+
+  // 5. Zero new SQL migrations check (must remain exactly 60 local migrations)
+  const migrationFiles = fs
+    .readdirSync(path.resolve("supabase/migrations"))
+    .filter((f) => f.endsWith(".sql"));
+  assert.equal(migrationFiles.length, 60, "Zero new SQL migrations may be added in Parent Portal upgrade");
+});
+
+test("90. SchoolFlow Radio: Online listeners hear live audio across channels, on newly created channels, and under WebRTC NAT/firewall failures", async () => {
+  __resetFallbackRadioForTests();
+
+  const SCHOOL_ID = "00000000-0000-4000-8000-000000000901";
+  const USER_A = { id: "00000000-0000-4000-8000-000000000911", schoolId: SCHOOL_ID, role: "teacher", name: "Mr. Samuel Okoro", fullName: "Mr. Samuel Okoro" };
+  const USER_B = { id: "00000000-0000-4000-8000-000000000912", schoolId: SCHOOL_ID, role: "teacher", name: "Mrs. Grace Bello", fullName: "Mrs. Grace Bello" };
+  const ALL_STAFF = [USER_A, USER_B];
+
+  // Shared in-memory Realtime pub/sub bus (private channels intentionally fail once to verify realtimeUsePrivate fallback persistence!)
+  const topicSubscribers = new Map();
+  let privateRejectOnce = true;
+  function createMockRealtimeDb(myUserId) {
+    return {
+      realtime: { setAuth() {} },
+      channel(topic, opts = {}) {
+        const isPriv = Boolean(opts?.config?.private);
+        const entry = { topic, userId: myUserId, handlers: [], pgHandlers: [], presence: {} };
+        const api = {
+          on(type, filter, cb) {
+            if (type === "postgres_changes") entry.pgHandlers.push({ filter, cb });
+            else entry.handlers.push({ type, filter, cb });
+            return api;
+          },
+          subscribe(cb) {
+            if (isPriv && privateRejectOnce) {
+              privateRejectOnce = false;
+              setTimeout(() => cb?.("CHANNEL_ERROR"), 2);
+              return api;
+            }
+            if (!topicSubscribers.has(topic)) topicSubscribers.set(topic, new Set());
+            topicSubscribers.get(topic).add(entry);
+            setTimeout(() => cb?.("SUBSCRIBED"), 2);
+            return api;
+          },
+          async send({ type, event, payload }) {
+            const subs = topicSubscribers.get(topic);
+            if (!subs) return;
+            for (const sub of [...subs]) {
+              if (sub.userId === myUserId) continue;
+              for (const h of sub.handlers) {
+                if (h.type === type && h.filter?.event === event) {
+                  h.cb({ payload });
+                }
+              }
+            }
+          },
+          async track(p) {
+            entry.presence = p;
+          },
+          presenceState() {
+            const out = {};
+            const subs = topicSubscribers.get(topic) || new Set();
+            for (const s of subs) {
+              if (s.presence?.userId) out[s.presence.userId] = [s.presence];
+            }
+            return out;
+          },
+        };
+        entry.api = api;
+        return api;
+      },
+      removeChannel(chApi) {
+        for (const subs of topicSubscribers.values()) {
+          for (const s of [...subs]) {
+            if (s.api === chApi) subs.delete(s);
+          }
+        }
+      },
+    };
+  }
+
+  function makeServerApiFetch(u) {
+    return async (url, { method = "GET", body } = {}) => {
+      const mockSupaFetch = async (supaUrl) => {
+        const s = String(supaUrl);
+        if (s.includes("/auth/v1/user")) {
+          return jsonResponse({ id: u.id, email: `${u.id}@school.test`, user_metadata: { full_name: u.fullName } });
+        }
+        if (s.includes("/rest/v1/profiles?")) {
+          if (s.includes(`id=eq.${u.id}`)) {
+            return jsonResponse([{ id: u.id, school_id: u.schoolId, role: u.role, full_name: u.fullName }]);
+          }
+          return jsonResponse(ALL_STAFF.map((x) => ({ id: x.id, school_id: x.schoolId, role: x.role, full_name: x.fullName })));
+        }
+        if (s.includes("/rest/v1/school_memberships?")) {
+          return jsonResponse([{ school_id: u.schoolId, role_key: u.role, status: "active" }]);
+        }
+        if (s.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+          return jsonResponse([{ school_id: u.schoolId, school_role: u.role }]);
+        }
+        return jsonResponse({ code: "PGRST205", message: "Could not find the table in schema cache" }, 404);
+      };
+
+      const parsedBody = typeof body === "string" ? JSON.parse(body) : body;
+      const out = await withMockFetch(mockSupaFetch, async () => {
+        const res = makeRes();
+        await handleRadioRequest(
+          makeReq({
+            method,
+            url,
+            token: "valid-bearer-token-9090909090",
+            headers: { "x-schoolflow-school-id": u.schoolId },
+            body: parsedBody,
+          }),
+          res
+        );
+        return res.out;
+      });
+      return new Response(JSON.stringify(out.json || {}), {
+        status: out.statusCode || 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+  }
+
+  let remoteTracksReceivedByB = 0;
+  let simulateNatFailure = false;
+  class MockRTCPeerConnection {
+    constructor() {
+      this.signalingState = "stable";
+      this.connectionState = "new";
+      this.iceConnectionState = "new";
+      this.localDescription = null;
+      this.remoteDescription = null;
+      this.onicecandidate = null;
+      this.ontrack = null;
+      this.onconnectionstatechange = null;
+      this.oniceconnectionstatechange = null;
+    }
+    addTrack() {}
+    async createOffer() {
+      return { type: "offer", sdp: "v=0-offer-90" };
+    }
+    async createAnswer() {
+      return { type: "answer", sdp: "v=0-answer-90" };
+    }
+    async setLocalDescription(desc) {
+      this.localDescription = desc;
+      this.signalingState = desc.type === "offer" ? "have-local-offer" : "stable";
+      setTimeout(() => {
+        this.onicecandidate?.({ candidate: { candidate: "candidate:90 1 udp 123 192.0.2.1 54321 typ host", sdpMid: "0", sdpMLineIndex: 0 } });
+      }, 3);
+    }
+    async setRemoteDescription(desc) {
+      this.remoteDescription = desc;
+      if (simulateNatFailure) {
+        // Simulate strict firewall/NAT: ICE never reaches connected
+        this.connectionState = "checking";
+        this.iceConnectionState = "checking";
+        return;
+      }
+      this.connectionState = "connected";
+      this.iceConnectionState = "connected";
+      this.onconnectionstatechange?.();
+      this.oniceconnectionstatechange?.();
+      if (desc.type === "offer") {
+        const remoteStream = { id: "remote-stream-90", getTracks: () => [{ kind: "audio", readyState: "live" }] };
+        remoteTracksReceivedByB += 1;
+        this.ontrack?.({ streams: [remoteStream], track: remoteStream.getTracks()[0] });
+      }
+    }
+    async addIceCandidate() {}
+    close() {
+      this.connectionState = "closed";
+    }
+  }
+
+  class MockMediaRecorder {
+    constructor(_stream, opts) {
+      this.mimeType = opts?.mimeType || "audio/webm";
+      this.state = "inactive";
+      this.ondataavailable = null;
+      this.onstop = null;
+    }
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      const fakeBlob = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x90])], { type: this.mimeType });
+      this.ondataavailable?.({ data: fakeBlob });
+      this.onstop?.();
+    }
+  }
+
+  const createdTracksA = [];
+  const makeMockMicStream = () => {
+    const track = {
+      kind: "audio",
+      readyState: "live",
+      stopped: false,
+      stop() {
+        this.stopped = true;
+        this.readyState = "ended";
+      },
+    };
+    createdTracksA.push(track);
+    return {
+      getTracks: () => [track],
+      getAudioTracks: () => [track],
+    };
+  };
+
+  const incomingAlertsB = [];
+  const voiceEventsB = [];
+
+  const engineA = createRadioEngine({
+    db: createMockRealtimeDb(USER_A.id),
+    getSchoolId: () => SCHOOL_ID,
+    getUserId: () => USER_A.id,
+    getAccessToken: async () => "jwt-90-a",
+    apiFetch: makeServerApiFetch(USER_A),
+    rtcpcFactory: () => new MockRTCPeerConnection(),
+    getUserMediaFn: async () => makeMockMicStream(),
+    mediaRecorderFactory: (s, o) => new MockMediaRecorder(s, o),
+  });
+
+  const engineB = createRadioEngine({
+    db: createMockRealtimeDb(USER_B.id),
+    getSchoolId: () => SCHOOL_ID,
+    getUserId: () => USER_B.id,
+    getAccessToken: async () => "jwt-90-b",
+    apiFetch: makeServerApiFetch(USER_B),
+    rtcpcFactory: () => new MockRTCPeerConnection(),
+    getUserMediaFn: async () => makeMockMicStream(),
+    mediaRecorderFactory: (s, o) => new MockMediaRecorder(s, o),
+    onIncomingBroadcast: (payload) => incomingAlertsB.push(payload),
+    onVoiceMessageReceived: (payload) => voiceEventsB.push(payload),
+  });
+
+  try {
+    await engineA.start();
+    await engineB.start();
+    await new Promise((r) => setTimeout(r, 35));
+
+    // Scenario 1: Speaker A creates a BRAND-NEW Private 1:1 channel with Listener B.
+    // Listener B NEVER clicks that channel (stays on School-Wide Broadcast) and NEVER manually refreshes bootstrap!
+    const privResp = await engineA.openPrivateChannel(USER_B.id);
+    const privId = privResp.channelId;
+    assert.ok(privId);
+    assert.notEqual(engineB.getSnapshot().activeChannelId, privId, "Listener B must stay on a different channel");
+    assert.equal(
+      engineB.getSnapshot().channels.some((c) => c.id === privId),
+      false,
+      "Listener B does not have the brand-new private channel cached yet"
+    );
+
+    // Presence shows both staff online in the school
+    engineA.__testSetOnlineUsers([USER_A.id, USER_B.id]);
+    engineB.__testSetOnlineUsers([USER_A.id, USER_B.id]);
+
+    const txLive = await engineA.startTransmission(privId);
+    assert.equal(txLive.ok, true);
+    assert.equal(txLive.transportMode, "webrtc");
+
+    // Wait briefly for schoolChannel WebRTC offer -> auto-bootstrap -> answer -> ontrack
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(
+      remoteTracksReceivedByB,
+      1,
+      "Listener B on another channel MUST receive Speaker A's live WebRTC audio track exactly once (deduplicated)"
+    );
+    assert.equal(engineB.getSnapshot().receivingFrom?.userId, USER_A.id);
+    assert.ok(
+      incomingAlertsB.some((a) => a.channelId === privId && a.speakerName === USER_A.name),
+      "Listener B must be notified of the live speaker on the private channel"
+    );
+
+    // Release PTT -> mic stops, Listener B clears receivingFrom via schoolChannel floor-end, and ZERO clip is stored!
+    await engineA.stopTransmission();
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(engineB.getSnapshot().receivingFrom, null, "schoolChannel floor-end must clear receivingFrom for off-channel listeners");
+    assert.equal(createdTracksA.every((t) => t.stopped), true, "All mic tracks must stop immediately on release");
+    const msgsAfterHealthyWebrtc = await engineA.loadMessages(privId);
+    assert.equal(msgsAfterHealthyWebrtc.length, 0, "Healthy connected WebRTC PTT must NEVER upload a recording");
+
+    // Scenario 2: NAT/Firewall blocks WebRTC ICE on a short 400ms PTT burst -> automatic standby burst relay delivers audio!
+    simulateNatFailure = true;
+    const txNat = await engineA.startTransmission(privId);
+    assert.equal(txNat.ok, true);
+    assert.equal(txNat.transportMode, "webrtc");
+    await new Promise((r) => setTimeout(r, 400));
+    await engineA.stopTransmission();
+    await new Promise((r) => setTimeout(r, 60));
+
+    const msgsAfterNatFailure = await engineA.loadMessages(privId);
+    assert.equal(msgsAfterNatFailure.length, 1, "Unconnected WebRTC PTT burst must automatically relay via standby PTT burst");
+    assert.equal(msgsAfterNatFailure[0].message_kind, "ptt_burst");
+    assert.equal(
+      engineA.getSnapshot().webrtcFallbackActive,
+      true,
+      "Channel must remember ICE failure so subsequent bursts relay immediately"
+    );
+    assert.ok(
+      voiceEventsB.some((v) => v.messageId === msgsAfterNatFailure[0].id && v.messageKind === "ptt_burst"),
+      "Online Listener B must immediately receive the relayed burst clip"
+    );
+
+    // Scenario 3: Auto-play deduplication + skipLocalPlay prevents double-audio playback
+    const relayedMsgId = msgsAfterNatFailure[0].id;
+    const origAudio = globalThis.Audio;
+    let audioConstructCount = 0;
+    globalThis.Audio = class MockAudio {
+      constructor(url) {
+        audioConstructCount += 1;
+        this.src = url;
+        this.muted = false;
+        this.volume = 1;
+      }
+      play() {
+        return Promise.resolve();
+      }
+    };
+    try {
+      const dupRes = await engineB.playSignedVoiceMessage(relayedMsgId, { auto: true });
+      assert.equal(dupRes.duplicate, true, "Already auto-played burst clip must not double-play on duplicate event");
+      const beforeSkip = audioConstructCount;
+      const manualRes = await engineB.playSignedVoiceMessage(relayedMsgId, { auto: false, skipLocalPlay: true });
+      assert.ok(manualRes.playbackUrl, "skipLocalPlay must still return signed playbackUrl for UI audio controller");
+      assert.equal(audioConstructCount, beforeSkip, "skipLocalPlay: true must NOT spawn a duplicate engine Audio instance");
+    } finally {
+      globalThis.Audio = origAudio;
+    }
+
+    // Scenario 4: UI & Engine contracts + Zero new SQL migrations
+    const radioUiSrc = fs.readFileSync(path.resolve("src/radio-ui.js"), "utf8");
+    assert.match(radioUiSrc, /skipLocalPlay:\s*true/, "radio-ui.js must pass skipLocalPlay: true to avoid double playback");
+    assert.match(radioUiSrc, /data-radio-alert-unlock="1"/, "Staff global alert bar must expose 1-tap Enable Audio unlock button");
+    assert.match(radioUiSrc, /data-parent-radio-unlock="1"/, "Parent global alert bar must expose 1-tap Enable Audio unlock button");
+
+    const radioEngineSrc = fs.readFileSync(path.resolve("src/radio-engine.js"), "utf8");
+    assert.match(radioEngineSrc, /function sendWebrtcSignal/, "radio-engine.js must route WebRTC signaling over school + channel topics");
+    assert.match(radioEngineSrc, /function ensureChannelKnown/, "radio-engine.js must auto-bootstrap newly created channels on incoming signals");
+    assert.match(radioEngineSrc, /primeAudioOnUserGesture/, "radio-engine.js must prime & unlock audio on user gesture");
+
+    const migrationFiles = fs
+      .readdirSync(path.resolve("supabase/migrations"))
+      .filter((f) => f.endsWith(".sql"));
+    assert.equal(migrationFiles.length, 60, "Zero new SQL migrations may be added for Radio live audio fix");
+  } finally {
+    engineA.stop();
+    engineB.stop();
+  }
+});
+
 
 
 

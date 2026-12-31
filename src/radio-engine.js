@@ -188,6 +188,7 @@ export function createRadioEngine({
   let messagesByChannel = new Map();
 
   let connectionState = "disconnected"; // disconnected | connecting | connected | reconnecting | offline
+  let realtimeUsePrivate = true;
   let iceServers = RADIO_DEFAULT_STUN_SERVERS.map((s) => ({ ...s }));
   let turnEnabled = false;
   // Per-channel expiring ICE fallback timestamps (channelId -> expiresAtMs) so one flaky peer
@@ -213,6 +214,14 @@ export function createRadioEngine({
   let pttBurstRecorder = null;
   let pttBurstChunks = [];
   let pttBurstMime = "audio/webm";
+  // Ephemeral in-memory standby capture during WebRTC PTT: discarded immediately as soon as any peer
+  // connects (preserving zero-recording for live WebRTC), and only relayed if ZERO peers connected
+  // (e.g., strict NAT/firewall or short burst released before ICE finished).
+  let anySenderPeerConnected = false;
+  let webrtcStartedWithOnlineListeners = false;
+  let webrtcStandbyRecorder = null;
+  let webrtcStandbyChunks = [];
+  let webrtcStandbyMime = "audio/webm";
   let leaseRenewTimer = null;
   let leaseMaxTimer = null;
   let iceFallbackTimer = null;
@@ -220,6 +229,13 @@ export function createRadioEngine({
   // Incoming live reception state
   let receivingFrom = null; // { channelId, userId, name, transmissionId, isEmergency, mode }
   let pendingAutoplayStream = null;
+  let pendingAutoplayMeta = null;
+  let sharedAudioCtx = null;
+
+  // Deduplication caches (bounded) so dual-topic signaling & postgres_changes never duplicate peers/audio
+  const handledOfferTxIds = new Set();
+  const autoPlayedMessageIds = new Set();
+  const notifiedIncomingTxIds = new Set();
 
   // Explicit Recorded Voice Message state (strictly opt-in, separate from live PTT)
   let recordingVoiceNote = false;
@@ -234,7 +250,7 @@ export function createRadioEngine({
   let pendingFailedVoiceNote = null; // { channelId, blob, mimeType, durationMs, messageKind, isEmergency, broadcastAudience }
 
   // WebRTC PeerConnections keyed by `${channelId}:${remoteUserId}`
-  const peers = new Map(); // key -> { pc, channelId, remoteUserId, role: 'sender'|'receiver', stream, audioEl, pendingCandidates, connected }
+  const peers = new Map(); // key -> { pc, channelId, remoteUserId, role: 'sender'|'receiver', stream, audioEl, pendingCandidates, seenCandidates, connected }
 
   // Supabase Realtime & Auth subscriptions
   let schoolChannel = null;
@@ -246,6 +262,7 @@ export function createRadioEngine({
   let reconnectTimer = null;
   let pollFallbackTimer = null;
   let bootstrapRefreshTimer = null;
+  let inflightBootstrapRefresh = null;
   let inflightTokenRefresh = null;
 
   function isParentReceiveOnly() {
@@ -483,8 +500,50 @@ export function createRadioEngine({
     }
   }
 
+  function rememberBounded(set, key, maxSize = 120) {
+    if (!key) return;
+    set.add(key);
+    if (set.size > maxSize) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+  }
+
   function getChannelById(channelId) {
     return channels.find((c) => c.id === channelId) || null;
+  }
+
+  async function ensureChannelKnown(channelId) {
+    if (!channelId) return null;
+    const existing = getChannelById(channelId);
+    if (existing) return existing;
+    if (!running) return null;
+    try {
+      if (!inflightBootstrapRefresh) {
+        inflightBootstrapRefresh = refreshBootstrap().finally(() => {
+          inflightBootstrapRefresh = null;
+        });
+      }
+      await inflightBootstrapRefresh;
+    } catch {
+      return null;
+    }
+    return getChannelById(channelId);
+  }
+
+  function discardWebrtcStandbyRecorder() {
+    const rec = webrtcStandbyRecorder;
+    webrtcStandbyRecorder = null;
+    webrtcStandbyChunks = [];
+    if (rec) {
+      try {
+        rec.ondataavailable = null;
+        rec.onstop = null;
+        if (rec.state !== "inactive") {
+          rec.stop();
+        }
+      } catch {}
+    }
   }
 
   function getOnlineListenersForChannel(channelId) {
@@ -495,7 +554,11 @@ export function createRadioEngine({
       if (!uid || uid === userId || !p.online) continue;
       if (ch.channel_type === "broadcast") {
         results.push(uid);
+      } else if (ch.channel_type === "private" && ch.peer_user_id && ch.peer_user_id === uid) {
+        results.push(uid);
       } else if (Array.isArray(ch.members) && ch.members.some((m) => m.user_id === uid)) {
+        results.push(uid);
+      } else if (ch.channel_category === "teachers" && p.role === "teacher") {
         results.push(uid);
       }
     }
@@ -536,6 +599,22 @@ export function createRadioEngine({
     ).catch(() => {});
   }
 
+  // Send targeted WebRTC signaling over BOTH the active channel topic AND the already-subscribed
+  // school presence topic so online listeners hear live audio even when viewing another tab/channel.
+  function sendWebrtcSignal(event, payload) {
+    if (!running || !payload?.channelId || isParentReceiveOnly()) return;
+    const ch = getChannelById(payload.channelId);
+    if (ch?.channel_category === "teacher_admins" || ch?.channel_category === "parents_broadcast") {
+      return;
+    }
+    if (activeSignalChannel && activeSignalChannelId === payload.channelId) {
+      sendChannelSignal(event, payload);
+    }
+    if (schoolChannel) {
+      sendSchoolSignal(event, payload);
+    }
+  }
+
   function sendParentBroadcastSignal(event, payload) {
     if (!parentBroadcastChannel || !running || isParentReceiveOnly() || !me?.permissions?.canBroadcastParents) return;
     Promise.resolve(
@@ -554,38 +633,77 @@ export function createRadioEngine({
     ).catch(() => {});
   }
 
-  function attachRemoteAudioStream(entry, stream) {
+  function primeAudioOnUserGesture() {
+    try {
+      if (typeof window !== "undefined") {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+            sharedAudioCtx = new AudioCtx();
+          }
+          if (sharedAudioCtx.state === "suspended") {
+            sharedAudioCtx.resume?.().catch?.(() => {});
+          }
+        }
+      }
+    } catch {
+      // Ignore AudioContext restriction errors
+    }
+    if (pendingAutoplayStream) {
+      unlockPendingAudioPlayback().catch(() => {});
+    }
+  }
+
+  function attachRemoteAudioStream(entry, stream, meta = {}) {
     entry.stream = stream;
     if (typeof document === "undefined") return;
     if (!entry.audioEl) {
       const audioEl = document.createElement("audio");
       audioEl.autoplay = true;
       audioEl.playsInline = true;
+      audioEl.muted = false;
+      audioEl.volume = 1;
       audioEl.className = "sr-only";
       audioEl.dataset.radioPeer = entry.remoteUserId;
       document.body.appendChild(audioEl);
       entry.audioEl = audioEl;
     }
+    entry.audioEl.muted = false;
+    entry.audioEl.volume = 1;
     entry.audioEl.srcObject = stream;
     const playPromise = entry.audioEl.play?.();
     if (playPromise && typeof playPromise.catch === "function") {
       playPromise.catch(() => {
         pendingAutoplayStream = entry.audioEl;
+        pendingAutoplayMeta = {
+          channelId: entry.channelId,
+          fromUserId: entry.remoteUserId,
+          fromName: meta.fromName || "Staff Member",
+          channelName: meta.channelName || "SchoolFlow Radio",
+          isEmergency: Boolean(meta.isEmergency),
+        };
+        emitState();
         if (typeof onAutoplayBlocked === "function") {
-          onAutoplayBlocked({
-            channelId: entry.channelId,
-            fromUserId: entry.remoteUserId,
-          });
+          onAutoplayBlocked(pendingAutoplayMeta);
         }
       });
     }
   }
 
   async function unlockPendingAudioPlayback() {
+    try {
+      if (sharedAudioCtx && sharedAudioCtx.state === "suspended") {
+        await sharedAudioCtx.resume?.();
+      }
+    } catch {}
     if (!pendingAutoplayStream) return true;
     try {
+      pendingAutoplayStream.muted = false;
+      pendingAutoplayStream.volume = 1;
       await pendingAutoplayStream.play();
       pendingAutoplayStream = null;
+      pendingAutoplayMeta = null;
+      emitState();
       return true;
     } catch {
       return false;
@@ -606,6 +724,7 @@ export function createRadioEngine({
       stream: null,
       audioEl: null,
       pendingCandidates: [],
+      seenCandidates: new Set(),
       connected: false,
     };
     peers.set(key, entry);
@@ -617,7 +736,7 @@ export function createRadioEngine({
     pc.onicecandidate = (evt) => {
       if (evt.candidate) {
         const candJson = typeof evt.candidate.toJSON === "function" ? evt.candidate.toJSON() : evt.candidate;
-        sendChannelSignal("radio:webrtc-ice", {
+        sendWebrtcSignal("radio:webrtc-ice", {
           channelId,
           toUserId: remoteUserId,
           transmissionId,
@@ -630,6 +749,9 @@ export function createRadioEngine({
       const st = pc.connectionState || pc.iceConnectionState;
       if (st === "connected" || st === "completed") {
         entry.connected = true;
+        anySenderPeerConnected = true;
+        // Live WebRTC is connected — discard ephemeral standby buffer immediately (zero recording!)
+        discardWebrtcStandbyRecorder();
         clearChannelWebrtcFallback(channelId);
         if (iceFallbackTimer) {
           clearTimeout(iceFallbackTimer);
@@ -651,7 +773,7 @@ export function createRadioEngine({
 
     const offer = await pc.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
     await pc.setLocalDescription(offer);
-    sendChannelSignal("radio:webrtc-offer", {
+    sendWebrtcSignal("radio:webrtc-offer", {
       channelId,
       toUserId: remoteUserId,
       transmissionId,
@@ -663,11 +785,21 @@ export function createRadioEngine({
   // Listener receives an authorized WebRTC audio offer from the active floor holder
   async function handleIncomingOffer(payload) {
     if (!running || !payload || payload.toUserId !== userId) return;
+    if (payload.schoolId && schoolId && payload.schoolId !== schoolId) return;
     const { channelId, fromUserId, fromName, transmissionId, isEmergency, sdp } = payload;
     if (!channelId || !fromUserId || !sdp) return;
 
-    const ch = getChannelById(channelId);
-    if (!ch) return;
+    const offerDedupKey = transmissionId ? `${channelId}:${fromUserId}:${transmissionId}` : "";
+    if (offerDedupKey && handledOfferTxIds.has(offerDedupKey)) return;
+    if (offerDedupKey) rememberBounded(handledOfferTxIds, offerDedupKey);
+
+    const ch = await ensureChannelKnown(channelId);
+    if (!ch) {
+      if (offerDedupKey) handledOfferTxIds.delete(offerDedupKey);
+      return;
+    }
+    if (ch.channel_category === "teacher_admins" && me?.role === "teacher") return;
+    if (ch.channel_category === "parents_broadcast" && isParentReceiveOnly()) return;
 
     // Respect availability & mute unless this is an authorized emergency broadcast
     const delivery = shouldDeliverRadioAudioAlert({
@@ -690,6 +822,7 @@ export function createRadioEngine({
       stream: null,
       audioEl: null,
       pendingCandidates: [],
+      seenCandidates: new Set(),
       connected: false,
     };
     peers.set(key, entry);
@@ -697,7 +830,7 @@ export function createRadioEngine({
     pc.onicecandidate = (evt) => {
       if (evt.candidate) {
         const candJson = typeof evt.candidate.toJSON === "function" ? evt.candidate.toJSON() : evt.candidate;
-        sendChannelSignal("radio:webrtc-ice", {
+        sendWebrtcSignal("radio:webrtc-ice", {
           channelId,
           toUserId: fromUserId,
           transmissionId,
@@ -709,17 +842,38 @@ export function createRadioEngine({
     pc.ontrack = (evt) => {
       const remoteStream = (evt.streams && evt.streams[0]) || (typeof MediaStream !== "undefined" ? new MediaStream([evt.track]) : null);
       if (remoteStream) {
-        attachRemoteAudioStream(entry, remoteStream);
+        attachRemoteAudioStream(entry, remoteStream, {
+          fromName: fromName || "Staff Member",
+          channelName: ch.display_name || ch.name || "SchoolFlow Radio",
+          isEmergency: Boolean(isEmergency),
+        });
       }
       entry.connected = true;
       receivingFrom = {
         channelId,
+        channelName: ch.display_name || ch.name || "SchoolFlow Radio",
         userId: fromUserId,
         name: fromName || "Staff Member",
         transmissionId,
         isEmergency: Boolean(isEmergency),
         mode: "webrtc",
       };
+      if (
+        typeof onIncomingBroadcast === "function" &&
+        (!transmissionId || !notifiedIncomingTxIds.has(transmissionId))
+      ) {
+        if (transmissionId) rememberBounded(notifiedIncomingTxIds, transmissionId);
+        onIncomingBroadcast({
+          channelId,
+          channelType: ch.channel_type,
+          channelCategory: ch.channel_category || "",
+          channelName: ch.display_name || ch.name || "SchoolFlow Radio",
+          speakerName: fromName || "Staff Member",
+          isEmergency: Boolean(isEmergency),
+          overrideDnd: Boolean(delivery.overrideDnd),
+          transmissionId,
+        });
+      }
       if (isEmergency) playRadioTone("emergency");
       else playRadioTone("start");
       emitState();
@@ -745,7 +899,7 @@ export function createRadioEngine({
     }
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    sendChannelSignal("radio:webrtc-answer", {
+    sendWebrtcSignal("radio:webrtc-answer", {
       channelId,
       toUserId: fromUserId,
       transmissionId,
@@ -755,6 +909,7 @@ export function createRadioEngine({
 
   async function handleIncomingAnswer(payload) {
     if (!running || !payload || payload.toUserId !== userId) return;
+    if (payload.schoolId && schoolId && payload.schoolId !== schoolId) return;
     const key = `${payload.channelId}:${payload.fromUserId}`;
     const entry = peers.get(key);
     if (!entry || entry.role !== "sender" || !payload.sdp) return;
@@ -778,9 +933,20 @@ export function createRadioEngine({
 
   async function handleIncomingIce(payload) {
     if (!running || !payload || payload.toUserId !== userId || !payload.candidate) return;
+    if (payload.schoolId && schoolId && payload.schoolId !== schoolId) return;
     const key = `${payload.channelId}:${payload.fromUserId}`;
     const entry = peers.get(key);
     if (!entry) return;
+    const candKey =
+      typeof payload.candidate === "string"
+        ? payload.candidate
+        : JSON.stringify({
+            c: payload.candidate.candidate || "",
+            m: payload.candidate.sdpMid || "",
+            i: payload.candidate.sdpMLineIndex ?? "",
+          });
+    if (entry.seenCandidates && entry.seenCandidates.has(candKey)) return;
+    entry.seenCandidates?.add(candKey);
     try {
       if (entry.pc.remoteDescription && entry.pc.remoteDescription.type) {
         await entry.pc.addIceCandidate(
@@ -1016,7 +1182,16 @@ export function createRadioEngine({
     return saved;
   }
 
-  async function playSignedVoiceMessage(messageId, { auto = false, isEmergency = false } = {}) {
+  async function playSignedVoiceMessage(
+    messageId,
+    { auto = false, isEmergency = false, skipLocalPlay = false, meta = null } = {}
+  ) {
+    if (auto && messageId && autoPlayedMessageIds.has(messageId)) {
+      return { skipped: true, duplicate: true };
+    }
+    if (auto && messageId) {
+      rememberBounded(autoPlayedMessageIds, messageId);
+    }
     try {
       const resp = await requestApi("/api/radio", {
         method: "POST",
@@ -1025,15 +1200,26 @@ export function createRadioEngine({
       if (!resp?.playbackUrl) {
         throw new Error("Audio link unavailable.");
       }
-      if (typeof Audio !== "undefined") {
+      if (!skipLocalPlay && typeof Audio !== "undefined") {
         const audio = new Audio(resp.playbackUrl);
+        audio.muted = false;
+        audio.volume = 1;
         if (isEmergency) playRadioTone("emergency");
         const p = audio.play();
         if (p && typeof p.catch === "function") {
           await p.catch(() => {
             pendingAutoplayStream = audio;
+            pendingAutoplayMeta = {
+              messageId,
+              isEmergency: Boolean(isEmergency),
+              auto: Boolean(auto),
+              channelId: meta?.channelId || "",
+              channelName: meta?.channelName || "",
+              fromName: meta?.fromName || "",
+            };
+            emitState();
             if (typeof onAutoplayBlocked === "function") {
-              onAutoplayBlocked({ messageId, isEmergency, auto });
+              onAutoplayBlocked(pendingAutoplayMeta);
             }
           });
         }
@@ -1044,6 +1230,7 @@ export function createRadioEngine({
       }).catch(() => {});
       return resp;
     } catch (err) {
+      if (auto && messageId) autoPlayedMessageIds.delete(messageId);
       if (!auto) emitError(err?.message || "Could not play voice message.");
       throw err;
     }
@@ -1274,6 +1461,7 @@ export function createRadioEngine({
       if (
         ch.channel_type === "broadcast" ||
         ch.channel_type === "private" ||
+        ch.channel_type === "group" ||
         ch.channel_category === "teacher_all_staff" ||
         ch.channel_category === "teachers"
       ) {
@@ -1292,24 +1480,49 @@ export function createRadioEngine({
     }
 
     // Step 3: Start actual audio transport
+    anySenderPeerConnected = false;
+    webrtcStartedWithOnlineListeners = onlineListeners.length > 0;
+    discardWebrtcStandbyRecorder();
+
     if (chosenTransport === "webrtc") {
-      // Live ephemeral WebRTC audio stream (NEVER recorded by default)
+      // Live ephemeral WebRTC audio stream (NEVER recorded when WebRTC connects!).
+      // Keep a purely in-memory standby capture that is immediately discarded the moment ANY
+      // WebRTC peer connects, and ONLY relayed on release if ZERO peers connected (e.g., strict NAT
+      // or a short walkie-talkie burst released before ICE completed).
+      if (typeof mediaRecorderFactory === "function" || typeof MediaRecorder !== "undefined") {
+        webrtcStandbyChunks = [];
+        webrtcStandbyMime = pickSupportedRecorderMimeType();
+        try {
+          const standbyRec =
+            typeof mediaRecorderFactory === "function"
+              ? mediaRecorderFactory(stream, { mimeType: webrtcStandbyMime, audioBitsPerSecond: 24000 })
+              : new MediaRecorder(stream, { mimeType: webrtcStandbyMime, audioBitsPerSecond: 24000 });
+          webrtcStandbyRecorder = standbyRec;
+          standbyRec.ondataavailable = (e) => {
+            if (e?.data && e.data.size > 0) webrtcStandbyChunks.push(e.data);
+          };
+          standbyRec.start(250);
+        } catch {
+          discardWebrtcStandbyRecorder();
+        }
+      }
+
       for (const listenerId of onlineListeners) {
         sendOfferToListener(ch.id, listenerId, txId, stream).catch(() => {
-          // Individual listener handshake error handled by ICE watchdog
+          // Individual listener handshake error handled by ICE watchdog & standby burst relay
         });
       }
       if (onlineListeners.length > 0) {
         if (iceFallbackTimer) clearTimeout(iceFallbackTimer);
         iceFallbackTimer = setTimeout(() => {
           if (!transmitting || activeTransmissionId !== txId) return;
-          const anyConnected = [...peers.values()].some(
-            (p) => p.channelId === ch.id && p.role === "sender" && p.connected
-          );
+          const anyConnected =
+            anySenderPeerConnected ||
+            [...peers.values()].some((p) => p.channelId === ch.id && p.role === "sender" && p.connected);
           if (!anyConnected) {
             markChannelWebrtcFallback(ch.id);
             emitError(
-              "Direct audio could not connect through the network firewall. Next push-to-talk will automatically use Instant PTT Burst Relay ($0).",
+              "Direct audio could not connect through the network firewall. Delivering automatically via Instant PTT Burst Relay ($0).",
               { code: "ICE_TIMEOUT_FALLBACK", channelId: ch.id }
             );
             emitState();
@@ -1402,10 +1615,18 @@ export function createRadioEngine({
       iceFallbackTimer = null;
     }
 
-    // Finalize burst clip if we were in PTT Burst Relay mode
+    // Finalize burst clip if we were in PTT Burst Relay mode OR if WebRTC failed to connect to any peer
     let burstBlob = null;
+    let burstMimeUsed = pttBurstMime;
     const rec = pttBurstRecorder;
     pttBurstRecorder = null;
+    const hadAnyConnectedPeer =
+      anySenderPeerConnected ||
+      [...peers.values()].some((p) => p.channelId === cid && p.role === "sender" && p.connected);
+    const hadOnlineListeners = webrtcStartedWithOnlineListeners;
+    anySenderPeerConnected = false;
+    webrtcStartedWithOnlineListeners = false;
+
     if (rec && mode === "ptt_burst") {
       burstBlob = await new Promise((resolve) => {
         if (rec.state === "inactive") {
@@ -1428,8 +1649,39 @@ export function createRadioEngine({
           resolve(null);
         }
       });
+    } else if (mode === "webrtc" && !abort && !hadAnyConnectedPeer && webrtcStandbyRecorder && durationMs >= 350) {
+      const standbyRec = webrtcStandbyRecorder;
+      const standbyMime = webrtcStandbyMime;
+      webrtcStandbyRecorder = null;
+      burstMimeUsed = standbyMime;
+      burstBlob = await new Promise((resolve) => {
+        if (standbyRec.state === "inactive") {
+          resolve(
+            webrtcStandbyChunks.length
+              ? new Blob(webrtcStandbyChunks, { type: normalizeAudioMimeType(standbyMime) || "audio/webm" })
+              : null
+          );
+          return;
+        }
+        standbyRec.onstop = () => {
+          const b = webrtcStandbyChunks.length
+            ? new Blob(webrtcStandbyChunks, { type: normalizeAudioMimeType(standbyMime) || "audio/webm" })
+            : null;
+          resolve(b);
+        };
+        try {
+          standbyRec.stop();
+        } catch {
+          resolve(null);
+        }
+      });
+      if (hadOnlineListeners && burstBlob && burstBlob.size > 0) {
+        // Remember that WebRTC failed to connect on this channel so the next burst is instant
+        markChannelWebrtcFallback(cid);
+      }
     }
     pttBurstChunks = [];
+    discardWebrtcStandbyRecorder();
 
     // ALWAYS stop microphone hardware tracks immediately on release!
     releaseLocalMicImmediately();
@@ -1463,7 +1715,7 @@ export function createRadioEngine({
         await uploadRecordedAudioClip({
           channelId: cid,
           blob: burstBlob,
-          mimeType: pttBurstMime,
+          mimeType: burstMimeUsed,
           durationMs,
           messageKind: kind,
           isEmergency: wasEmergency,
@@ -1473,7 +1725,7 @@ export function createRadioEngine({
         pendingFailedVoiceNote = {
           channelId: cid,
           blob: burstBlob,
-          mimeType: pttBurstMime,
+          mimeType: burstMimeUsed,
           durationMs,
           messageKind: kind,
           isEmergency: wasEmergency,
@@ -1741,7 +1993,7 @@ export function createRadioEngine({
     activeSignalChannelId = "";
   }
 
-  function subscribeChannelSignaling(channelId, { usePrivate = true, force = false } = {}) {
+  function subscribeChannelSignaling(channelId, { usePrivate = realtimeUsePrivate, force = false } = {}) {
     if (!db || !running || !channelId) return;
     const chMeta = getChannelById(channelId);
     // Teachers transmitting to Administrators Only use PTT Burst Relay and must never subscribe to receive admin-only realtime signaling
@@ -1805,7 +2057,8 @@ export function createRadioEngine({
       if (!running) return;
       if ((status === "CHANNEL_ERROR" || status === "TIMED_OUT") && usePrivate) {
         // Fallback smoothly if Realtime Authorization private channels aren't enabled on the Supabase project yet
-        subscribeChannelSignaling(channelId, { usePrivate: false });
+        realtimeUsePrivate = false;
+        subscribeChannelSignaling(channelId, { usePrivate: false, force: true });
       }
     });
     activeSignalChannel = ch;
@@ -1823,7 +2076,7 @@ export function createRadioEngine({
   // Dedicated topic for Admin-to-Parent Broadcast (`radio-parents:<schoolId>:broadcast`).
   // - Admin subscribes so it can publish live start/end/clip-ready alerts to same-school parents.
   // - Parents subscribe receive-only (never joining staff presence or staff channel topics).
-  function connectParentBroadcastRealtime({ usePrivate = true } = {}) {
+  function connectParentBroadcastRealtime({ usePrivate = realtimeUsePrivate } = {}) {
     if (!db || !running || !schoolId) return;
     unsubscribeParentBroadcastChannel();
 
@@ -1908,6 +2161,11 @@ export function createRadioEngine({
             playSignedVoiceMessage(payload.messageId, {
               auto: true,
               isEmergency: Boolean(payload.isEmergency),
+              meta: {
+                channelId: cid,
+                channelName: payload.channelName || target?.display_name || "Parents Broadcast",
+                fromName: payload.senderName || payload.fromName || "School Administrator",
+              },
             }).catch(() => {});
           }
         })
@@ -1954,6 +2212,17 @@ export function createRadioEngine({
               ]);
               emitState();
             }
+            if (vm.id && (vm.message_kind === "broadcast_clip" || vm.message_kind === "ptt_burst")) {
+              playSignedVoiceMessage(vm.id, {
+                auto: true,
+                isEmergency: Boolean(vm.is_emergency),
+                meta: {
+                  channelId: vm.channel_id,
+                  channelName: target.display_name || "Parents Broadcast",
+                  fromName: vm.sender_name || "School Administrator",
+                },
+              }).catch(() => {});
+            }
           }
         );
     }
@@ -1968,6 +2237,7 @@ export function createRadioEngine({
         }
       } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         if (usePrivate) {
+          realtimeUsePrivate = false;
           connectParentBroadcastRealtime({ usePrivate: false });
           return;
         }
@@ -1994,7 +2264,7 @@ export function createRadioEngine({
     parentBroadcastChannel = ch;
   }
 
-  function connectSchoolRealtime({ usePrivate = true } = {}) {
+  function connectSchoolRealtime({ usePrivate = realtimeUsePrivate } = {}) {
     if (!db || !running || !schoolId) return;
     // Parents strictly use the receive-only radio-parents topic and NEVER join staff presence!
     if (isParentReceiveOnly()) {
@@ -2027,100 +2297,136 @@ export function createRadioEngine({
     ch.on("presence", { event: "sync" }, syncPresenceFromChannel)
       .on("presence", { event: "join" }, syncPresenceFromChannel)
       .on("presence", { event: "leave" }, syncPresenceFromChannel)
+      .on("broadcast", { event: "radio:webrtc-offer" }, ({ payload }) => {
+        handleIncomingOffer(payload).catch(() => {});
+      })
+      .on("broadcast", { event: "radio:webrtc-answer" }, ({ payload }) => {
+        handleIncomingAnswer(payload).catch(() => {});
+      })
+      .on("broadcast", { event: "radio:webrtc-ice" }, ({ payload }) => {
+        handleIncomingIce(payload).catch(() => {});
+      })
+      .on("broadcast", { event: "radio:floor-end" }, ({ payload }) => {
+        if (!payload) return;
+        const target = getChannelById(payload.channelId);
+        if (target && (!payload.transmissionId || target.lock?.transmission_id === payload.transmissionId)) {
+          target.lock = null;
+        }
+        if (receivingFrom?.transmissionId === payload.transmissionId) {
+          receivingFrom = null;
+          playRadioTone("roger");
+        }
+        closeAllPeersForChannel(payload.channelId, "receiver");
+        emitState();
+      })
       .on("broadcast", { event: "radio:floor-start" }, ({ payload }) => {
         if (!payload || payload.fromUserId === userId) return;
-        const target = getChannelById(payload.channelId);
-        // Ignore events for channels this user is not authorized to access (or teacher_admins for non-leadership)
-        if (!target) return;
-        if (target.channel_category === "teacher_admins" && me?.role === "teacher") return;
-        const audienceCode =
-          payload.broadcastAudience || getTeacherAudienceForChannelCategory(target.channel_category) || null;
-        const audienceLabel =
-          payload.broadcastAudienceLabel || formatTeacherBroadcastAudienceLabel(audienceCode) || "";
-        target.lock = {
-          active_speaker_user_id: payload.fromUserId,
-          active_speaker_name: payload.fromName || "Staff Member",
-          transmission_id: payload.transmissionId,
-          is_emergency: Boolean(payload.isEmergency),
-          transport_mode: payload.transportMode || "webrtc",
-          broadcast_audience: audienceCode,
-          lock_expires_at: new Date(Date.now() + 45000).toISOString(),
-        };
-        const delivery = shouldDeliverRadioAudioAlert({
-          channelType: payload.channelType || target.channel_type || "group",
-          isEmergency: Boolean(payload.isEmergency),
-          recipientAvailability: me?.availability || "available",
-          channelMuted: Boolean(target.muted),
-        });
-        const shouldNotify =
-          payload.channelType === "broadcast" ||
-          payload.channelType === "private" ||
-          isTeacherAudienceCategory(target.channel_category);
-        if (delivery.deliver && shouldNotify) {
-          if (typeof onIncomingBroadcast === "function") {
-            onIncomingBroadcast({
-              channelId: payload.channelId,
-              channelType: payload.channelType || target.channel_type,
-              channelCategory: target.channel_category || "",
-              channelName: payload.channelName || target.display_name || "SchoolFlow Radio",
-              speakerName: payload.fromName || "School Leadership",
-              broadcastAudience: audienceCode,
-              broadcastAudienceLabel: audienceLabel,
-              isEmergency: Boolean(payload.isEmergency),
-              overrideDnd: delivery.overrideDnd,
-              transmissionId: payload.transmissionId,
-            });
+        (async () => {
+          const target = await ensureChannelKnown(payload.channelId);
+          // Ignore events for channels this user is not authorized to access (or teacher_admins for non-leadership)
+          if (!target) return;
+          if (target.channel_category === "teacher_admins" && me?.role === "teacher") return;
+          const audienceCode =
+            payload.broadcastAudience || getTeacherAudienceForChannelCategory(target.channel_category) || null;
+          const audienceLabel =
+            payload.broadcastAudienceLabel || formatTeacherBroadcastAudienceLabel(audienceCode) || "";
+          target.lock = {
+            active_speaker_user_id: payload.fromUserId,
+            active_speaker_name: payload.fromName || "Staff Member",
+            transmission_id: payload.transmissionId,
+            is_emergency: Boolean(payload.isEmergency),
+            transport_mode: payload.transportMode || "webrtc",
+            broadcast_audience: audienceCode,
+            lock_expires_at: new Date(Date.now() + 45000).toISOString(),
+          };
+          const delivery = shouldDeliverRadioAudioAlert({
+            channelType: payload.channelType || target.channel_type || "group",
+            isEmergency: Boolean(payload.isEmergency),
+            recipientAvailability: me?.availability || "available",
+            channelMuted: Boolean(target.muted),
+          });
+          const shouldNotify =
+            payload.channelType === "broadcast" ||
+            payload.channelType === "private" ||
+            payload.channelType === "group" ||
+            isTeacherAudienceCategory(target.channel_category);
+          if (delivery.deliver && shouldNotify) {
+            if (
+              typeof onIncomingBroadcast === "function" &&
+              (!payload.transmissionId || !notifiedIncomingTxIds.has(payload.transmissionId))
+            ) {
+              if (payload.transmissionId) rememberBounded(notifiedIncomingTxIds, payload.transmissionId);
+              onIncomingBroadcast({
+                channelId: payload.channelId,
+                channelType: payload.channelType || target.channel_type,
+                channelCategory: target.channel_category || "",
+                channelName: payload.channelName || target.display_name || "SchoolFlow Radio",
+                speakerName: payload.fromName || "School Leadership",
+                broadcastAudience: audienceCode,
+                broadcastAudienceLabel: audienceLabel,
+                isEmergency: Boolean(payload.isEmergency),
+                overrideDnd: delivery.overrideDnd,
+                transmissionId: payload.transmissionId,
+              });
+            }
           }
-        }
-        emitState();
+          emitState();
+        })().catch(() => {});
       })
       .on("broadcast", { event: "radio:clip-ready" }, ({ payload }) => {
         if (!payload || payload.fromUserId === userId) return;
-        const target = getChannelById(payload.channelId);
-        if (!target) return;
-        if (target.channel_category === "teacher_admins" && me?.role === "teacher") return;
-        const audienceCode =
-          payload.broadcastAudience || getTeacherAudienceForChannelCategory(target.channel_category) || null;
-        const audienceLabel =
-          payload.broadcastAudienceLabel || formatTeacherBroadcastAudienceLabel(audienceCode) || "";
-        const delivery = shouldDeliverRadioAudioAlert({
-          channelType: target.channel_type || (payload.messageKind === "broadcast_clip" ? "broadcast" : "group"),
-          isEmergency: Boolean(payload.isEmergency),
-          recipientAvailability: me?.availability || "available",
-          channelMuted: Boolean(target.muted),
-        });
-        loadMessages(payload.channelId).catch(() => {});
-        if (delivery.deliver) {
-          if (typeof onVoiceMessageReceived === "function") {
-            onVoiceMessageReceived({
-              ...payload,
-              channelCategory: target.channel_category || "",
-              channelName: payload.channelName || target.display_name || "",
-              broadcastAudience: audienceCode,
-              broadcastAudienceLabel: audienceLabel,
-            });
+        (async () => {
+          const target = await ensureChannelKnown(payload.channelId);
+          if (!target) return;
+          if (target.channel_category === "teacher_admins" && me?.role === "teacher") return;
+          const audienceCode =
+            payload.broadcastAudience || getTeacherAudienceForChannelCategory(target.channel_category) || null;
+          const audienceLabel =
+            payload.broadcastAudienceLabel || formatTeacherBroadcastAudienceLabel(audienceCode) || "";
+          const delivery = shouldDeliverRadioAudioAlert({
+            channelType: target.channel_type || (payload.messageKind === "broadcast_clip" ? "broadcast" : "group"),
+            isEmergency: Boolean(payload.isEmergency),
+            recipientAvailability: me?.availability || "available",
+            channelMuted: Boolean(target.muted),
+          });
+          loadMessages(payload.channelId).catch(() => {});
+          if (delivery.deliver) {
+            if (typeof onVoiceMessageReceived === "function") {
+              onVoiceMessageReceived({
+                ...payload,
+                channelCategory: target.channel_category || "",
+                channelName: payload.channelName || target.display_name || "",
+                broadcastAudience: audienceCode,
+                broadcastAudienceLabel: audienceLabel,
+              });
+            }
+            if (isTeacherAudienceCategory(target.channel_category) && typeof onIncomingBroadcast === "function") {
+              onIncomingBroadcast({
+                channelId: target.id,
+                channelType: target.channel_type,
+                channelCategory: target.channel_category,
+                channelName: payload.channelName || target.display_name || "Teacher Broadcast",
+                speakerName: payload.senderName || payload.fromName || "Teacher",
+                broadcastAudience: audienceCode,
+                broadcastAudienceLabel: audienceLabel,
+                isEmergency: false,
+                overrideDnd: false,
+                messageId: payload.messageId,
+              });
+            }
+            if (payload.messageKind === "broadcast_clip" || payload.messageKind === "ptt_burst") {
+              playSignedVoiceMessage(payload.messageId, {
+                auto: true,
+                isEmergency: Boolean(payload.isEmergency),
+                meta: {
+                  channelId: target.id,
+                  channelName: payload.channelName || target.display_name || "SchoolFlow Radio",
+                  fromName: payload.senderName || payload.fromName || "Staff Member",
+                },
+              }).catch(() => {});
+            }
           }
-          if (isTeacherAudienceCategory(target.channel_category) && typeof onIncomingBroadcast === "function") {
-            onIncomingBroadcast({
-              channelId: target.id,
-              channelType: target.channel_type,
-              channelCategory: target.channel_category,
-              channelName: payload.channelName || target.display_name || "Teacher Broadcast",
-              speakerName: payload.senderName || payload.fromName || "Teacher",
-              broadcastAudience: audienceCode,
-              broadcastAudienceLabel: audienceLabel,
-              isEmergency: false,
-              overrideDnd: false,
-              messageId: payload.messageId,
-            });
-          }
-          if (payload.messageKind === "broadcast_clip" || payload.messageKind === "ptt_burst") {
-            playSignedVoiceMessage(payload.messageId, {
-              auto: true,
-              isEmergency: Boolean(payload.isEmergency),
-            }).catch(() => {});
-          }
-        }
+        })().catch(() => {});
       })
       .on(
         "postgres_changes",
@@ -2202,57 +2508,67 @@ export function createRadioEngine({
         (evt) => {
           const vm = evt?.new;
           if (!vm?.channel_id) return;
-          const target = getChannelById(vm.channel_id);
-          if (!target) return;
-          // Teachers must never see or auto-play another teacher's Administrators Only message
-          if (target.channel_category === "teacher_admins" && me?.role === "teacher" && vm.sender_user_id !== userId) {
-            return;
-          }
-          const audienceCode =
-            vm.broadcast_audience || getTeacherAudienceForChannelCategory(target.channel_category) || null;
-          const audienceLabel = formatTeacherBroadcastAudienceLabel(audienceCode) || "";
-          const enrichedVm = {
-            ...vm,
-            broadcast_audience: audienceCode,
-            broadcast_audience_label: audienceLabel,
-            listened: vm.sender_user_id === userId,
-          };
-          const list = messagesByChannel.get(vm.channel_id) || [];
-          if (!list.some((x) => x.id === vm.id)) {
-            messagesByChannel.set(vm.channel_id, [enrichedVm, ...list]);
-            emitState();
-          }
-          if (
-            vm.sender_user_id !== userId &&
-            target.channel_category === "teacher_admins" &&
-            (me?.role === "admin" || me?.role === "head_teacher")
-          ) {
-            const delivery = shouldDeliverRadioAudioAlert({
-              channelType: target.channel_type,
-              isEmergency: false,
-              recipientAvailability: me?.availability || "available",
-              channelMuted: Boolean(target.muted),
-            });
-            if (delivery.deliver) {
-              if (typeof onIncomingBroadcast === "function") {
-                onIncomingBroadcast({
-                  channelId: target.id,
-                  channelType: target.channel_type,
-                  channelCategory: target.channel_category,
-                  channelName: target.display_name || "Teacher Broadcast: Administrators Only",
-                  speakerName: vm.sender_name || "Teacher",
-                  broadcastAudience: "admins_only",
-                  broadcastAudienceLabel: audienceLabel || "Administrators Only",
-                  isEmergency: false,
-                  overrideDnd: false,
-                  messageId: vm.id,
-                });
-              }
-              if (vm.message_kind === "ptt_burst" || vm.message_kind === "broadcast_clip") {
-                playSignedVoiceMessage(vm.id, { auto: true, isEmergency: false }).catch(() => {});
+          (async () => {
+            const target = await ensureChannelKnown(vm.channel_id);
+            if (!target) return;
+            // Teachers must never see or auto-play another teacher's Administrators Only message
+            if (target.channel_category === "teacher_admins" && me?.role === "teacher" && vm.sender_user_id !== userId) {
+              return;
+            }
+            const audienceCode =
+              vm.broadcast_audience || getTeacherAudienceForChannelCategory(target.channel_category) || null;
+            const audienceLabel = formatTeacherBroadcastAudienceLabel(audienceCode) || "";
+            const enrichedVm = {
+              ...vm,
+              broadcast_audience: audienceCode,
+              broadcast_audience_label: audienceLabel,
+              listened: vm.sender_user_id === userId,
+            };
+            const list = messagesByChannel.get(vm.channel_id) || [];
+            if (!list.some((x) => x.id === vm.id)) {
+              messagesByChannel.set(vm.channel_id, [enrichedVm, ...list]);
+              emitState();
+            }
+            if (vm.sender_user_id !== userId) {
+              const delivery = shouldDeliverRadioAudioAlert({
+                channelType: target.channel_type,
+                isEmergency: Boolean(vm.is_emergency),
+                recipientAvailability: me?.availability || "available",
+                channelMuted: Boolean(target.muted),
+              });
+              if (delivery.deliver) {
+                if (
+                  target.channel_category === "teacher_admins" &&
+                  (me?.role === "admin" || me?.role === "head_teacher") &&
+                  typeof onIncomingBroadcast === "function"
+                ) {
+                  onIncomingBroadcast({
+                    channelId: target.id,
+                    channelType: target.channel_type,
+                    channelCategory: target.channel_category,
+                    channelName: target.display_name || "Teacher Broadcast: Administrators Only",
+                    speakerName: vm.sender_name || "Teacher",
+                    broadcastAudience: "admins_only",
+                    broadcastAudienceLabel: audienceLabel || "Administrators Only",
+                    isEmergency: false,
+                    overrideDnd: false,
+                    messageId: vm.id,
+                  });
+                }
+                if (vm.message_kind === "ptt_burst" || vm.message_kind === "broadcast_clip") {
+                  playSignedVoiceMessage(vm.id, {
+                    auto: true,
+                    isEmergency: Boolean(vm.is_emergency),
+                    meta: {
+                      channelId: target.id,
+                      channelName: target.display_name || "SchoolFlow Radio",
+                      fromName: vm.sender_name || "Staff Member",
+                    },
+                  }).catch(() => {});
+                }
               }
             }
-          }
+          })().catch(() => {});
         }
       )
       .on(
@@ -2293,6 +2609,7 @@ export function createRadioEngine({
         emitState();
       } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         if (usePrivate) {
+          realtimeUsePrivate = false;
           connectSchoolRealtime({ usePrivate: false });
           return;
         }
@@ -2557,9 +2874,9 @@ export function createRadioEngine({
       .then(() => refreshBootstrap())
       .then(() => {
         if (!running) return;
-        connectSchoolRealtime({ usePrivate: true });
+        connectSchoolRealtime({ usePrivate: realtimeUsePrivate });
         if (activeChannelId) {
-          subscribeChannelSignaling(activeChannelId, { usePrivate: true, force: true });
+          subscribeChannelSignaling(activeChannelId, { usePrivate: realtimeUsePrivate, force: true });
         }
       })
       .catch((err) => {
@@ -2582,6 +2899,8 @@ export function createRadioEngine({
       window.addEventListener("blur", handleWindowBlur);
       window.addEventListener("offline", handleOffline);
       window.addEventListener("online", handleOnline);
+      window.addEventListener("pointerdown", primeAudioOnUserGesture, { passive: true });
+      window.addEventListener("keydown", primeAudioOnUserGesture, { passive: true });
     }
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -2616,7 +2935,7 @@ export function createRadioEngine({
         iceServers = ice.iceServers;
         turnEnabled = Boolean(ice.turnEnabled);
       }
-      connectSchoolRealtime({ usePrivate: true });
+      connectSchoolRealtime({ usePrivate: realtimeUsePrivate });
       if (activeChannelId) {
         loadMessages(activeChannelId).catch(() => {});
       }
@@ -2642,6 +2961,7 @@ export function createRadioEngine({
     txStartSeq += 1;
     txStartPending = false;
     stopTransmission({ abort: true }).catch(() => {});
+    discardWebrtcStandbyRecorder();
     cancelVoiceNoteRecording();
     closeAllPeers();
     if (reconnectTimer) {
@@ -2673,6 +2993,17 @@ export function createRadioEngine({
     onlinePresenceByUser.clear();
     messagesByChannel.clear();
     iceFallbackUntilByChannel.clear();
+    handledOfferTxIds.clear();
+    autoPlayedMessageIds.clear();
+    notifiedIncomingTxIds.clear();
+    pendingAutoplayStream = null;
+    pendingAutoplayMeta = null;
+    if (sharedAudioCtx) {
+      try {
+        sharedAudioCtx.close?.().catch?.(() => {});
+      } catch {}
+      sharedAudioCtx = null;
+    }
     channels = [];
     teacherBroadcastAudiences = [];
     selectedTeacherAudience = "";
@@ -2686,6 +3017,8 @@ export function createRadioEngine({
       window.removeEventListener("blur", handleWindowBlur);
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("online", handleOnline);
+      window.removeEventListener("pointerdown", primeAudioOnUserGesture);
+      window.removeEventListener("keydown", primeAudioOnUserGesture);
     }
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -2744,6 +3077,7 @@ export function createRadioEngine({
       voiceNoteChannelId,
       pendingFailedVoiceNote: Boolean(pendingFailedVoiceNote),
       hasPendingAutoplay: Boolean(pendingAutoplayStream),
+      pendingAutoplayMeta,
     };
   }
 

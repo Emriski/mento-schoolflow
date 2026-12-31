@@ -127,12 +127,25 @@ export function mountSchoolFlowRadio({
         renderEmergencyBanner();
       }
     },
-    onAutoplayBlocked: () => {
+    onAutoplayBlocked: (meta = {}) => {
       lastError = {
         message: "Browser paused incoming audio. Tap 'Enable Audio' to listen immediately.",
         code: "AUTOPLAY_BLOCKED",
         canRetry: false,
       };
+      if (!incomingAlert) {
+        incomingAlert = {
+          channelId: meta?.channelId || "",
+          channelName: meta?.channelName || "SchoolFlow Radio",
+          speakerName: meta?.fromName || "Staff Member",
+          isEmergency: Boolean(meta?.isEmergency),
+          overrideDnd: Boolean(meta?.isEmergency),
+          messageId: meta?.messageId || "",
+          autoplayBlocked: true,
+        };
+      } else {
+        incomingAlert = { ...incomingAlert, autoplayBlocked: true };
+      }
       renderAll();
     },
   });
@@ -217,7 +230,7 @@ export function mountSchoolFlowRadio({
     }
     autoPlayUnreadQueue = Boolean(continueUnreadQueue);
     try {
-      const resp = await engine.playSignedVoiceMessage(messageId, { auto: false });
+      const resp = await engine.playSignedVoiceMessage(messageId, { auto: false, skipLocalPlay: true });
       if (!resp?.playbackUrl) {
         autoPlayUnreadQueue = false;
         return;
@@ -289,16 +302,30 @@ export function mountSchoolFlowRadio({
           liveBroadcast.lock?.broadcast_audience || getTeacherAudienceForChannelCategory(liveBroadcast.channel_category)
         )
       : "";
-    const active = incomingAlert || (liveBroadcast
-      ? {
-          channelId: liveBroadcast.id,
-          channelName: liveBroadcast.display_name || "School-Wide Broadcast",
-          speakerName: liveBroadcast.lock.active_speaker_name || "School Leadership",
-          broadcastAudienceLabel: liveAudienceLabel,
-          isEmergency: Boolean(liveBroadcast.lock.is_emergency),
-          overrideDnd: Boolean(liveBroadcast.lock.is_emergency),
-        }
-      : null);
+    const pendingAutoplay = snap.hasPendingAutoplay;
+    const pendingMeta = snap.pendingAutoplayMeta || {};
+    const active =
+      incomingAlert ||
+      (liveBroadcast
+        ? {
+            channelId: liveBroadcast.id,
+            channelName: liveBroadcast.display_name || "School-Wide Broadcast",
+            speakerName: liveBroadcast.lock.active_speaker_name || "School Leadership",
+            broadcastAudienceLabel: liveAudienceLabel,
+            isEmergency: Boolean(liveBroadcast.lock.is_emergency),
+            overrideDnd: Boolean(liveBroadcast.lock.is_emergency),
+          }
+        : pendingAutoplay
+          ? {
+              channelId: pendingMeta.channelId || "",
+              channelName: pendingMeta.channelName || "SchoolFlow Radio",
+              speakerName: pendingMeta.fromName || "Staff Member",
+              isEmergency: Boolean(pendingMeta.isEmergency),
+              overrideDnd: Boolean(pendingMeta.isEmergency),
+              messageId: pendingMeta.messageId || "",
+              autoplayBlocked: true,
+            }
+          : null);
 
     if (!active) {
       emergencyHostEl.innerHTML = "";
@@ -307,14 +334,20 @@ export function mountSchoolFlowRadio({
     }
 
     const alertAudText = active.broadcastAudienceLabel ? ` · Audience: ${active.broadcastAudienceLabel}` : "";
+    const needsUnlock = Boolean(pendingAutoplay || active.autoplayBlocked);
     emergencyHostEl.classList.remove("hidden");
     emergencyHostEl.innerHTML = `
       <div class="sf-radio-alert-bar${active.isEmergency ? " is-emergency" : ""}" role="alert">
         <div class="sf-radio-alert-copy">
-          <strong>${esc(active.isEmergency ? "Emergency School Broadcast" : active.broadcastAudienceLabel ? "Teacher Staff Broadcast" : "Incoming SchoolFlow Radio")}</strong>
+          <strong>${esc(active.isEmergency ? "Emergency School Broadcast" : needsUnlock ? "Tap to Hear Live Radio Audio" : active.broadcastAudienceLabel ? "Teacher Staff Broadcast" : "Incoming SchoolFlow Radio")}</strong>
           <span>${esc(active.speakerName)} · ${esc(active.channelName)}${esc(alertAudText)}${active.overrideDnd ? " · Overrides Do Not Disturb" : ""}</span>
         </div>
         <div class="sf-radio-alert-actions">
+          ${
+            needsUnlock
+              ? `<button type="button" class="sf-radio-alert-btn" data-radio-alert-unlock="1">Enable Audio</button>`
+              : ""
+          }
           <button type="button" class="sf-radio-alert-btn" data-radio-alert-open="${esc(active.channelId)}">
             ${active.messageId ? "Listen Now" : "Open Radio"}
           </button>
@@ -1537,6 +1570,16 @@ export function mountSchoolFlowRadio({
     emergencyHostEl.addEventListener("click", (evt) => {
       const target = evt.target;
       if (!(target instanceof Element)) return;
+      if (target.closest("[data-radio-alert-unlock]")) {
+        engine.unlockPendingAudioPlayback().then(() => {
+          if (lastError?.code === "AUTOPLAY_BLOCKED") lastError = null;
+          if (incomingAlert?.autoplayBlocked) {
+            incomingAlert = { ...incomingAlert, autoplayBlocked: false };
+          }
+          renderAll();
+        });
+        return;
+      }
       const openBtn = target.closest("[data-radio-alert-open]");
       if (openBtn) {
         const cid = openBtn.getAttribute("data-radio-alert-open");
@@ -1593,12 +1636,23 @@ export function mountParentRadioReceiver({
   getUserId,
   getAccessToken,
   onNavigateToRadio,
+  onSummaryChange,
   onToast,
 } = {}) {
+  const SPEED_OPTIONS = [1, 1.25, 1.5];
   let lastError = null;
   let incomingAlert = null;
   let playingMessageId = "";
   let activeAudioEl = null;
+  let autoPlayUnreadQueue = false;
+  let lastSummaryKey = "";
+  let playbackRate = 1;
+  try {
+    const saved = Number(localStorage.getItem("sf_parent_radio_speed"));
+    if (SPEED_OPTIONS.includes(saved)) playbackRate = saved;
+  } catch {
+    // Ignore storage restriction
+  }
 
   const engine = createRadioEngine({
     db,
@@ -1635,41 +1689,87 @@ export function mountParentRadioReceiver({
       };
       renderAlertBanner();
     },
-    onAutoplayBlocked: () => {
+    onAutoplayBlocked: (meta = {}) => {
       lastError = {
         message: "Tap 'Enable Audio' to listen to the live broadcast from your school.",
         code: "AUTOPLAY_BLOCKED",
       };
+      if (!incomingAlert) {
+        incomingAlert = {
+          channelId: meta?.channelId || "",
+          channelName: meta?.channelName || "Parents Broadcast",
+          speakerName: meta?.fromName || "School Administrator",
+          speakerRole: "admin",
+          schoolName: engine.getSnapshot().school?.name || "Your School",
+          isEmergency: Boolean(meta?.isEmergency),
+          messageId: meta?.messageId || "",
+          autoplayBlocked: true,
+        };
+      } else {
+        incomingAlert = { ...incomingAlert, autoplayBlocked: true };
+      }
       renderAll();
     },
   });
 
-  async function handlePlayBroadcast(messageId) {
-    if (playingMessageId === messageId && activeAudioEl) {
+  function getUnreadOrderedMessages(snap) {
+    return (Array.isArray(snap?.activeMessages) ? snap.activeMessages : [])
+      .filter((m) => m && !m.listened)
+      .slice()
+      .sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")));
+  }
+
+  function stopActivePlayback({ clearQueue = true } = {}) {
+    if (clearQueue) autoPlayUnreadQueue = false;
+    if (activeAudioEl) {
+      activeAudioEl.onended = null;
+      activeAudioEl.onerror = null;
       activeAudioEl.pause();
-      playingMessageId = "";
       activeAudioEl = null;
+    }
+    playingMessageId = "";
+  }
+
+  async function handlePlayBroadcast(messageId, { fromQueue = false } = {}) {
+    if (!fromQueue && playingMessageId === messageId && activeAudioEl) {
+      stopActivePlayback({ clearQueue: true });
       renderAll();
       return;
     }
-    if (activeAudioEl) {
-      activeAudioEl.pause();
-      activeAudioEl = null;
-    }
+    stopActivePlayback({ clearQueue: !fromQueue });
     try {
-      const resp = await engine.playSignedVoiceMessage(messageId, { auto: false });
-      if (!resp?.playbackUrl) return;
+      const resp = await engine.playSignedVoiceMessage(messageId, { auto: false, skipLocalPlay: true });
+      if (!resp?.playbackUrl) {
+        autoPlayUnreadQueue = false;
+        renderAll();
+        return;
+      }
       const audio = new Audio(resp.playbackUrl);
+      audio.playbackRate = playbackRate;
       activeAudioEl = audio;
       playingMessageId = messageId;
       audio.onended = () => {
         playingMessageId = "";
         activeAudioEl = null;
+        if (autoPlayUnreadQueue) {
+          const nextUnread = getUnreadOrderedMessages(engine.getSnapshot()).find(
+            (m) => m.id !== messageId
+          );
+          if (nextUnread) {
+            handlePlayBroadcast(nextUnread.id, { fromQueue: true }).catch(() => {
+              autoPlayUnreadQueue = false;
+              renderAll();
+            });
+            return;
+          }
+          autoPlayUnreadQueue = false;
+        }
         renderAll();
       };
       audio.onerror = () => {
         playingMessageId = "";
         activeAudioEl = null;
+        autoPlayUnreadQueue = false;
         lastError = { message: "Could not play this school broadcast audio clip.", code: "PLAYBACK_ERROR" };
         renderAll();
       };
@@ -1677,8 +1777,49 @@ export function mountParentRadioReceiver({
       renderAll();
     } catch (err) {
       playingMessageId = "";
+      autoPlayUnreadQueue = false;
       lastError = { message: err?.message || "Could not load this broadcast clip.", code: "PLAYBACK_ERROR" };
       renderAll();
+    }
+  }
+
+  function emitSummary(snap) {
+    if (typeof onSummaryChange !== "function") return;
+    const bc = snap.channels[0] || null;
+    const activeLock = bc && isFloorLockActive(bc.lock) ? bc.lock : null;
+    const isLive = Boolean(activeLock);
+    const msgs = Array.isArray(snap.activeMessages) ? snap.activeMessages : [];
+    const unreadFromMessages = msgs.filter((m) => m && !m.listened).length;
+    const unreadCount = Math.max(Number(bc?.unread_voice_count) || 0, unreadFromMessages);
+    const latestMsg = msgs[0] || null;
+    const latestBroadcast = activeLock
+      ? {
+          speakerName: activeLock.active_speaker_name || "School Administrator",
+          senderName: activeLock.active_speaker_name || "School Administrator",
+          isEmergency: Boolean(activeLock.is_emergency),
+          createdAt: activeLock.acquired_at || "",
+        }
+      : latestMsg
+        ? {
+            id: latestMsg.id,
+            senderName: latestMsg.sender_name || "School Administrator",
+            isEmergency: Boolean(latestMsg.is_emergency),
+            createdAt: latestMsg.created_at || "",
+            listened: Boolean(latestMsg.listened),
+          }
+        : null;
+    const key = `${isLive ? 1 : 0}:${unreadCount}:${msgs.length}:${latestBroadcast?.id || latestBroadcast?.speakerName || ""}`;
+    if (key === lastSummaryKey) return;
+    lastSummaryKey = key;
+    try {
+      onSummaryChange({
+        isLive,
+        unreadCount,
+        totalCount: msgs.length,
+        latestBroadcast,
+      });
+    } catch {
+      // Never break radio UI on callback error
     }
   }
 
@@ -1701,16 +1842,31 @@ export function mountParentRadioReceiver({
     const bc = snap.channels[0];
     const liveLock = bc && isFloorLockActive(bc.lock) ? bc.lock : null;
     const schoolLabel = snap.school?.name || bc?.school_name || "Your School";
-    const active = incomingAlert || (liveLock
-      ? {
-          channelId: bc.id,
-          channelName: bc.display_name || "Parents Broadcast",
-          speakerName: liveLock.active_speaker_name || "School Administrator",
-          speakerRole: liveLock.active_speaker_role || "admin",
-          schoolName: schoolLabel,
-          isEmergency: Boolean(liveLock.is_emergency),
-        }
-      : null);
+    const pendingAutoplay = snap.hasPendingAutoplay;
+    const pendingMeta = snap.pendingAutoplayMeta || {};
+    const active =
+      incomingAlert ||
+      (liveLock
+        ? {
+            channelId: bc.id,
+            channelName: bc.display_name || "Parents Broadcast",
+            speakerName: liveLock.active_speaker_name || "School Administrator",
+            speakerRole: liveLock.active_speaker_role || "admin",
+            schoolName: schoolLabel,
+            isEmergency: Boolean(liveLock.is_emergency),
+          }
+        : pendingAutoplay
+          ? {
+              channelId: pendingMeta.channelId || bc?.id || "",
+              channelName: pendingMeta.channelName || "Parents Broadcast",
+              speakerName: pendingMeta.fromName || "School Administrator",
+              speakerRole: "admin",
+              schoolName: schoolLabel,
+              isEmergency: Boolean(pendingMeta.isEmergency),
+              messageId: pendingMeta.messageId || "",
+              autoplayBlocked: true,
+            }
+          : null);
 
     if (!active) {
       alertHostEl.innerHTML = "";
@@ -1718,14 +1874,20 @@ export function mountParentRadioReceiver({
       return;
     }
 
+    const needsUnlock = Boolean(pendingAutoplay || active.autoplayBlocked);
     alertHostEl.classList.remove("hidden");
     alertHostEl.innerHTML = `
       <div class="sf-radio-alert-bar${active.isEmergency ? " is-emergency" : ""}" role="alert">
         <div class="sf-radio-alert-copy">
-          <strong>${esc(active.isEmergency ? "Urgent School Broadcast" : "Live School Broadcast")} · ${esc(active.schoolName || schoolLabel)}</strong>
+          <strong>${esc(active.isEmergency ? "Urgent School Broadcast" : needsUnlock ? "Tap to Hear School Broadcast" : "Live School Broadcast")} · ${esc(active.schoolName || schoolLabel)}</strong>
           <span>From ${esc(active.speakerName)} (${esc(formatRadioRoleLabel(active.speakerRole || "admin"))})</span>
         </div>
         <div class="sf-radio-alert-actions">
+          ${
+            needsUnlock
+              ? `<button type="button" class="sf-radio-alert-btn" data-parent-radio-unlock="1">Enable Audio</button>`
+              : ""
+          }
           <button type="button" class="sf-radio-alert-btn" data-parent-radio-open="1">
             ${active.messageId ? "Listen Now" : "Open Broadcasts"}
           </button>
@@ -1739,6 +1901,7 @@ export function mountParentRadioReceiver({
     const snap = engine.getSnapshot();
     renderNavIndicator(snap);
     renderAlertBanner();
+    emitSummary(snap);
     if (!containerEl) return;
 
     if (!snap.me) {
@@ -1754,6 +1917,7 @@ export function mountParentRadioReceiver({
     const bc = snap.channels[0] || null;
     const schoolName = snap.school?.name || bc?.school_name || snap.me?.schoolName || "Your School";
     const activeLock = bc && isFloorLockActive(bc.lock) ? bc.lock : null;
+    const unreadList = getUnreadOrderedMessages(snap);
     const connLabel =
       snap.connectionState === "connected"
         ? "Connected"
@@ -1773,6 +1937,7 @@ export function mountParentRadioReceiver({
             </p>
           </div>
           <div class="sf-radio-header-controls">
+            <button type="button" class="secondary btn-sm" id="sfParentRadioSpeedBtn" aria-label="Change broadcast playback speed">Speed: ${esc(String(playbackRate))}x</button>
             <button type="button" class="secondary btn-sm" id="sfParentRadioRefreshBtn">Refresh</button>
           </div>
         </div>
@@ -1822,6 +1987,13 @@ export function mountParentRadioReceiver({
           <div class="sf-radio-voicenotes">
             <div class="sf-radio-voicenotes-head">
               <h4>Recent School Broadcasts (${snap.activeMessages.length})</h4>
+              ${
+                autoPlayUnreadQueue
+                  ? `<button type="button" class="secondary btn-sm" id="sfParentRadioPlayUnreadBtn">Stop Queue</button>`
+                  : unreadList.length > 0
+                    ? `<button type="button" class="btn-sm" id="sfParentRadioPlayUnreadBtn">Play Unread (${unreadList.length})</button>`
+                    : ""
+              }
             </div>
             <div class="sf-radio-voicenotes-list">
               ${
@@ -1857,6 +2029,34 @@ export function mountParentRadioReceiver({
     containerEl.addEventListener("click", (evt) => {
       const target = evt.target;
       if (!(target instanceof Element)) return;
+      if (target.closest("#sfParentRadioSpeedBtn")) {
+        const idx = SPEED_OPTIONS.indexOf(playbackRate);
+        playbackRate = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
+        if (activeAudioEl) activeAudioEl.playbackRate = playbackRate;
+        try {
+          localStorage.setItem("sf_parent_radio_speed", String(playbackRate));
+        } catch {
+          // Ignore storage error
+        }
+        renderAll();
+        return;
+      }
+      if (target.closest("#sfParentRadioPlayUnreadBtn")) {
+        if (autoPlayUnreadQueue) {
+          stopActivePlayback({ clearQueue: true });
+          renderAll();
+          return;
+        }
+        const unreadList = getUnreadOrderedMessages(engine.getSnapshot());
+        if (unreadList.length > 0) {
+          autoPlayUnreadQueue = true;
+          handlePlayBroadcast(unreadList[0].id, { fromQueue: true }).catch(() => {
+            autoPlayUnreadQueue = false;
+            renderAll();
+          });
+        }
+        return;
+      }
       if (target.closest("#sfParentRadioRefreshBtn")) {
         engine
           .refreshBootstrap()
@@ -1891,6 +2091,16 @@ export function mountParentRadioReceiver({
     alertHostEl.addEventListener("click", (evt) => {
       const target = evt.target;
       if (!(target instanceof Element)) return;
+      if (target.closest("[data-parent-radio-unlock]")) {
+        engine.unlockPendingAudioPlayback().then(() => {
+          if (lastError?.code === "AUTOPLAY_BLOCKED") lastError = null;
+          if (incomingAlert?.autoplayBlocked) {
+            incomingAlert = { ...incomingAlert, autoplayBlocked: false };
+          }
+          renderAll();
+        });
+        return;
+      }
       if (target.closest("[data-parent-radio-open]")) {
         const msgId = incomingAlert?.messageId;
         incomingAlert = null;
@@ -1910,13 +2120,10 @@ export function mountParentRadioReceiver({
   return {
     start: () => engine.start(),
     stop: () => {
-      if (activeAudioEl) {
-        activeAudioEl.pause();
-        activeAudioEl = null;
-      }
-      playingMessageId = "";
+      stopActivePlayback({ clearQueue: true });
       incomingAlert = null;
       lastError = null;
+      lastSummaryKey = "";
       renderAlertBanner();
       engine.stop();
     },

@@ -27973,3 +27973,277 @@ body.sf-call-open {
   }
 }
 
+/* ============================================================================
+ * Parent Portal Mobile Daily Updates, Quick Actions & Streamlined Fees Flow
+ * ============================================================================ */
+.sf-parent-quick-bar {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.sf-parent-quick-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 10px 12px;
+  min-height: 54px;
+  border-radius: 10px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: var(--sf-surface, #ffffff);
+  color: var(--sf-ink, #0f172a);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 120ms ease;
+}
+
+.sf-parent-quick-btn:hover {
+  border-color: var(--sf-accent, #2563eb);
+  background: var(--sf-surface-subtle, #f8fafc);
+}
+
+.sf-parent-quick-btn strong {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.sf-parent-quick-btn span {
+  font-size: 11.5px;
+  color: var(--sf-muted, #475569);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.sf-parent-quick-btn.is-primary {
+  background: var(--sf-accent, #1d4ed8);
+  border-color: var(--sf-accent, #1d4ed8);
+  color: #ffffff;
+}
+
+.sf-parent-quick-btn.is-primary span {
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.sf-parent-quick-btn.is-alert {
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+
+.sf-parent-quick-btn.is-alert span {
+  color: #b91c1c;
+  font-weight: 600;
+}
+
+.sf-parent-quick-btn.is-info {
+  border-color: #93c5fd;
+  background: #eff6ff;
+}
+
+.sf-parent-quick-btn.is-info span {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.sf-parent-briefing-card {
+  margin-bottom: 14px;
+}
+
+.sf-parent-briefing-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.sf-parent-briefing-child {
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--sf-border, #e2e8f0);
+  background: var(--sf-surface-subtle, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sf-parent-briefing-child-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sf-parent-briefing-child-top strong {
+  font-size: 13.5px;
+  color: var(--sf-ink, #0f172a);
+}
+
+.sf-parent-today-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.sf-parent-today-chip {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--sf-surface, #ffffff);
+  border: 1px solid var(--sf-border, #e2e8f0);
+  color: var(--sf-ink-secondary, #334155);
+}
+
+.sf-proof-amount-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.sf-parent-bank-copy-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.sf-mobile-nav-btn {
+  position: relative;
+}
+
+.sf-mobile-nav-badge {
+  position: absolute;
+  top: 4px;
+  right: calc(50% - 19px);
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--sf-accent, #2563eb);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  box-shadow: 0 0 0 2px var(--sf-surface, #ffffff);
+  pointer-events: none;
+}
+
+.sf-mobile-nav-badge.is-urgent {
+  background: #dc2626;
+}
+
+.sf-mobile-nav-badge.is-dot {
+  min-width: 9px;
+  width: 9px;
+  height: 9px;
+  padding: 0;
+  top: 6px;
+  right: calc(50% - 15px);
+  background: #d97706;
+}
+
+:root.dark .sf-parent-quick-btn,
+[data-theme="dark"] .sf-parent-quick-btn {
+  background: var(--sf-surface-2, #1e293b);
+  border-color: var(--sf-border, #334155);
+  color: var(--sf-ink, #f1f5f9);
+}
+
+:root.dark .sf-parent-quick-btn span,
+[data-theme="dark"] .sf-parent-quick-btn span {
+  color: var(--sf-muted, #cbd5e1);
+}
+
+:root.dark .sf-parent-quick-btn.is-primary,
+[data-theme="dark"] .sf-parent-quick-btn.is-primary {
+  background: #2563eb;
+  border-color: #3b82f6;
+  color: #ffffff;
+}
+
+:root.dark .sf-parent-quick-btn.is-alert,
+[data-theme="dark"] .sf-parent-quick-btn.is-alert {
+  background: rgba(185, 28, 28, 0.2);
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+:root.dark .sf-parent-quick-btn.is-alert span,
+[data-theme="dark"] .sf-parent-quick-btn.is-alert span {
+  color: #fca5a5;
+}
+
+:root.dark .sf-parent-quick-btn.is-info,
+[data-theme="dark"] .sf-parent-quick-btn.is-info {
+  background: rgba(37, 99, 235, 0.2);
+  border-color: rgba(96, 165, 250, 0.5);
+}
+
+:root.dark .sf-parent-quick-btn.is-info span,
+[data-theme="dark"] .sf-parent-quick-btn.is-info span {
+  color: #93c5fd;
+}
+
+:root.dark .sf-parent-briefing-child,
+[data-theme="dark"] .sf-parent-briefing-child {
+  background: var(--sf-surface-2, #1e293b);
+  border-color: var(--sf-border, #334155);
+}
+
+:root.dark .sf-parent-briefing-child-top strong,
+[data-theme="dark"] .sf-parent-briefing-child-top strong {
+  color: var(--sf-ink, #f1f5f9);
+}
+
+:root.dark .sf-parent-today-chip,
+[data-theme="dark"] .sf-parent-today-chip {
+  background: var(--sf-surface, #0f172a);
+  border-color: var(--sf-border, #334155);
+  color: var(--sf-ink, #e2e8f0);
+}
+
+:root.dark .sf-mobile-nav-badge,
+[data-theme="dark"] .sf-mobile-nav-badge {
+  box-shadow: 0 0 0 2px var(--sf-surface, #0f172a);
+}
+
+@media (max-width: 900px) {
+  .sf-parent-quick-bar {
+    display: flex;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+    gap: 8px;
+  }
+
+  .sf-parent-quick-btn {
+    flex: 0 0 auto;
+    min-width: 122px;
+    min-height: 52px;
+    scroll-snap-align: start;
+  }
+
+  .sf-parent-bank-copy-btn {
+    width: 100%;
+    min-height: 44px;
+    justify-content: center;
+  }
+
+  .sf-proof-amount-presets button {
+    min-height: 40px;
+    flex: 1 1 120px;
+  }
+
+  .sf-parent-hero-media img {
+    max-height: 170px;
+    object-fit: cover;
+  }
+}
+
+

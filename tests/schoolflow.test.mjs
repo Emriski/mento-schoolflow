@@ -12426,4 +12426,603 @@ test("83. SchoolFlow Learn DB readiness diagnostics, Staging routing isolation, 
   }
 });
 
+test("84. SchoolFlow Radio Authorization & Resilience: reproduces and fixes intermittent permission loss across cold starts, ICE fallback, partial migrations, session refresh, reconnects, channel switching, membership changes, and all 12 scenarios", async () => {
+  __resetFallbackRadioForTests();
+
+  const SCHOOL_A = "aaaaaaaa-1111-4111-8111-111111111111";
+  const SCHOOL_B = "bbbbbbbb-2222-4222-8222-222222222222";
+
+  const USERS = {
+    adminA: { id: "11111111-1111-4111-8111-000000000001", schoolId: SCHOOL_A, role: "admin", fullName: "Ada Admin" },
+    headA: { id: "11111111-1111-4111-8111-000000000002", schoolId: SCHOOL_A, role: "head_teacher", fullName: "Hakeem Head" },
+    teacherA: { id: "11111111-1111-4111-8111-000000000003", schoolId: SCHOOL_A, role: "teacher", fullName: "Tunde Teacher" },
+    securityA: { id: "11111111-1111-4111-8111-000000000004", schoolId: SCHOOL_A, role: "security", fullName: "Sani Security" },
+    bursarA: { id: "11111111-1111-4111-8111-000000000005", schoolId: SCHOOL_A, role: "bursar", fullName: "Bola Bursar" },
+    financeA: { id: "11111111-1111-4111-8111-000000000006", schoolId: SCHOOL_A, role: "finance", fullName: "Femi Finance" },
+    frontDeskA: { id: "11111111-1111-4111-8111-000000000007", schoolId: SCHOOL_A, role: "front_desk", fullName: "Funmi FrontDesk" },
+    staffA: { id: "11111111-1111-4111-8111-000000000008", schoolId: SCHOOL_A, role: "staff", fullName: "Sam Staff" },
+    parentA: { id: "11111111-1111-4111-8111-000000000009", schoolId: SCHOOL_A, role: "parent", fullName: "Pius Parent" },
+    studentA: { id: "11111111-1111-4111-8111-000000000010", schoolId: SCHOOL_A, role: "student", fullName: "Seyi Student" },
+    adminB: { id: "22222222-2222-4222-8222-000000000001", schoolId: SCHOOL_B, role: "admin", fullName: "Bisi SchoolB Admin" },
+  };
+
+  const STAFF_SCHOOL_A = [
+    USERS.adminA,
+    USERS.headA,
+    USERS.teacherA,
+    USERS.securityA,
+    USERS.bursarA,
+    USERS.financeA,
+    USERS.frontDeskA,
+    USERS.staffA,
+  ];
+
+  const makeJwtWithExp = (expSeconds, sub = "user") => {
+    const hdr = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+    const pay = Buffer.from(JSON.stringify({ sub, exp: expSeconds, role: "authenticated" })).toString("base64url");
+    return `${hdr}.${pay}.sig`;
+  };
+
+  const validJwt = makeJwtWithExp(Math.floor(Date.now() / 1000) + 3600);
+  const expiredJwt = makeJwtWithExp(Math.floor(Date.now() / 1000) - 120);
+
+  const callRadioFallback = async (user, { method = "GET", url = "/api/radio?view=bootstrap", body, token = validJwt, schoolHeader } = {}) => {
+    const mockSupaFetch = async (supaUrl) => {
+      const s = String(supaUrl);
+      if (s.includes("/auth/v1/user")) {
+        if (token === expiredJwt || token === "expired-token") {
+          return jsonResponse({ error: "invalid_jwt", message: "JWT expired" }, 401);
+        }
+        return jsonResponse({ id: user.id, email: `${user.role}@school.test`, user_metadata: { full_name: user.fullName } });
+      }
+      if (s.includes("/rest/v1/profiles?")) {
+        if (s.includes(`id=eq.${user.id}`)) {
+          return jsonResponse([{ id: user.id, school_id: user.schoolId, role: user.role, full_name: user.fullName }]);
+        }
+        if (s.includes(`school_id=eq.${SCHOOL_B}`)) {
+          return jsonResponse([{ id: USERS.adminB.id, school_id: SCHOOL_B, role: "admin", full_name: USERS.adminB.fullName }]);
+        }
+        return jsonResponse(STAFF_SCHOOL_A.map((x) => ({ id: x.id, school_id: x.schoolId, role: x.role, full_name: x.fullName })));
+      }
+      if (s.includes("/rest/v1/school_memberships?")) {
+        return jsonResponse([{ school_id: user.schoolId, role_key: user.role, status: "active" }]);
+      }
+      if (s.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+        return jsonResponse([{ school_id: user.schoolId, school_role: user.role }]);
+      }
+      return jsonResponse({ code: "PGRST205", message: "Could not find the table in schema cache" }, 404);
+    };
+
+    return withMockFetch(mockSupaFetch, async () => {
+      const res = makeRes();
+      await handleRadioRequest(
+        makeReq({
+          method,
+          url,
+          token,
+          headers: { "x-schoolflow-school-id": schoolHeader || user.schoolId },
+          body,
+        }),
+        res
+      );
+      return res.out;
+    });
+  };
+
+  // --- SCENARIOS 1, 2, 3, 4: All authorized staff roles join and transmit ---
+  const bootAdminA = await callRadioFallback(USERS.adminA);
+  assert.equal(bootAdminA.statusCode, 200);
+  const broadcastAId = bootAdminA.json.channels.find((c) => c.channel_type === "broadcast")?.id;
+  assert.ok(broadcastAId, "Admin must receive deterministic School A broadcast channel");
+
+  // Scenario 1 (Admin) & Scenario 2 (Head Teacher) can transmit on Broadcast
+  for (const leader of [USERS.adminA, USERS.headA]) {
+    const fl = await callRadioFallback(leader, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: broadcastAId } });
+    assert.equal(fl.statusCode, 200, `${leader.role} must acquire broadcast floor`);
+    const ui = await callRadioFallback(leader, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: broadcastAId, mimeType: "audio/webm", fileSizeBytes: 4096, durationMs: 2500 } });
+    assert.equal(ui.statusCode, 200, `${leader.role} must create broadcast upload intent`);
+    const rel = await callRadioFallback(leader, { method: "POST", url: "/api/radio", body: { action: "release_floor", channelId: broadcastAId } });
+    assert.equal(rel.statusCode, 200);
+  }
+
+  // Scenario 3 (Teacher) & Scenario 4 (Security, Bursar, Finance, Front Desk, Staff)
+  // Blocked from Broadcast (Scenario 10), allowed on Private 1:1 & Colleague Group!
+  for (const staffUser of [USERS.teacherA, USERS.securityA, USERS.bursarA, USERS.financeA, USERS.frontDeskA, USERS.staffA]) {
+    const deniedBcFloor = await callRadioFallback(staffUser, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: broadcastAId } });
+    assert.equal(deniedBcFloor.statusCode, 403, `${staffUser.role} must be blocked from Broadcast floor`);
+    assert.equal(deniedBcFloor.json.code, "BROADCAST_LEADERSHIP_ONLY");
+
+    const deniedBcUpload = await callRadioFallback(staffUser, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: broadcastAId, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1500 } });
+    assert.equal(deniedBcUpload.statusCode, 403, `${staffUser.role} must be blocked from Broadcast upload`);
+    assert.equal(deniedBcUpload.json.code, "BROADCAST_LEADERSHIP_ONLY");
+
+    // Open private 1:1 with Admin and transmit cleanly
+    const privOpen = await callRadioFallback(staffUser, { method: "POST", url: "/api/radio", body: { action: "open_private", targetUserId: USERS.adminA.id } });
+    assert.equal(privOpen.statusCode, 200, `${staffUser.role} must open Private channel`);
+    const privId = privOpen.json.channelId;
+
+    const privFloor = await callRadioFallback(staffUser, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: privId } });
+    assert.equal(privFloor.statusCode, 200, `${staffUser.role} must acquire floor on Private channel`);
+    const privUpload = await callRadioFallback(staffUser, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: privId, mimeType: "audio/webm", fileSizeBytes: 4096, durationMs: 1800 } });
+    assert.equal(privUpload.statusCode, 200, `${staffUser.role} must create upload intent on Private channel`);
+    await callRadioFallback(staffUser, { method: "POST", url: "/api/radio", body: { action: "release_floor", channelId: privId } });
+  }
+
+  // --- REPRODUCTION OF THE EXACT BUG: Serverless cold start + ICE fallback to ptt_burst ---
+  const openPrivAT = await callRadioFallback(USERS.teacherA, { method: "POST", url: "/api/radio", body: { action: "open_private", targetUserId: USERS.securityA.id } });
+  assert.equal(openPrivAT.statusCode, 200);
+  const teacherSecurityPrivId = openPrivAT.json.channelId;
+
+  // Simulate Vercel serverless cold start / horizontal instance switch (wipes in-memory fallback map!)
+  __resetFallbackRadioForTests();
+
+  // Previously this failed with 403: "You do not have permission to send audio to this channel."
+  const postColdStartUpload = await callRadioFallback(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: teacherSecurityPrivId, mimeType: "audio/webm", fileSizeBytes: 5120, durationMs: 2200 },
+  });
+  assert.equal(postColdStartUpload.statusCode, 200, "Private 1:1 upload intent MUST survive serverless cold start");
+  const postColdStartFinalize = await callRadioFallback(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "finalize_voice_message", channelId: teacherSecurityPrivId, intentId: postColdStartUpload.json.intent.id, durationMs: 2200, mimeType: "audio/webm", fileSizeBytes: 5120 },
+  });
+  assert.equal(postColdStartFinalize.statusCode, 201, "Finalize voice message MUST survive serverless cold start");
+
+  // Broadcast also survives cold start for Admin, and STILL rejects Teacher with BROADCAST_LEADERSHIP_ONLY
+  __resetFallbackRadioForTests();
+  const postColdStartBcAdmin = await callRadioFallback(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: broadcastAId, mimeType: "audio/webm", fileSizeBytes: 3000, durationMs: 1500 },
+  });
+  assert.equal(postColdStartBcAdmin.statusCode, 200, "Broadcast upload intent MUST survive serverless cold start for leadership");
+
+  const postColdStartBcTeacher = await callRadioFallback(USERS.teacherA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: broadcastAId, mimeType: "audio/webm", fileSizeBytes: 3000, durationMs: 1500 },
+  });
+  assert.equal(postColdStartBcTeacher.statusCode, 403, "Teacher MUST remain blocked on Broadcast after cold start");
+
+  // Non-member staff (Bursar) MUST STILL be blocked from Teacher<->Security private channel even after cold start!
+  const nonMemberPriv = await callRadioFallback(USERS.bursarA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_upload_intent", channelId: teacherSecurityPrivId, mimeType: "audio/webm", fileSizeBytes: 3000, durationMs: 1500 },
+  });
+  assert.equal(nonMemberPriv.statusCode, 403, "Non-member staff MUST NEVER transmit on another pair's Private channel");
+
+  // --- SCENARIO 10: Unauthorized Parent & Student strictly blocked ---
+  for (const outsider of [USERS.parentA, USERS.studentA]) {
+    const outBoot = await callRadioFallback(outsider);
+    assert.equal(outBoot.statusCode, 403, `${outsider.role} must be blocked from Radio bootstrap`);
+    const outUpload = await callRadioFallback(outsider, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: broadcastAId, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1500 } });
+    assert.equal(outUpload.statusCode, 403, `${outsider.role} must be blocked from transmitting`);
+  }
+
+  // --- SCENARIO 11: Cross-school isolation ---
+  const bootAdminB = await callRadioFallback(USERS.adminB);
+  assert.equal(bootAdminB.statusCode, 200);
+  const broadcastBId = bootAdminB.json.channels.find((c) => c.channel_type === "broadcast")?.id;
+  assert.ok(broadcastBId);
+  assert.notEqual(broadcastAId, broadcastBId, "Deterministic Broadcast UUIDs must be strictly isolated per school");
+
+  for (const targetChanId of [broadcastAId, teacherSecurityPrivId]) {
+    const crossFloor = await callRadioFallback(USERS.adminB, { method: "POST", url: "/api/radio", body: { action: "acquire_floor", channelId: targetChanId } });
+    assert.equal(crossFloor.statusCode, 403, "School B Admin must be blocked from School A floor");
+    const crossUpload = await callRadioFallback(USERS.adminB, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: targetChanId, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1500 } });
+    assert.equal(crossUpload.statusCode, 403, "School B Admin must be blocked from School A upload intent");
+    const crossMsgs = await callRadioFallback(USERS.adminB, { method: "GET", url: `/api/radio?view=messages&channelId=${targetChanId}` });
+    assert.equal(crossMsgs.statusCode, 403, "School B Admin must be blocked from School A messages");
+  }
+
+  // --- SCENARIO 9: Group membership changes (add -> transmit -> remove -> denied -> re-add -> transmit) ---
+  const grpCreate = await callRadioFallback(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "create_group", name: "Gate & Patrol", memberUserIds: [USERS.teacherA.id, USERS.securityA.id] },
+  });
+  assert.equal(grpCreate.statusCode, 201);
+  const grpId = grpCreate.json.channel.id;
+
+  const teacherGrpOk = await callRadioFallback(USERS.teacherA, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: grpId, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1500 } });
+  assert.equal(teacherGrpOk.statusCode, 200, "Group member must be allowed to transmit");
+
+  // Remove Teacher from group
+  const grpRemove = await callRadioFallback(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "update_group_members", channelId: grpId, removeUserIds: [USERS.teacherA.id] },
+  });
+  assert.equal(grpRemove.statusCode, 200);
+
+  const teacherGrpDenied = await callRadioFallback(USERS.teacherA, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: grpId, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1500 } });
+  assert.equal(teacherGrpDenied.statusCode, 403, "Removed group member must immediately lose transmit permission");
+
+  // Re-add Teacher to group
+  const grpReadd = await callRadioFallback(USERS.adminA, {
+    method: "POST",
+    url: "/api/radio",
+    body: { action: "update_group_members", channelId: grpId, addUserIds: [USERS.teacherA.id] },
+  });
+  assert.equal(grpReadd.statusCode, 200);
+
+  const teacherGrpRestored = await callRadioFallback(USERS.teacherA, { method: "POST", url: "/api/radio", body: { action: "create_upload_intent", channelId: grpId, mimeType: "audio/webm", fileSizeBytes: 2048, durationMs: 1500 } });
+  assert.equal(teacherGrpRestored.statusCode, 200, "Re-added group member must regain transmit permission");
+
+  // --- PARTIAL-MIGRATION SPLIT-BRAIN & TRANSIENT SUPABASE 503 TESTS ---
+  const pgGroupId = "99999999-9999-4999-8999-999999999991";
+  const pgBroadcastId = "99999999-9999-4999-8999-999999999992";
+  __resetFallbackRadioForTests();
+
+  const callPartialMigrationRadio = async (user, { method = "POST", url = "/api/radio", body, simulateBootstrap503 = false, memberRole = "speaker" } = {}) => {
+    const mockSupaFetch = async (supaUrl) => {
+      const s = String(supaUrl);
+      if (s.includes("/auth/v1/user")) {
+        return jsonResponse({ id: user.id, email: `${user.role}@school.test`, user_metadata: { full_name: user.fullName } });
+      }
+      if (s.includes("/rest/v1/profiles?")) {
+        return jsonResponse([{ id: user.id, school_id: user.schoolId, role: user.role, full_name: user.fullName }]);
+      }
+      if (s.includes("/rest/v1/school_memberships?")) {
+        return jsonResponse([{ school_id: user.schoolId, role_key: user.role, status: "active" }]);
+      }
+      if (s.includes("/rest/v1/rpc/schoolflow_my_school_memberships")) {
+        return jsonResponse([{ school_id: user.schoolId, school_role: user.role }]);
+      }
+      if (s.includes("/rest/v1/rpc/schoolflow_radio_ensure_broadcast_channel")) {
+        if (simulateBootstrap503) return jsonResponse({ message: "Database temporarily busy" }, 503);
+        return jsonResponse(pgBroadcastId);
+      }
+      if (s.includes("/rest/v1/radio_channels?")) {
+        if (s.includes(`id=eq.${pgGroupId}`)) {
+          return jsonResponse([{ id: pgGroupId, school_id: SCHOOL_A, channel_type: "group", name: "PG Group" }]);
+        }
+        if (s.includes(`id=eq.${pgBroadcastId}`)) {
+          return jsonResponse([{ id: pgBroadcastId, school_id: SCHOOL_A, channel_type: "broadcast", name: "All-Staff Broadcast" }]);
+        }
+        return jsonResponse([]);
+      }
+      if (s.includes("/rest/v1/radio_channel_members?")) {
+        if (memberRole === null) return jsonResponse([]);
+        return jsonResponse([{ member_role: memberRole }]);
+      }
+      if (s.includes("/rest/v1/radio_upload_intents")) {
+        // Simulate 20261227100500 not yet applied (PGRST205)
+        return jsonResponse({ code: "PGRST205", message: "Could not find the table 'public.radio_upload_intents' in the schema cache" }, 404);
+      }
+      return jsonResponse([], 200);
+    };
+
+    return withMockFetch(mockSupaFetch, async () => {
+      const res = makeRes();
+      await handleRadioRequest(
+        makeReq({ method, url, token: validJwt, headers: { "x-schoolflow-school-id": user.schoolId }, body }),
+        res
+      );
+      return res.out;
+    });
+  };
+
+  // Transient 503 on bootstrap MUST return 503 (never silently wipe Postgres channels into fallback mode!)
+  const boot503 = await callPartialMigrationRadio(USERS.adminA, { method: "GET", url: "/api/radio?view=bootstrap", simulateBootstrap503: true });
+  assert.equal(boot503.statusCode, 503, "Transient Supabase 503 on bootstrap must NOT silently fall through to fallback");
+
+  // Partial migration (radio_channels exists, radio_upload_intents 404): authorized speaker succeeds!
+  const partialSpeakerOk = await callPartialMigrationRadio(USERS.teacherA, {
+    body: { action: "create_upload_intent", channelId: pgGroupId, mimeType: "audio/webm", fileSizeBytes: 4096, durationMs: 1500 },
+    memberRole: "speaker",
+  });
+  assert.equal(partialSpeakerOk.statusCode, 200, "Partial migration speaker MUST succeed without falling into empty fallback 403");
+
+  // Partial migration: listener is STILL denied with 403!
+  const partialListenerDenied = await callPartialMigrationRadio(USERS.teacherA, {
+    body: { action: "create_upload_intent", channelId: pgGroupId, mimeType: "audio/webm", fileSizeBytes: 4096, durationMs: 1500 },
+    memberRole: "listener",
+  });
+  assert.equal(partialListenerDenied.statusCode, 403, "Listener MUST be blocked in partial migration mode");
+  assert.equal(partialListenerDenied.json.code, "CHANNEL_TRANSMIT_DENIED");
+
+  // Partial migration: non-member is STILL denied with 403!
+  const partialNonMemberDenied = await callPartialMigrationRadio(USERS.bursarA, {
+    body: { action: "create_upload_intent", channelId: pgGroupId, mimeType: "audio/webm", fileSizeBytes: 4096, durationMs: 1500 },
+    memberRole: null,
+  });
+  assert.equal(partialNonMemberDenied.statusCode, 403, "Non-member MUST be blocked in partial migration mode");
+
+  // Partial migration: teacher on Broadcast is STILL denied with 403!
+  const partialTeacherBcDenied = await callPartialMigrationRadio(USERS.teacherA, {
+    body: { action: "create_upload_intent", channelId: pgBroadcastId, mimeType: "audio/webm", fileSizeBytes: 4096, durationMs: 1500 },
+    memberRole: "listener",
+  });
+  assert.equal(partialTeacherBcDenied.statusCode, 403);
+  assert.equal(partialTeacherBcDenied.json.code, "BROADCAST_LEADERSHIP_ONLY");
+
+  // --- ENGINE-LEVEL END-TO-END TESTS: Scenarios 5, 6, 7, 8, 9 (realtime), 10 (early cancel race), 12 (repeated PTT) ---
+  __resetFallbackRadioForTests();
+
+  const topicSubscribers = new Map();
+  let realtimeAuthTokensSet = [];
+  let authStateCallback = null;
+  let refreshCalls = 0;
+  let shouldFailRefresh = false;
+  let activeToken = validJwt;
+
+  function createEngineRealtimeDb(userId) {
+    return {
+      auth: {
+        refreshSession: async () => {
+          refreshCalls += 1;
+          if (shouldFailRefresh) {
+            return { data: { session: null }, error: new Error("Refresh token expired") };
+          }
+          activeToken = makeJwtWithExp(Math.floor(Date.now() / 1000) + 3600, userId);
+          return { data: { session: { access_token: activeToken } }, error: null };
+        },
+        getSession: async () => ({ data: { session: { access_token: activeToken } }, error: null }),
+        onAuthStateChange: (cb) => {
+          authStateCallback = cb;
+          return { data: { subscription: { unsubscribe: () => { authStateCallback = null; } } } };
+        },
+      },
+      realtime: {
+        setAuth: (tok) => {
+          realtimeAuthTokensSet.push(tok);
+        },
+      },
+      channel(topic) {
+        const sub = { topic, userId, broadcastHandlers: new Map(), pgHandlers: [], presenceHandlers: [] };
+        const ch = {
+          __sub: sub,
+          on(kind, filter, cb) {
+            if (kind === "broadcast") sub.broadcastHandlers.set(filter.event, cb);
+            if (kind === "postgres_changes") sub.pgHandlers.push({ filter, cb });
+            if (kind === "presence") sub.presenceHandlers.push(cb);
+            return ch;
+          },
+          subscribe(cb) {
+            if (!topicSubscribers.has(topic)) topicSubscribers.set(topic, new Set());
+            topicSubscribers.get(topic).add(sub);
+            cb?.("SUBSCRIBED");
+            return ch;
+          },
+          async track() { return "ok"; },
+          presenceState() { return {}; },
+          async send(msg) {
+            const set = topicSubscribers.get(topic) || new Set();
+            for (const peer of set) {
+              if (peer.userId === userId) continue;
+              const fn = peer.broadcastHandlers.get(msg.event);
+              if (fn) fn({ payload: msg.payload });
+            }
+            return "ok";
+          },
+        };
+        return ch;
+      },
+      removeChannel(ch) {
+        const set = topicSubscribers.get(ch?.__sub?.topic);
+        if (set) set.delete(ch.__sub);
+      },
+    };
+  }
+
+  const allEngineTracks = [];
+  let delayNextMicMs = 0;
+
+  class MockPC {
+    constructor() {
+      this.connectionState = "new";
+      this.iceConnectionState = "new";
+    }
+    addTrack() {}
+    async createOffer() { return { type: "offer", sdp: "v=0" }; }
+    async createAnswer() { return { type: "answer", sdp: "v=0" }; }
+    async setLocalDescription() {}
+    async setRemoteDescription() {
+      this.connectionState = "connected";
+      this.iceConnectionState = "connected";
+      this.onconnectionstatechange?.();
+    }
+    async addIceCandidate() {}
+    close() { this.connectionState = "closed"; }
+  }
+
+  class MockMR {
+    constructor(_stream, opts) {
+      this.mimeType = opts?.mimeType || "audio/webm";
+      this.state = "inactive";
+    }
+    start() { this.state = "recording"; }
+    stop() {
+      this.state = "inactive";
+      const blob = new Blob([new Uint8Array([1, 2, 3, 4, 5, 6])], { type: this.mimeType });
+      this.ondataavailable?.({ data: blob });
+      this.onstop?.();
+    }
+  }
+
+  const apiErrors = [];
+  let forceNextServer401 = false;
+  let bootstrapCount = 0;
+
+  const engineApiFetch = async (url, { method = "GET", headers = {}, body } = {}) => {
+    if (String(url).includes("view=bootstrap") || (method === "GET" && !String(url).includes("view="))) bootstrapCount += 1;
+    const authHeader = headers.Authorization || headers.authorization || "";
+    const bearer = authHeader.replace(/^Bearer\s+/i, "");
+
+    if (forceNextServer401) {
+      forceNextServer401 = false;
+      return new Response(JSON.stringify({ code: "SESSION_EXPIRED", error: "Session expired" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+
+    const parsedBody = typeof body === "string" ? JSON.parse(body) : body;
+    const out = await callRadioFallback(USERS.adminA, { method, url, body: parsedBody, token: bearer || validJwt });
+    return new Response(JSON.stringify(out.json || {}), {
+      status: out.statusCode || 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const engine = createRadioEngine({
+    db: createEngineRealtimeDb(USERS.adminA.id),
+    getSchoolId: () => SCHOOL_A,
+    getUserId: () => USERS.adminA.id,
+    getAccessToken: async () => activeToken,
+    apiFetch: engineApiFetch,
+    rtcpcFactory: () => new MockPC(),
+    getUserMediaFn: async () => {
+      if (delayNextMicMs > 0) {
+        const d = delayNextMicMs;
+        delayNextMicMs = 0;
+        await new Promise((r) => setTimeout(r, d));
+      }
+      const track = {
+        kind: "audio",
+        readyState: "live",
+        stopped: false,
+        stop() { this.readyState = "ended"; this.stopped = true; },
+      };
+      allEngineTracks.push(track);
+      return { getTracks: () => [track], getAudioTracks: () => [track] };
+    },
+    mediaRecorderFactory: (s, o) => new MockMR(s, o),
+    onError: (msg) => apiErrors.push(msg),
+  });
+
+  try {
+    await engine.start();
+    const priv1 = (await engine.openPrivateChannel(USERS.teacherA.id)).channelId;
+    const priv2 = (await engine.openPrivateChannel(USERS.securityA.id)).channelId;
+    const bcChan = engine.getSnapshot().channels.find((c) => c.channel_type === "broadcast")?.id;
+    assert.ok(priv1 && priv2 && bcChan);
+
+    // Scenario 5: Switching between channels clears per-channel ICE fallback & does NOT leak isEmergency
+    await engine.selectChannel(priv1);
+    engine.__testForceChannelIceFallback(priv1, 60_000);
+    assert.equal(engine.getSnapshot().webrtcFallbackActive, true);
+    const txFallback = await engine.startTransmission(priv1);
+    assert.equal(txFallback.ok, true);
+    assert.equal(txFallback.transportMode, "ptt_burst");
+    // Simulate cold start right before PTT release (calls create_upload_intent!)
+    __resetFallbackRadioForTests();
+    await engine.stopTransmission();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(apiErrors.length, 0, `No permission error should occur after cold start + ICE fallback: ${apiErrors.join("; ")}`);
+
+    // Switch to priv2 -> per-channel ICE fallback is NOT latched onto priv2!
+    await engine.selectChannel(priv2);
+    assert.equal(engine.getSnapshot().webrtcFallbackActive, false, "ICE fallback must NOT globally latch onto other channels");
+    const txPriv2 = await engine.startTransmission(priv2, { isEmergency: true });
+    assert.equal(txPriv2.ok, true);
+    assert.equal(txPriv2.transportMode, "webrtc", "Switching channels must restore live WebRTC transport");
+    await engine.stopTransmission();
+
+    // Scenario 6: Leave channel and rejoin cleanly
+    await engine.leaveChannel();
+    assert.equal(engine.getSnapshot().activeChannelId, "");
+    await engine.selectChannel(priv1);
+    assert.equal(engine.getSnapshot().activeChannelId, priv1);
+    assert.equal(engine.getSnapshot().webrtcFallbackActive, false, "Rejoining channel must clear stale ICE fallback");
+    const txAfterRejoin = await engine.startTransmission(priv1);
+    assert.equal(txAfterRejoin.ok, true);
+    await engine.stopTransmission();
+
+    // Scenario 7: Session expires (expired JWT + HTTP 401) -> auto-refreshes, syncs Realtime auth, and succeeds!
+    activeToken = expiredJwt;
+    forceNextServer401 = true;
+    const prevRefreshCalls = refreshCalls;
+    const txAfterRefresh = await engine.startTransmission(priv1);
+    assert.equal(txAfterRefresh.ok, true, "Expired JWT must auto-refresh and succeed without permission-denied error");
+    assert.ok(refreshCalls > prevRefreshCalls, "Engine must call auth.refreshSession()");
+    assert.ok(realtimeAuthTokensSet.length > 0, "Engine must sync refreshed JWT to Realtime via setAuth()");
+    await engine.stopTransmission();
+
+    // Auth state change TOKEN_REFRESHED syncs Realtime auth
+    const prevSetAuthCount = realtimeAuthTokensSet.length;
+    authStateCallback?.("TOKEN_REFRESHED", { access_token: makeJwtWithExp(Math.floor(Date.now() / 1000) + 7200) });
+    assert.ok(realtimeAuthTokensSet.length > prevSetAuthCount, "TOKEN_REFRESHED event must update Realtime auth");
+
+    // Scenario 8: Network disconnects and reconnects cleanly
+    const txBeforeOffline = await engine.startTransmission(priv2);
+    assert.equal(txBeforeOffline.ok, true);
+    assert.equal(engine.getSnapshot().transmitting, true);
+    await engine.__testHandleOffline();
+    assert.equal(engine.getSnapshot().transmitting, false, "Offline must immediately stop active transmission");
+    assert.equal(engine.getSnapshot().connectionState, "offline");
+    const prevBoot = bootstrapCount;
+    await engine.__testHandleOnline();
+    assert.notEqual(engine.getSnapshot().connectionState, "offline");
+    assert.ok(bootstrapCount > prevBoot, "Online reconnect must refresh Radio bootstrap");
+    const txAfterOnline = await engine.startTransmission(priv2);
+    assert.equal(txAfterOnline.ok, true, "Transmission must succeed after network reconnect");
+    await engine.stopTransmission();
+
+    // Scenario 9 (Realtime membership listener): radio_channel_members postgres_changes refreshes bootstrap
+    const schoolTopic = `radio-school:${SCHOOL_A}:presence`;
+    const subs = Array.from(topicSubscribers.get(schoolTopic) || []);
+    const memberChangeHandler = subs[0]?.pgHandlers?.find((h) => h.filter?.table === "radio_channel_members");
+    assert.ok(memberChangeHandler, "Engine must subscribe to radio_channel_members postgres_changes");
+    const beforePgBoot = bootstrapCount;
+    memberChangeHandler.cb({ eventType: "INSERT" });
+    await new Promise((r) => setTimeout(r, 320));
+    assert.ok(bootstrapCount > beforePgBoot, "Membership change event must trigger bootstrap refresh");
+
+    // Scenario 10 (Early PTT release race condition): releasing before getUserMedia resolves stops mic & releases floor
+    delayNextMicMs = 45;
+    const pendingTxPromise = engine.startTransmission(priv1);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(engine.getSnapshot().txStartPending, true, "txStartPending must be true while mic startup is in-flight");
+    await engine.stopTransmission();
+    const cancelledRes = await pendingTxPromise;
+    assert.equal(cancelledRes.ok, false);
+    assert.equal(cancelledRes.cancelled, true, "Early PTT release must cleanly cancel in-flight transmission");
+    assert.equal(engine.getSnapshot().transmitting, false);
+    assert.equal(engine.getSnapshot().hasLiveMicStream, false);
+
+    // Scenario 12: Repeated PTT sessions (6 consecutive start/stop cycles without page refresh)
+    assert.ok(apiErrors.some((e) => /connection dropped/i.test(e)), "Scenario 8 offline drop should notify user cleanly");
+    apiErrors.length = 0;
+    for (let i = 0; i < 6; i += 1) {
+      const targetId = i % 2 === 0 ? priv1 : bcChan;
+      await engine.selectChannel(targetId);
+      if (i >= 3) __resetFallbackRadioForTests(); // Cold-start during repeated bursts!
+      const resTx = await engine.startTransmission(targetId);
+      assert.equal(resTx.ok, true, `Repeated PTT cycle #${i + 1} must succeed`);
+      await engine.stopTransmission();
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(apiErrors.length, 0, `Zero errors expected across 6 repeated PTT sessions: ${apiErrors.join("; ")}`);
+    assert.ok(allEngineTracks.length > 0 && allEngineTracks.every((t) => t.stopped), "Every microphone track must be stopped after PTT release");
+
+    // Unrecoverable session expiry surfaces SESSION_EXPIRED (NOT permission denied!)
+    shouldFailRefresh = true;
+    activeToken = expiredJwt;
+    forceNextServer401 = true;
+    const expiredTx = await engine.startTransmission(priv1);
+    assert.equal(expiredTx.ok, false);
+    assert.match(String(expiredTx.error || ""), /session expired|sign in/i, "Unrecoverable expiry must clearly state session expired, not permission denied");
+  } finally {
+    await engine.stop();
+  }
+
+  // --- SQL HARDENING MIGRATION CONTRACT VERIFICATION ---
+  const hardeningSqlPath = path.resolve(process.cwd(), "supabase/migrations/20261231100000_schoolflow_radio_auth_and_rls_hardening.sql");
+  assert.ok(fs.existsSync(hardeningSqlPath), "Staging Radio hardening migration must exist");
+  const sql = fs.readFileSync(hardeningSqlPath, "utf8");
+  assert.match(sql, /pg_catalog\.regexp_replace\(pg_catalog\.lower\(pg_catalog\.btrim\(sm\.role_key\)\), '\[\\s-\]\+', '_', 'g'\)/, "Role lookup must normalize hyphens/spaces");
+  assert.match(sql, /ORDER BY sm\.created_at ASC/, "Role lookup must be deterministic");
+  assert.match(sql, /created_by = \(SELECT auth\.uid\(\)\)/, "radio_channels_select_authorized must allow creator INSERT RETURNING");
+  assert.match(sql, /trg_radio_channel_members_guard_role_update/, "Must guard against non-leadership member_role self-escalation");
+  assert.match(sql, /c\.school_id = radio_upload_intents\.school_id/, "radio_upload_intents insert policy must bind school_id to channel");
+  assert.match(sql, /c\.school_id = radio_voice_messages\.school_id/, "radio_voice_messages insert policy must bind school_id to channel");
+  assert.match(sql, /WHEN public\.radio_channel_members\.member_role = 'listener' THEN 'member'/, "ensure_private_channel must restore member talk permission on conflict");
+});
+
+
 

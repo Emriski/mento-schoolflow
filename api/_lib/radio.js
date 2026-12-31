@@ -54,6 +54,25 @@ function cleanText(val, maxLen = 80) {
     .slice(0, maxLen);
 }
 
+function buildDeterministicRadioUuid(seed) {
+  const bytes = crypto.createHash("sha256").update(String(seed || "")).digest().subarray(0, 16);
+  // RFC 4122 version 5 / variant 1 format so deterministic IDs pass strict UUID validation
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+export function getDeterministicBroadcastChannelId(schoolId) {
+  return buildDeterministicRadioUuid(`schoolflow-radio:v1:broadcast:${String(schoolId || "").trim().toLowerCase()}:school-broadcast`);
+}
+
+export function getDeterministicPrivateChannelId(schoolId, userA, userB) {
+  const pairKey = buildDirectPairKey(userA, userB);
+  if (!pairKey) return "";
+  return buildDeterministicRadioUuid(`schoolflow-radio:v1:private:${String(schoolId || "").trim().toLowerCase()}:${pairKey}`);
+}
+
 function isMissingRadioSchemaError(status, text) {
   const s = String(text || "");
   return (
@@ -64,8 +83,22 @@ function isMissingRadioSchemaError(status, text) {
     s.includes("42883") ||
     s.includes("Could not find the table") ||
     s.includes("Could not find the function") ||
-    s.includes("does not exist")
+    /relation\s+"[^"]+"\s+does not exist/i.test(s) ||
+    /function\s+[^\s]+\s+does not exist/i.test(s)
   );
+}
+
+function isSupabaseAuthError(status, text) {
+  if (status === 401) return true;
+  const s = String(text || "");
+  return s.includes("PGRST301") || /jwt\s+expired|invalid\s+jwt|bad_jwt/i.test(s);
+}
+
+function sendSessionExpired(res) {
+  return sendJson(res, 401, {
+    code: "SESSION_EXPIRED",
+    error: "Your sign-in session has expired. Please refresh or sign in again to continue using SchoolFlow Radio.",
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -353,15 +386,19 @@ async function dispatchRadioNotifications({
   }
 }
 
-// Ensure fallback School-Wide Broadcast channel exists
+// Ensure fallback School-Wide Broadcast channel exists with a deterministic per-school UUID
+// so serverless cold starts / horizontal scaling never orphan active broadcast sessions.
 function ensureFallbackBroadcastChannel(schoolId, creatorUserId) {
   const schoolChans = getFallbackSchoolChannels(schoolId);
+  const id = getDeterministicBroadcastChannelId(schoolId);
+  if (schoolChans.has(id)) {
+    return schoolChans.get(id);
+  }
   for (const ch of schoolChans.values()) {
     if (ch.channel_type === "broadcast" && ch.slug === "school-broadcast") {
       return ch;
     }
   }
-  const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const ch = {
     id,
@@ -382,6 +419,101 @@ function ensureFallbackBroadcastChannel(schoolId, creatorUserId) {
   schoolChans.set(id, ch);
   getFallbackLock(id, schoolId);
   return ch;
+}
+
+// Ensure fallback 1:1 Private channel exists with a deterministic per-school, per-pair UUID.
+// Only called after verifying BOTH participants are active staff in the exact same school.
+function ensureFallbackPrivateChannel(schoolId, userId, targetUserId, targetName = "Staff Member") {
+  const pairKey = buildDirectPairKey(userId, targetUserId);
+  const id = getDeterministicPrivateChannelId(schoolId, userId, targetUserId);
+  const schoolChans = getFallbackSchoolChannels(schoolId);
+  let ch =
+    schoolChans.get(id) ||
+    [...schoolChans.values()].find((c) => c.channel_type === "private" && c.direct_pair_key === pairKey);
+  if (!ch) {
+    const now = new Date().toISOString();
+    ch = {
+      id,
+      school_id: schoolId,
+      channel_type: "private",
+      channel_category: "private",
+      name: targetName || "Direct Radio",
+      description: null,
+      slug: null,
+      direct_pair_key: pairKey,
+      allow_teachers_talk: true,
+      emergency_override_dnd: false,
+      is_archived: false,
+      created_by: userId,
+      created_at: now,
+      updated_at: now,
+    };
+    schoolChans.set(id, ch);
+    const mems = new Map();
+    mems.set(userId, {
+      channel_id: id,
+      school_id: schoolId,
+      user_id: userId,
+      member_role: "member",
+      muted: false,
+    });
+    mems.set(targetUserId, {
+      channel_id: id,
+      school_id: schoolId,
+      user_id: targetUserId,
+      member_role: "member",
+      muted: false,
+    });
+    fallbackMembersByChannel.set(id, mems);
+    getFallbackLock(id, schoolId);
+  }
+  return ch;
+}
+
+// Safely resolve or re-hydrate ONLY deterministic Broadcast or verified same-school 1:1 Private
+// channels after serverless instance recycles. Never re-hydrates unknown, cross-school, or
+// removed group channels.
+function resolveFallbackChannelForUser({ schoolId, userId, channelId, staffList }) {
+  const schoolChans = getFallbackSchoolChannels(schoolId);
+  const existing = schoolChans.get(channelId);
+  if (existing) return existing;
+
+  if (channelId === getDeterministicBroadcastChannelId(schoolId)) {
+    return ensureFallbackBroadcastChannel(schoolId, userId);
+  }
+
+  for (const person of Array.isArray(staffList) ? staffList : []) {
+    if (!person?.user_id || person.user_id === userId || !isRadioStaffRole(person.role)) continue;
+    if (getDeterministicPrivateChannelId(schoolId, userId, person.user_id) === channelId) {
+      return ensureFallbackPrivateChannel(schoolId, userId, person.user_id, person.full_name);
+    }
+  }
+  return null;
+}
+
+function sendFallbackTransmitDenied(res, ch, userId, userRole, schoolId) {
+  if (!ch) {
+    return sendJson(res, 403, {
+      code: "CHANNEL_NOT_FOUND_OR_DENIED",
+      error: "This radio channel is no longer available or you do not have access to it. Refresh your channel list and try again.",
+    });
+  }
+  if (ch.school_id !== schoolId || ch.is_archived) {
+    return sendJson(res, 403, {
+      code: "CHANNEL_ACCESS_DENIED",
+      error: "You do not have access to this radio channel.",
+    });
+  }
+  if (ch.channel_type === "broadcast" && !canSendSchoolBroadcast(userRole)) {
+    return sendJson(res, 403, {
+      code: "BROADCAST_LEADERSHIP_ONLY",
+      error: "Only school administrators and head teachers can broadcast to the whole school.",
+    });
+  }
+  return sendJson(res, 403, {
+    code: "CHANNEL_TRANSMIT_DENIED",
+    error: "You do not have permission to send audio to this channel.",
+  });
 }
 
 function canUserAccessFallbackChannel(channel, userId, schoolId) {
@@ -474,7 +606,9 @@ export async function handleRadioRequest(req, res) {
   try {
     auth = await authenticateSupabaseRequest(req);
   } catch (err) {
-    return sendJson(res, err?.statusCode || 401, {
+    const status = err?.statusCode || 401;
+    return sendJson(res, status, {
+      code: err?.code || (status === 401 ? "SESSION_EXPIRED" : "AUTH_DENIED"),
       error: err?.message || "Sign in is required to use SchoolFlow Radio.",
     });
   }
@@ -576,6 +710,9 @@ export async function handleRadioRequest(req, res) {
             })),
           });
         }
+        if (isSupabaseAuthError(msgRes.status, msgRes.text)) {
+          return sendSessionExpired(res);
+        }
         if (isMissingRadioSchemaError(msgRes.status, msgRes.text)) {
           useFallback = true;
         } else {
@@ -584,10 +721,17 @@ export async function handleRadioRequest(req, res) {
       }
 
       // Fallback store messages
-      const schoolChans = getFallbackSchoolChannels(auth.schoolId);
-      const ch = schoolChans.get(channelId);
+      const ch = resolveFallbackChannelForUser({
+        schoolId: auth.schoolId,
+        userId: auth.userId,
+        channelId,
+        staffList,
+      });
       if (!canUserAccessFallbackChannel(ch, auth.userId, auth.schoolId)) {
-        return sendJson(res, 403, { error: "You do not have access to this radio channel." });
+        return sendJson(res, 403, {
+          code: ch ? "CHANNEL_ACCESS_DENIED" : "CHANNEL_NOT_FOUND_OR_DENIED",
+          error: "You do not have access to this radio channel.",
+        });
       }
       const nowMs = Date.now();
       const list = (fallbackVoiceMessagesByChannel.get(channelId) || [])
@@ -753,11 +897,26 @@ export async function handleRadioRequest(req, res) {
             channels,
           });
         }
+        if (isSupabaseAuthError(chRes.status, chRes.text)) {
+          return sendSessionExpired(res);
+        }
         if (isMissingRadioSchemaError(chRes.status, chRes.text)) {
           useFallback = true;
+        } else {
+          return sendJson(res, chRes.status || 503, {
+            code: "RADIO_BOOTSTRAP_ERROR",
+            error: chRes.json?.message || "Could not load your radio channels right now. Please try again.",
+          });
         }
+      } else if (isSupabaseAuthError(ensureBc.status, ensureBc.text)) {
+        return sendSessionExpired(res);
       } else if (isMissingRadioSchemaError(ensureBc.status, ensureBc.text)) {
         useFallback = true;
+      } else {
+        return sendJson(res, ensureBc.status || 503, {
+          code: "RADIO_BOOTSTRAP_ERROR",
+          error: ensureBc.json?.message || "Could not initialize SchoolFlow Radio channels right now.",
+        });
       }
     }
 
@@ -900,6 +1059,9 @@ export async function handleRadioRequest(req, res) {
           peer: targetStaff,
         });
       }
+      if (isSupabaseAuthError(rpcRes.status, rpcRes.text)) {
+        return sendSessionExpired(res);
+      }
       if (!isMissingRadioSchemaError(rpcRes.status, rpcRes.text)) {
         return sendJson(res, rpcRes.status || 403, {
           error: rpcRes.json?.message || "Could not open private radio channel.",
@@ -908,49 +1070,7 @@ export async function handleRadioRequest(req, res) {
     }
 
     // Fallback deterministic 1:1 private channel
-    const pairKey = buildDirectPairKey(auth.userId, targetUserId);
-    const schoolChans = getFallbackSchoolChannels(auth.schoolId);
-    let ch = [...schoolChans.values()].find(
-      (c) => c.channel_type === "private" && c.direct_pair_key === pairKey
-    );
-    if (!ch) {
-      const id = crypto.randomUUID();
-      const now = new Date().toISOString();
-      ch = {
-        id,
-        school_id: auth.schoolId,
-        channel_type: "private",
-        channel_category: "private",
-        name: targetStaff.full_name,
-        description: null,
-        slug: null,
-        direct_pair_key: pairKey,
-        allow_teachers_talk: true,
-        emergency_override_dnd: false,
-        is_archived: false,
-        created_by: auth.userId,
-        created_at: now,
-        updated_at: now,
-      };
-      schoolChans.set(id, ch);
-      const mems = new Map();
-      mems.set(auth.userId, {
-        channel_id: id,
-        school_id: auth.schoolId,
-        user_id: auth.userId,
-        member_role: "member",
-        muted: false,
-      });
-      mems.set(targetUserId, {
-        channel_id: id,
-        school_id: auth.schoolId,
-        user_id: targetUserId,
-        member_role: "member",
-        muted: false,
-      });
-      fallbackMembersByChannel.set(id, mems);
-      getFallbackLock(id, auth.schoolId);
-    }
+    const ch = ensureFallbackPrivateChannel(auth.schoolId, auth.userId, targetUserId, targetStaff.full_name);
     return sendJson(res, 200, {
       storage: "fallback",
       channelId: ch.id,
@@ -1038,7 +1158,7 @@ export async function handleRadioRequest(req, res) {
           member_role: uid === auth.userId ? "owner" : "member",
           added_by: auth.userId,
         }));
-        await fetchJsonSafe(`${url}/rest/v1/radio_channel_members`, {
+        const memberInsertRes = await fetchJsonSafe(`${url}/rest/v1/radio_channel_members`, {
           method: "POST",
           headers: {
             ...makeSupabaseHeaders(anonKey, token, { prefer: "resolution=ignore-duplicates,return=minimal" }),
@@ -1046,7 +1166,18 @@ export async function handleRadioRequest(req, res) {
           },
           body: JSON.stringify(memberRows),
         });
+        if (isSupabaseAuthError(memberInsertRes.status, memberInsertRes.text)) {
+          return sendSessionExpired(res);
+        }
+        if (!memberInsertRes.ok && !isMissingRadioSchemaError(memberInsertRes.status, memberInsertRes.text)) {
+          return sendJson(res, memberInsertRes.status || 403, {
+            error: memberInsertRes.json?.message || "Channel created, but staff memberships could not be saved.",
+          });
+        }
         return sendJson(res, 201, { storage: "supabase", channel: created });
+      }
+      if (isSupabaseAuthError(createRes.status, createRes.text)) {
+        return sendSessionExpired(res);
       }
       if (!isMissingRadioSchemaError(createRes.status, createRes.text)) {
         return sendJson(res, createRes.status || 400, {
@@ -1323,31 +1454,55 @@ export async function handleRadioRequest(req, res) {
           }
           return sendJson(res, 200, { storage: "supabase", acquired: true, lock: row });
         }
+        if (isSupabaseAuthError(lockRpc.status, lockRpc.text)) {
+          return sendSessionExpired(res);
+        }
         if (!isMissingRadioSchemaError(lockRpc.status, lockRpc.text)) {
           return sendJson(res, lockRpc.status || 403, {
+            code: lockRpc.status === 403 ? "CHANNEL_TRANSMIT_DENIED" : "FLOOR_DENIED",
             error: lockRpc.json?.message || "Could not acquire radio transmission floor.",
           });
         }
+      } else if (isSupabaseAuthError(chRes.status, chRes.text)) {
+        return sendSessionExpired(res);
       } else if (!isMissingRadioSchemaError(chRes.status, chRes.text)) {
-        return sendJson(res, 403, { error: "You do not have access to this radio channel." });
+        return sendJson(res, 403, {
+          code: "CHANNEL_ACCESS_DENIED",
+          error: "You do not have access to this radio channel.",
+        });
       }
     }
 
-    // Fallback atomic floor-lock enforcement
-    const ch = getFallbackSchoolChannels(auth.schoolId).get(channelId);
+    // Fallback atomic floor-lock enforcement (with deterministic Broadcast/Private re-hydration)
+    const ch = resolveFallbackChannelForUser({
+      schoolId: auth.schoolId,
+      userId: auth.userId,
+      channelId,
+      staffList,
+    });
     if (!canUserAccessFallbackChannel(ch, auth.userId, auth.schoolId)) {
-      return sendJson(res, 403, { error: "You do not have access to this radio channel." });
+      return sendJson(res, 403, {
+        code: ch ? "CHANNEL_ACCESS_DENIED" : "CHANNEL_NOT_FOUND_OR_DENIED",
+        error: ch
+          ? "You do not have access to this radio channel."
+          : "This radio channel is no longer available or you do not have access to it. Refresh your channel list and try again.",
+      });
     }
     if (ch.channel_type === "broadcast" && !canSendSchoolBroadcast(normalizedRole)) {
       return sendJson(res, 403, {
+        code: "BROADCAST_LEADERSHIP_ONLY",
         error: "Only school administrators and head teachers can broadcast to the whole school.",
       });
     }
     if (!canUserTransmitFallbackChannel(ch, auth.userId, normalizedRole, auth.schoolId)) {
-      return sendJson(res, 403, { error: "You do not have permission to transmit on this channel." });
+      return sendJson(res, 403, {
+        code: "CHANNEL_TRANSMIT_DENIED",
+        error: "You do not have permission to transmit on this channel.",
+      });
     }
     if (isEmergency && (ch.channel_type !== "broadcast" || !canSendEmergencyBroadcast(normalizedRole))) {
       return sendJson(res, 403, {
+        code: "BROADCAST_LEADERSHIP_ONLY",
         error: "Emergency broadcasts are restricted to school administrators and head teachers on the broadcast channel.",
       });
     }
@@ -1429,6 +1584,9 @@ export async function handleRadioRequest(req, res) {
         }),
       });
       if (rpc.ok) return sendJson(res, 200, { storage: "supabase", lock_expires_at: rpc.json });
+      if (isSupabaseAuthError(rpc.status, rpc.text)) {
+        return sendSessionExpired(res);
+      }
       if (!isMissingRadioSchemaError(rpc.status, rpc.text)) {
         return sendJson(res, rpc.status || 409, { error: "Transmission floor lock expired." });
       }
@@ -1459,12 +1617,20 @@ export async function handleRadioRequest(req, res) {
         }),
       });
       if (rpc.ok) return sendJson(res, 200, { storage: "supabase", released: Boolean(rpc.json) });
+      if (isSupabaseAuthError(rpc.status, rpc.text)) {
+        return sendSessionExpired(res);
+      }
       if (!isMissingRadioSchemaError(rpc.status, rpc.text)) {
         return sendJson(res, rpc.status || 403, { error: "Could not release channel floor." });
       }
     }
 
-    const ch = getFallbackSchoolChannels(auth.schoolId).get(channelId);
+    const ch = resolveFallbackChannelForUser({
+      schoolId: auth.schoolId,
+      userId: auth.userId,
+      channelId,
+      staffList,
+    });
     if (!ch) return sendJson(res, 404, { error: "Channel not found." });
     const lock = getFallbackLock(channelId, auth.schoolId);
     if (
@@ -1575,7 +1741,10 @@ export async function handleRadioRequest(req, res) {
       if (chRes.ok && Array.isArray(chRes.json) && chRes.json[0]) {
         const ch = chRes.json[0];
         if (ch.channel_type === "broadcast" && !canSendSchoolBroadcast(normalizedRole)) {
-          return sendJson(res, 403, { error: "Only school leadership can upload broadcast audio." });
+          return sendJson(res, 403, {
+            code: "BROADCAST_LEADERSHIP_ONLY",
+            error: "Only school leadership can upload broadcast audio.",
+          });
         }
         const intentRes = await fetchJsonSafe(`${url}/rest/v1/radio_upload_intents`, {
           method: "POST",
@@ -1629,19 +1798,78 @@ export async function handleRadioRequest(req, res) {
             },
           });
         }
+        if (isSupabaseAuthError(intentRes.status, intentRes.text)) {
+          return sendSessionExpired(res);
+        }
         if (!isMissingRadioSchemaError(intentRes.status, intentRes.text)) {
           return sendJson(res, intentRes.status || 403, {
-            error: intentRes.json?.message || "Not authorized to upload voice audio to this channel.",
+            code: intentRes.status === 403 ? "CHANNEL_TRANSMIT_DENIED" : "UPLOAD_INTENT_DENIED",
+            error: intentRes.json?.message || "You do not have permission to send audio to this channel.",
           });
         }
+        // Partial migration state: radio_channels exists in Postgres, but radio_upload_intents
+        // (20261227100500) is not applied yet. Verify channel transmit authorization directly
+        // against Postgres membership before allowing fallback voice-clip relay!
+        let pgCanTransmit = false;
+        if (ch.channel_type === "broadcast") {
+          pgCanTransmit = canSendSchoolBroadcast(normalizedRole);
+        } else {
+          const memCheck = await fetchJsonSafe(
+            `${url}/rest/v1/radio_channel_members?channel_id=eq.${encodeURIComponent(
+              channelId
+            )}&school_id=eq.${encodeURIComponent(auth.schoolId)}&user_id=eq.${encodeURIComponent(
+              auth.userId
+            )}&limit=1&select=member_role`,
+            { method: "GET", headers: userHeaders }
+          );
+          if (isSupabaseAuthError(memCheck.status, memCheck.text)) {
+            return sendSessionExpired(res);
+          }
+          const myMem = Array.isArray(memCheck.json) ? memCheck.json[0] : null;
+          pgCanTransmit = Boolean(myMem && myMem.member_role !== "listener");
+        }
+        if (!pgCanTransmit) {
+          return sendJson(res, 403, {
+            code: ch.channel_type === "broadcast" ? "BROADCAST_LEADERSHIP_ONLY" : "CHANNEL_TRANSMIT_DENIED",
+            error:
+              ch.channel_type === "broadcast"
+                ? "Only school administrators and head teachers can broadcast to the whole school."
+                : "You do not have permission to send audio to this channel.",
+          });
+        }
+        // Mirror verified Postgres channel into fallback store strictly for this verified member
+        const schoolChans = getFallbackSchoolChannels(auth.schoolId);
+        if (!schoolChans.has(ch.id)) {
+          schoolChans.set(ch.id, { ...ch });
+        }
+        if (ch.channel_type !== "broadcast") {
+          if (!fallbackMembersByChannel.has(ch.id)) fallbackMembersByChannel.set(ch.id, new Map());
+          fallbackMembersByChannel.get(ch.id).set(auth.userId, {
+            channel_id: ch.id,
+            school_id: auth.schoolId,
+            user_id: auth.userId,
+            member_role: "member",
+            muted: false,
+          });
+        }
+      } else if (isSupabaseAuthError(chRes.status, chRes.text)) {
+        return sendSessionExpired(res);
       } else if (!isMissingRadioSchemaError(chRes.status, chRes.text)) {
-        return sendJson(res, 403, { error: "Channel not found or access denied." });
+        return sendJson(res, 403, {
+          code: "CHANNEL_ACCESS_DENIED",
+          error: "Channel not found or access denied.",
+        });
       }
     }
 
-    const ch = getFallbackSchoolChannels(auth.schoolId).get(channelId);
+    const ch = resolveFallbackChannelForUser({
+      schoolId: auth.schoolId,
+      userId: auth.userId,
+      channelId,
+      staffList,
+    });
     if (!canUserTransmitFallbackChannel(ch, auth.userId, normalizedRole, auth.schoolId)) {
-      return sendJson(res, 403, { error: "You do not have permission to send audio to this channel." });
+      return sendFallbackTransmitDenied(res, ch, auth.userId, normalizedRole, auth.schoolId);
     }
     const intentId = crypto.randomUUID();
     const intent = {
@@ -1793,6 +2021,9 @@ export async function handleRadioRequest(req, res) {
 
         return sendJson(res, 201, { storage: "supabase", message: { ...saved, listened: true } });
       }
+      if (isSupabaseAuthError(intentRes.status, intentRes.text)) {
+        return sendSessionExpired(res);
+      }
       if (!isMissingRadioSchemaError(intentRes.status, intentRes.text)) {
         return sendJson(res, 404, { error: "Upload intent not found." });
       }
@@ -1818,9 +2049,14 @@ export async function handleRadioRequest(req, res) {
       return sendJson(res, 400, { error: clipCheck.error });
     }
 
-    const ch = getFallbackSchoolChannels(auth.schoolId).get(intent.channel_id);
+    const ch = resolveFallbackChannelForUser({
+      schoolId: auth.schoolId,
+      userId: auth.userId,
+      channelId: intent.channel_id,
+      staffList,
+    });
     if (!canUserTransmitFallbackChannel(ch, auth.userId, normalizedRole, auth.schoolId)) {
-      return sendJson(res, 403, { error: "You do not have permission to post audio to this channel." });
+      return sendFallbackTransmitDenied(res, ch, auth.userId, normalizedRole, auth.schoolId);
     }
 
     const retentionDays = getFallbackSettings(auth.schoolId).voice_retention_days;
@@ -1909,6 +2145,9 @@ export async function handleRadioRequest(req, res) {
         }
         return sendJson(res, 502, { error: "Could not generate secure audio playback link." });
       }
+      if (isSupabaseAuthError(msgRes.status, msgRes.text)) {
+        return sendSessionExpired(res);
+      }
       if (!isMissingRadioSchemaError(msgRes.status, msgRes.text)) {
         return sendJson(res, 403, { error: "Voice message not found or access denied." });
       }
@@ -1926,7 +2165,12 @@ export async function handleRadioRequest(req, res) {
     if (!found || found.school_id !== auth.schoolId) {
       return sendJson(res, 403, { error: "Voice message not found or access denied." });
     }
-    const ch = getFallbackSchoolChannels(auth.schoolId).get(found.channel_id);
+    const ch = resolveFallbackChannelForUser({
+      schoolId: auth.schoolId,
+      userId: auth.userId,
+      channelId: found.channel_id,
+      staffList,
+    });
     if (!canUserAccessFallbackChannel(ch, auth.userId, auth.schoolId)) {
       return sendJson(res, 403, { error: "You do not have permission to listen to this channel." });
     }

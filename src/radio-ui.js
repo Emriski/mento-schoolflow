@@ -992,7 +992,8 @@ export function mountSchoolFlowRadio({
     });
 
     const releasePtt = () => {
-      if (engine.getSnapshot().transmitting) {
+      const snap = engine.getSnapshot();
+      if (snap.transmitting || snap.txStartPending) {
         stopPttClock();
         engine.stopTransmission().catch(() => {});
       }

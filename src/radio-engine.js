@@ -110,6 +110,32 @@ function mapMicErrorMessage(err) {
   return err?.message || "Could not start your microphone for transmission.";
 }
 
+const ICE_FALLBACK_TTL_MS = 2 * 60 * 1000; // 2 minutes per channel; never permanently latched globally
+
+function isJwtExpiringSoon(token, skewSeconds = 45) {
+  const raw = String(token || "").trim();
+  if (!raw.startsWith("eyJ")) return false;
+  const parts = raw.split(".");
+  if (parts.length < 2) return false;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const decodedStr =
+      typeof atob === "function"
+        ? atob(padded)
+        : typeof Buffer !== "undefined"
+          ? Buffer.from(padded, "base64").toString("utf8")
+          : "";
+    if (!decodedStr) return false;
+    const payload = JSON.parse(decodedStr);
+    const expSec = Number(payload?.exp || 0);
+    if (!Number.isFinite(expSec) || expSec <= 0) return false;
+    return expSec * 1000 <= Date.now() + skewSeconds * 1000;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Create a self-contained SchoolFlow Radio engine for one authenticated staff session.
  * All external media/network primitives can be injected for deterministic automated testing.
@@ -119,6 +145,7 @@ export function createRadioEngine({
   getSchoolId,
   getUserId,
   getAccessToken,
+  refreshAccessToken,
   apiFetch,
   rtcpcFactory,
   getUserMediaFn,
@@ -143,13 +170,17 @@ export function createRadioEngine({
   let connectionState = "disconnected"; // disconnected | connecting | connected | reconnecting | offline
   let iceServers = RADIO_DEFAULT_STUN_SERVERS.map((s) => ({ ...s }));
   let turnEnabled = false;
-  let webrtcFallbackActive = false;
+  // Per-channel expiring ICE fallback timestamps (channelId -> expiresAtMs) so one flaky peer
+  // never permanently disables WebRTC across other channels or after reconnecting.
+  const iceFallbackUntilByChannel = new Map();
 
   // Live Realtime Presence map: userId -> { userId, fullName, role, availability, statusNote, activeChannelId, online }
   const onlinePresenceByUser = new Map();
 
   // Active PTT Transmission state
   let transmitting = false;
+  let txStartPending = false;
+  let txStartSeq = 0;
   let transmittingChannelId = "";
   let activeTransmissionId = "";
   let activeTransportMode = "webrtc"; // 'webrtc' | 'ptt_burst'
@@ -183,13 +214,37 @@ export function createRadioEngine({
   // WebRTC PeerConnections keyed by `${channelId}:${remoteUserId}`
   const peers = new Map(); // key -> { pc, channelId, remoteUserId, role: 'sender'|'receiver', stream, audioEl, pendingCandidates, connected }
 
-  // Supabase Realtime channels
+  // Supabase Realtime & Auth subscriptions
   let schoolChannel = null;
   let activeSignalChannel = null;
   let activeSignalChannelId = "";
+  let authSubscription = null;
   let reconnectAttempts = 0;
   let reconnectTimer = null;
   let pollFallbackTimer = null;
+  let bootstrapRefreshTimer = null;
+  let inflightTokenRefresh = null;
+
+  function isChannelWebrtcFallbackActive(channelId) {
+    if (!channelId) return false;
+    const exp = iceFallbackUntilByChannel.get(channelId) || 0;
+    if (!exp) return false;
+    if (exp <= Date.now()) {
+      iceFallbackUntilByChannel.delete(channelId);
+      return false;
+    }
+    return true;
+  }
+
+  function markChannelWebrtcFallback(channelId) {
+    if (!channelId) return;
+    iceFallbackUntilByChannel.set(channelId, Date.now() + ICE_FALLBACK_TTL_MS);
+  }
+
+  function clearChannelWebrtcFallback(channelId) {
+    if (!channelId) return;
+    iceFallbackUntilByChannel.delete(channelId);
+  }
 
   function emitState() {
     if (typeof onStateChange === "function") {
@@ -204,16 +259,91 @@ export function createRadioEngine({
     }
   }
 
-  async function requestApi(path, { method = "GET", body = null } = {}) {
-    const token = typeof getAccessToken === "function" ? await getAccessToken() : "";
-    const sid = schoolId || (typeof getSchoolId === "function" ? getSchoolId() : "");
-    if (!token || !sid) {
-      throw new Error("Sign in to your staff workspace to use SchoolFlow Radio.");
+  function syncRealtimeAuth(token) {
+    if (token && db?.realtime && typeof db.realtime.setAuth === "function") {
+      try {
+        db.realtime.setAuth(token);
+      } catch {
+        // Ignore if realtime client has not initialized socket yet
+      }
+    }
+  }
+
+  async function getFreshAccessToken({ forceRefresh = false } = {}) {
+    let token = "";
+    if (!forceRefresh && typeof getAccessToken === "function") {
+      token = String((await getAccessToken()) || "").trim();
+    }
+    if (!token || forceRefresh || isJwtExpiringSoon(token)) {
+      if (!inflightTokenRefresh) {
+        inflightTokenRefresh = (async () => {
+          try {
+            if (typeof refreshAccessToken === "function") {
+              const refreshed = String((await refreshAccessToken()) || "").trim();
+              if (refreshed) {
+                syncRealtimeAuth(refreshed);
+                return refreshed;
+              }
+            }
+            if (db?.auth && typeof db.auth.refreshSession === "function") {
+              const { data } = await db.auth.refreshSession();
+              const refreshed = String(data?.session?.access_token || "").trim();
+              if (refreshed) {
+                syncRealtimeAuth(refreshed);
+                return refreshed;
+              }
+            }
+          } catch {
+            // Fall through to getAccessToken fallback below
+          }
+          if (typeof getAccessToken === "function") {
+            const fallbackTok = String((await getAccessToken()) || "").trim();
+            if (fallbackTok) {
+              syncRealtimeAuth(fallbackTok);
+              return fallbackTok;
+            }
+          }
+          return "";
+        })().finally(() => {
+          inflightTokenRefresh = null;
+        });
+      }
+      const refreshedToken = await inflightTokenRefresh;
+      if (refreshedToken) {
+        token = refreshedToken;
+      }
+    }
+    return token;
+  }
+
+  async function requestApi(path, { method = "GET", body = null, _retriedAuth = false } = {}) {
+    const latestSid =
+      (typeof getSchoolId === "function" ? String(getSchoolId() || "").trim() : "") || schoolId;
+    const latestUid =
+      (typeof getUserId === "function" ? String(getUserId() || "").trim() : "") || userId;
+    if (latestSid && schoolId && latestSid !== schoolId) {
+      // School workspace changed dynamically: reset cached channel state to prevent cross-school stale IDs
+      schoolId = latestSid;
+      channels = [];
+      activeChannelId = "";
+      messagesByChannel.clear();
+      iceFallbackUntilByChannel.clear();
+    } else if (latestSid) {
+      schoolId = latestSid;
+    }
+    if (latestUid) userId = latestUid;
+
+    const token = await getFreshAccessToken({ forceRefresh: _retriedAuth });
+    if (!token || !schoolId) {
+      const err = new Error("Your sign-in session has expired. Please sign in again to continue using SchoolFlow Radio.");
+      err.statusCode = 401;
+      err.code = "SESSION_EXPIRED";
+      throw err;
     }
     const fetcher = typeof apiFetch === "function" ? apiFetch : fetch;
     const headers = {
       Authorization: `Bearer ${token}`,
-      "x-schoolflow-school-id": sid,
+      "x-schoolflow-school-id": schoolId,
       "x-schoolflow-portal": "staff",
       Accept: "application/json",
     };
@@ -224,10 +354,23 @@ export function createRadioEngine({
     }
     const res = await fetcher(path, opts);
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && !_retriedAuth) {
+      const refreshed = await getFreshAccessToken({ forceRefresh: true });
+      if (refreshed && refreshed !== token) {
+        return await requestApi(path, { method, body, _retriedAuth: true });
+      }
+      const err = new Error(
+        data?.error || "Your sign-in session has expired. Please sign in again to continue using SchoolFlow Radio."
+      );
+      err.statusCode = 401;
+      err.code = "SESSION_EXPIRED";
+      err.payload = data;
+      throw err;
+    }
     if (!res.ok) {
       const err = new Error(data?.error || `Radio request failed (${res.status}).`);
       err.statusCode = res.status;
-      err.code = data?.code || "";
+      err.code = data?.code || (res.status === 401 ? "SESSION_EXPIRED" : "");
       err.payload = data;
       throw err;
     }
@@ -438,7 +581,7 @@ export function createRadioEngine({
       const st = pc.connectionState || pc.iceConnectionState;
       if (st === "connected" || st === "completed") {
         entry.connected = true;
-        webrtcFallbackActive = false;
+        clearChannelWebrtcFallback(channelId);
         if (iceFallbackTimer) {
           clearTimeout(iceFallbackTimer);
           iceFallbackTimer = null;
@@ -446,7 +589,7 @@ export function createRadioEngine({
         emitState();
       } else if (st === "failed") {
         entry.connected = false;
-        webrtcFallbackActive = true;
+        markChannelWebrtcFallback(channelId);
         emitError(
           "Direct audio connection could not traverse this network. Switched to automatic Instant PTT Burst Relay ($0).",
           { code: "ICE_FAILED_FALLBACK", channelId }
@@ -620,18 +763,44 @@ export function createRadioEngine({
     }
     const safeDuration = Math.max(500, Math.min(Number(durationMs) || 1000, RADIO_MAX_VOICE_DURATION_MS));
 
-    const intentResp = await requestApi("/api/radio", {
-      method: "POST",
-      body: {
-        action: "create_upload_intent",
-        channelId,
-        mimeType: cleanMime,
-        fileSizeBytes: size,
-        durationMs: safeDuration,
-        messageKind,
-        isEmergency,
-      },
-    });
+    let intentResp;
+    try {
+      intentResp = await requestApi("/api/radio", {
+        method: "POST",
+        body: {
+          action: "create_upload_intent",
+          channelId,
+          mimeType: cleanMime,
+          fileSizeBytes: size,
+          durationMs: safeDuration,
+          messageKind,
+          isEmergency,
+        },
+      });
+    } catch (err) {
+      if (err?.code === "CHANNEL_NOT_FOUND_OR_DENIED") {
+        await refreshBootstrap().catch(() => {});
+        const refreshedCh = getChannelById(channelId);
+        if (refreshedCh && refreshedCh.can_transmit) {
+          intentResp = await requestApi("/api/radio", {
+            method: "POST",
+            body: {
+              action: "create_upload_intent",
+              channelId: refreshedCh.id,
+              mimeType: cleanMime,
+              fileSizeBytes: size,
+              durationMs: safeDuration,
+              messageKind,
+              isEmergency: Boolean(isEmergency && refreshedCh.can_emergency_broadcast),
+            },
+          });
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
 
     const intent = intentResp.intent;
     let audioBase64 = "";
@@ -733,7 +902,7 @@ export function createRadioEngine({
       emitError("Radio is not connected yet.");
       return { ok: false, error: "Radio is not connected yet." };
     }
-    if (transmitting) {
+    if (transmitting || txStartPending) {
       return { ok: false, error: "Already transmitting." };
     }
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -742,25 +911,37 @@ export function createRadioEngine({
       return { ok: false, error: msg };
     }
 
-    const ch = getChannelById(channelId);
+    let ch = getChannelById(channelId);
+    if (!ch) {
+      // Refresh channel state once in case membership was just updated
+      await refreshBootstrap().catch(() => {});
+      ch = getChannelById(channelId);
+    }
     if (!ch) {
       const msg = "Select a valid radio channel before transmitting.";
-      emitError(msg);
-      return { ok: false, error: msg };
+      emitError(msg, { code: "CHANNEL_NOT_FOUND" });
+      return { ok: false, error: msg, code: "CHANNEL_NOT_FOUND" };
     }
+
+    // Never carry emergency flag across non-broadcast channels
+    const effectiveEmergency = Boolean(isEmergency && ch.channel_type === "broadcast");
 
     // Ensure signaling channel is subscribed to this channel
-    if (activeSignalChannelId !== channelId) {
-      subscribeChannelSignaling(channelId);
+    if (activeSignalChannelId !== ch.id) {
+      subscribeChannelSignaling(ch.id);
     }
 
-    const onlineListeners = getOnlineListenersForChannel(channelId);
+    const onlineListeners = getOnlineListenersForChannel(ch.id);
     const chosenTransport = selectRecommendedRadioTransport({
       channelType: ch.channel_type,
       onlineListenerCount: onlineListeners.length,
-      webrtcFailed: webrtcFallbackActive,
-      isEmergency: Boolean(isEmergency),
+      webrtcFailed: isChannelWebrtcFallbackActive(ch.id),
+      isEmergency: effectiveEmergency,
     });
+
+    const mySeq = ++txStartSeq;
+    txStartPending = true;
+    emitState();
 
     // Step 1: Acquire server-authoritative floor lock BEFORE touching the microphone!
     let lockResp;
@@ -769,44 +950,98 @@ export function createRadioEngine({
         method: "POST",
         body: {
           action: "acquire_floor",
-          channelId,
-          isEmergency: Boolean(isEmergency),
+          channelId: ch.id,
+          isEmergency: effectiveEmergency,
           transportMode: chosenTransport,
         },
       });
     } catch (err) {
-      emitError(err?.message || "Could not acquire radio channel.", {
-        code: err?.code || "FLOOR_DENIED",
-        statusCode: err?.statusCode,
-        channelId,
-        payload: err?.payload,
-      });
-      return { ok: false, error: err?.message, code: err?.code };
+      if (err?.code === "CHANNEL_NOT_FOUND_OR_DENIED" && mySeq === txStartSeq && running) {
+        await refreshBootstrap().catch(() => {});
+        const refreshed = getChannelById(ch.id);
+        if (refreshed && refreshed.can_transmit && mySeq === txStartSeq && running) {
+          try {
+            lockResp = await requestApi("/api/radio", {
+              method: "POST",
+              body: {
+                action: "acquire_floor",
+                channelId: refreshed.id,
+                isEmergency: Boolean(effectiveEmergency && refreshed.can_emergency_broadcast),
+                transportMode: chosenTransport,
+              },
+            });
+            ch = refreshed;
+          } catch (retryErr) {
+            err = retryErr;
+          }
+        }
+      }
+      if (!lockResp) {
+        if (mySeq === txStartSeq) {
+          txStartPending = false;
+          emitState();
+        }
+        emitError(err?.message || "Could not acquire radio channel.", {
+          code: err?.code || (err?.statusCode === 401 ? "SESSION_EXPIRED" : "FLOOR_DENIED"),
+          statusCode: err?.statusCode,
+          channelId: ch.id,
+          payload: err?.payload,
+        });
+        return { ok: false, error: err?.message, code: err?.code || (err?.statusCode === 401 ? "SESSION_EXPIRED" : "FLOOR_DENIED") };
+      }
     }
 
     const lock = lockResp.lock || {};
     const txId = lock.transmission_id || `tx-${Date.now()}`;
+
+    // If user released PTT, switched channels, or stopped Radio while acquire_floor was in flight:
+    // release the floor immediately without ever activating the microphone!
+    if (mySeq !== txStartSeq || !running) {
+      requestApi("/api/radio", {
+        method: "POST",
+        body: { action: "release_floor", channelId: ch.id, transmissionId: txId },
+      }).catch(() => {});
+      return { ok: false, cancelled: true };
+    }
 
     // Step 2: Activate microphone ONLY now that server confirmed intentional PTT floor ownership
     let stream;
     try {
       stream = await acquireMicrophoneTrack();
     } catch (err) {
+      if (mySeq === txStartSeq) {
+        txStartPending = false;
+        emitState();
+      }
       // Release server floor lock immediately if mic failed!
       requestApi("/api/radio", {
         method: "POST",
-        body: { action: "release_floor", channelId, transmissionId: txId },
+        body: { action: "release_floor", channelId: ch.id, transmissionId: txId },
       }).catch(() => {});
       const micMsg = mapMicErrorMessage(err);
-      emitError(micMsg, { code: "MIC_ERROR", channelId });
+      emitError(micMsg, { code: "MIC_ERROR", channelId: ch.id });
       return { ok: false, error: micMsg, code: "MIC_ERROR" };
     }
 
+    // If user released PTT / switched channels while getUserMedia was resolving:
+    // immediately stop all microphone tracks and release the floor lock!
+    if (mySeq !== txStartSeq || !running) {
+      try {
+        for (const t of stream.getTracks()) t.stop();
+      } catch {}
+      requestApi("/api/radio", {
+        method: "POST",
+        body: { action: "release_floor", channelId: ch.id, transmissionId: txId },
+      }).catch(() => {});
+      return { ok: false, cancelled: true };
+    }
+
+    txStartPending = false;
     transmitting = true;
-    transmittingChannelId = channelId;
+    transmittingChannelId = ch.id;
     activeTransmissionId = txId;
     activeTransportMode = chosenTransport;
-    activeIsEmergency = Boolean(isEmergency);
+    activeIsEmergency = effectiveEmergency;
     txStartedMs = Date.now();
     localMicStream = stream;
 
@@ -838,7 +1073,7 @@ export function createRadioEngine({
 
     // Broadcast floor start to listeners across school/channel
     sendChannelSignal("radio:floor-start", {
-      channelId,
+      channelId: ch.id,
       transmissionId: txId,
       floorEpoch: lock.floor_epoch || 1,
       isEmergency: activeIsEmergency,
@@ -846,7 +1081,7 @@ export function createRadioEngine({
     });
     if (ch.channel_type === "broadcast" || ch.channel_type === "private") {
       sendSchoolSignal("radio:floor-start", {
-        channelId,
+        channelId: ch.id,
         channelType: ch.channel_type,
         channelName: ch.display_name || ch.name,
         transmissionId: txId,
@@ -859,7 +1094,7 @@ export function createRadioEngine({
     if (chosenTransport === "webrtc") {
       // Live ephemeral WebRTC audio stream (NEVER recorded by default)
       for (const listenerId of onlineListeners) {
-        sendOfferToListener(channelId, listenerId, txId, stream).catch(() => {
+        sendOfferToListener(ch.id, listenerId, txId, stream).catch(() => {
           // Individual listener handshake error handled by ICE watchdog
         });
       }
@@ -868,13 +1103,13 @@ export function createRadioEngine({
         iceFallbackTimer = setTimeout(() => {
           if (!transmitting || activeTransmissionId !== txId) return;
           const anyConnected = [...peers.values()].some(
-            (p) => p.channelId === channelId && p.role === "sender" && p.connected
+            (p) => p.channelId === ch.id && p.role === "sender" && p.connected
           );
           if (!anyConnected) {
-            webrtcFallbackActive = true;
+            markChannelWebrtcFallback(ch.id);
             emitError(
               "Direct audio could not connect through the network firewall. Next push-to-talk will automatically use Instant PTT Burst Relay ($0).",
-              { code: "ICE_TIMEOUT_FALLBACK", channelId }
+              { code: "ICE_TIMEOUT_FALLBACK", channelId: ch.id }
             );
             emitState();
           }
@@ -897,7 +1132,7 @@ export function createRadioEngine({
       } catch (err) {
         await stopTransmission({ abort: true });
         const msg = err?.message || "Could not start PTT Burst audio capture on this device.";
-        emitError(msg, { code: "BURST_RECORDER_ERROR", channelId });
+        emitError(msg, { code: "BURST_RECORDER_ERROR", channelId: ch.id });
         return { ok: false, error: msg };
       }
     }
@@ -908,7 +1143,7 @@ export function createRadioEngine({
       if (!transmitting || activeTransmissionId !== txId) return;
       requestApi("/api/radio", {
         method: "POST",
-        body: { action: "renew_floor", channelId, transmissionId: txId },
+        body: { action: "renew_floor", channelId: ch.id, transmissionId: txId },
       }).catch(() => {
         stopTransmission().catch(() => {});
       });
@@ -929,7 +1164,16 @@ export function createRadioEngine({
   }
 
   async function stopTransmission({ abort = false } = {}) {
+    // Cancel any in-flight startTransmission() that hasn't finished acquiring floor/mic yet!
+    if (txStartPending && !transmitting) {
+      txStartSeq += 1;
+      txStartPending = false;
+      emitState();
+      return;
+    }
     if (!transmitting) return;
+    txStartSeq += 1;
+    txStartPending = false;
     const cid = transmittingChannelId;
     const txId = activeTransmissionId;
     const mode = activeTransportMode;
@@ -1249,14 +1493,31 @@ export function createRadioEngine({
     ).catch(() => {});
   }
 
-  function subscribeChannelSignaling(channelId, { usePrivate = true } = {}) {
-    if (!db || !running || !channelId) return;
-    if (activeSignalChannel) {
+  function scheduleBootstrapRefresh() {
+    if (!running) return;
+    if (bootstrapRefreshTimer) return;
+    bootstrapRefreshTimer = setTimeout(() => {
+      bootstrapRefreshTimer = null;
+      if (running) {
+        refreshBootstrap().catch(() => {});
+      }
+    }, 300);
+  }
+
+  function unsubscribeChannelSignaling() {
+    if (activeSignalChannel && db) {
       try {
         db.removeChannel(activeSignalChannel);
       } catch {}
-      activeSignalChannel = null;
     }
+    activeSignalChannel = null;
+    activeSignalChannelId = "";
+  }
+
+  function subscribeChannelSignaling(channelId, { usePrivate = true, force = false } = {}) {
+    if (!db || !running || !channelId) return;
+    if (!force && activeSignalChannel && activeSignalChannelId === channelId) return;
+    unsubscribeChannelSignaling();
     activeSignalChannelId = channelId;
 
     const topic = `radio-channel:${schoolId}:${channelId}`;
@@ -1455,6 +1716,31 @@ export function createRadioEngine({
             emitState();
           }
         }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "radio_channel_members",
+          filter: `school_id=eq.${schoolId}`,
+        },
+        () => {
+          // Immediately refresh channel list & transmit permissions when memberships change
+          scheduleBootstrapRefresh();
+        }
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "radio_channels",
+          filter: `school_id=eq.${schoolId}`,
+        },
+        () => {
+          scheduleBootstrapRefresh();
+        }
       );
 
     ch.subscribe((status) => {
@@ -1463,6 +1749,9 @@ export function createRadioEngine({
         reconnectAttempts = 0;
         connectionState = "connected";
         trackMyPresence();
+        if (activeChannelId) {
+          subscribeChannelSignaling(activeChannelId, { usePrivate, force: true });
+        }
         emitState();
       } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
         if (usePrivate) {
@@ -1476,8 +1765,14 @@ export function createRadioEngine({
         if (reconnectTimer) clearTimeout(reconnectTimer);
         reconnectTimer = setTimeout(() => {
           if (running) {
-            refreshBootstrap().catch(() => {});
-            connectSchoolRealtime({ usePrivate: false });
+            getFreshAccessToken()
+              .then(() => refreshBootstrap())
+              .catch(() => {})
+              .finally(() => {
+                if (running) {
+                  connectSchoolRealtime({ usePrivate: false });
+                }
+              });
           }
         }, delay);
       }
@@ -1520,14 +1815,40 @@ export function createRadioEngine({
 
   async function selectChannel(channelId) {
     if (!channelId) return;
-    if (transmitting) {
-      await stopTransmission();
+    const prevChannelId = activeChannelId;
+    if (transmitting || txStartPending) {
+      await stopTransmission({ abort: true });
     }
+    if (prevChannelId && prevChannelId !== channelId) {
+      closeAllPeersForChannel(prevChannelId);
+      if (receivingFrom && receivingFrom.channelId === prevChannelId) {
+        receivingFrom = null;
+      }
+    }
+    clearChannelWebrtcFallback(channelId);
     activeChannelId = channelId;
-    subscribeChannelSignaling(channelId);
+    subscribeChannelSignaling(channelId, { force: true });
     trackMyPresence();
     emitState();
     await loadMessages(channelId).catch(() => {});
+  }
+
+  async function leaveChannel() {
+    const prevChannelId = activeChannelId;
+    if (transmitting || txStartPending) {
+      await stopTransmission({ abort: true });
+    }
+    if (prevChannelId) {
+      closeAllPeersForChannel(prevChannelId);
+      if (receivingFrom && receivingFrom.channelId === prevChannelId) {
+        receivingFrom = null;
+      }
+      clearChannelWebrtcFallback(prevChannelId);
+    }
+    activeChannelId = "";
+    unsubscribeChannelSignaling();
+    trackMyPresence();
+    emitState();
   }
 
   async function openPrivateChannel(targetUserId) {
@@ -1642,10 +1963,25 @@ export function createRadioEngine({
   function handleOnline() {
     if (!running) return;
     connectionState = "reconnecting";
+    // Clear stale per-channel ICE fallbacks after network recovery so WebRTC can reconnect freshly
+    iceFallbackUntilByChannel.clear();
     emitState();
-    refreshBootstrap()
-      .then(() => connectSchoolRealtime({ usePrivate: true }))
-      .catch(() => {});
+    return getFreshAccessToken()
+      .then(() => refreshBootstrap())
+      .then(() => {
+        if (!running) return;
+        connectSchoolRealtime({ usePrivate: true });
+        if (activeChannelId) {
+          subscribeChannelSignaling(activeChannelId, { usePrivate: true, force: true });
+        }
+      })
+      .catch((err) => {
+        if (err?.statusCode === 401 || err?.code === "SESSION_EXPIRED") {
+          connectionState = "disconnected";
+          emitError(err.message, { code: "SESSION_EXPIRED", statusCode: 401 });
+          emitState();
+        }
+      });
   }
 
   async function start() {
@@ -1663,8 +1999,28 @@ export function createRadioEngine({
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleVisibilityChange);
     }
+    if (db?.auth && typeof db.auth.onAuthStateChange === "function") {
+      try {
+        const { data } = db.auth.onAuthStateChange((event, session) => {
+          if (!running) return;
+          if (event === "SIGNED_OUT") {
+            stop();
+            return;
+          }
+          if ((event === "TOKEN_REFRESHED" || event === "SIGNED_IN") && session?.access_token) {
+            syncRealtimeAuth(session.access_token);
+            scheduleBootstrapRefresh();
+          }
+        });
+        authSubscription = data?.subscription || null;
+      } catch {
+        authSubscription = null;
+      }
+    }
 
     try {
+      const initialToken = await getFreshAccessToken();
+      syncRealtimeAuth(initialToken);
       const [ice] = await Promise.all([
         requestApi("/api/radio?view=ice_servers").catch(() => null),
         refreshBootstrap(),
@@ -1679,7 +2035,10 @@ export function createRadioEngine({
       }
     } catch (err) {
       connectionState = "disconnected";
-      emitError(err?.message || "Could not connect to SchoolFlow Radio.");
+      emitError(err?.message || "Could not connect to SchoolFlow Radio.", {
+        code: err?.code || (err?.statusCode === 401 ? "SESSION_EXPIRED" : ""),
+        statusCode: err?.statusCode,
+      });
       emitState();
     }
 
@@ -1693,6 +2052,8 @@ export function createRadioEngine({
 
   function stop() {
     running = false;
+    txStartSeq += 1;
+    txStartPending = false;
     stopTransmission({ abort: true }).catch(() => {});
     cancelVoiceNoteRecording();
     closeAllPeers();
@@ -1704,21 +2065,26 @@ export function createRadioEngine({
       clearInterval(pollFallbackTimer);
       pollFallbackTimer = null;
     }
+    if (bootstrapRefreshTimer) {
+      clearTimeout(bootstrapRefreshTimer);
+      bootstrapRefreshTimer = null;
+    }
+    if (authSubscription && typeof authSubscription.unsubscribe === "function") {
+      try {
+        authSubscription.unsubscribe();
+      } catch {}
+    }
+    authSubscription = null;
     if (schoolChannel && db) {
       try {
         db.removeChannel(schoolChannel);
       } catch {}
     }
-    if (activeSignalChannel && db) {
-      try {
-        db.removeChannel(activeSignalChannel);
-      } catch {}
-    }
+    unsubscribeChannelSignaling();
     schoolChannel = null;
-    activeSignalChannel = null;
-    activeSignalChannelId = "";
     onlinePresenceByUser.clear();
     messagesByChannel.clear();
+    iceFallbackUntilByChannel.clear();
     channels = [];
     staff = [];
     activeChannelId = "";
@@ -1756,7 +2122,7 @@ export function createRadioEngine({
       storageMode,
       connectionState,
       turnEnabled,
-      webrtcFallbackActive,
+      webrtcFallbackActive: isChannelWebrtcFallbackActive(activeChannelId),
       me,
       settings,
       staff: enrichedStaff,
@@ -1766,6 +2132,7 @@ export function createRadioEngine({
       activeMessages,
       onlineListenerCount: onlineListeners.length,
       transmitting,
+      txStartPending,
       transmittingChannelId,
       activeTransmissionId,
       activeTransportMode,
@@ -1786,6 +2153,7 @@ export function createRadioEngine({
     refreshBootstrap,
     loadMessages,
     selectChannel,
+    leaveChannel,
     openPrivateChannel,
     createGroupChannel,
     updateGroupMembers,
@@ -1802,10 +2170,13 @@ export function createRadioEngine({
     deleteVoiceMessage,
     unlockPendingAudioPlayback,
     getSnapshot,
-    // Expose signaling handlers for deterministic two-account WebRTC integration tests
+    // Expose handlers for deterministic automated integration tests
     __testHandleOffer: handleIncomingOffer,
     __testHandleAnswer: handleIncomingAnswer,
     __testHandleIce: handleIncomingIce,
+    __testHandleOffline: handleOffline,
+    __testHandleOnline: handleOnline,
+    __testForceChannelIceFallback: (cid) => markChannelWebrtcFallback(cid),
     __testSetOnlineUsers: (ids) => {
       onlinePresenceByUser.clear();
       for (const id of ids) {
